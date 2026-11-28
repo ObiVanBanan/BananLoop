@@ -480,6 +480,8 @@ def test_durable_evaluator_run_receipt_requires_and_binds_frozen_approval():
             "approval_digest": approval.approval_digest,
             "protocol_digest": protocol.content_digest(),
             "candidate_snapshot_id": "b" * 40,
+            "metric_field": protocol.metric_field, "direction": protocol.direction,
+            "baseline_metric": 0.5, "candidate_metric": 0.8,
             "baseline_run_receipt_digest": baseline_receipt.receipt_digest,
             "candidate_run_receipt_digest": run_receipt.receipt_digest,
             "budget_settlement_digest": "1" * 64,
@@ -530,6 +532,8 @@ def test_core_integration_evidence_digest_binds_every_deterministic_check():
         "campaign_id": "campaign-1", "spec_hash": "1" * 64,
         "source_snapshot_id": "a" * 40, "approval_digest": "2" * 64,
         "protocol_digest": "3" * 64, "candidate_snapshot_id": "b" * 40,
+        "metric_field": "quality", "direction": "MAXIMIZE",
+        "baseline_metric": 0.5, "candidate_metric": 0.5,
         "baseline_run_receipt_digest": "4" * 64,
         "candidate_run_receipt_digest": "5" * 64,
         "budget_settlement_digest": "6" * 64,
@@ -1387,20 +1391,21 @@ print(json.dumps({
             worker_id="v2-recovery-verifier",
         )
         assert recovered["status"] == "INDEPENDENT_VERIFICATION_PASS"
-        assert recovered["champion"]["snapshot_id"] == revised["candidate_snapshot_id"]
+        assert recovered["champion"]["promoted"] is False
+        assert recovered["champion"]["snapshot_id"] == proposed["candidate_snapshot_id"]
         finalized = runtime.run_campaign(
             visible_paths=["src/app.py"], integration_verifier_executor=executor,
             max_steps=1, worker_id="v2-optimization-finalize",
         )
         assert finalized["status"] == "ALL_NODES_COMPLETE"
         assert finalized["holdout"]["status"] == "VERIFIED"
-        assert finalized["holdout"]["candidate_snapshot_id"] == revised["candidate_snapshot_id"]
+        assert finalized["holdout"]["candidate_snapshot_id"] == proposed["candidate_snapshot_id"]
         assert finalized["holdout"]["metric"]["metric_id"] == "quality"
         assert finalized["holdout"]["metric"]["value"] == 0.8
         optimization_report = json.loads(Path(finalized["report_path"]).read_text())
         assert optimization_report["campaign_id"] == campaign_id
         assert optimization_report["status"] == finalized["status"]
-        assert optimization_report["champion"]["snapshot_id"] == revised["candidate_snapshot_id"]
+        assert optimization_report["champion"]["snapshot_id"] == proposed["candidate_snapshot_id"]
         assert optimization_report["holdout"]["tier"] == "holdout"
         assert optimization_report["holdout"]["metric"]["value"] == 0.8
         assert {item["tier"] for item in optimization_report["evaluation_receipts"]} == {

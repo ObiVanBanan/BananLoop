@@ -1248,6 +1248,10 @@ class TrustedEvaluatorAdapter:
             and math.isfinite(baseline_result.metrics[protocol.metric_field].value)
             and math.isfinite(candidate_result.metrics[protocol.metric_field].value)
         )
+        base_value = (baseline_result.metrics[protocol.metric_field].value
+                      if metric_ok else None)
+        candidate_value = (candidate_result.metrics[protocol.metric_field].value
+                           if metric_ok else None)
         regression_ok = False
         if metric_ok:
             base_value = baseline_result.metrics[protocol.metric_field].value
@@ -1276,6 +1280,9 @@ class TrustedEvaluatorAdapter:
             "approval_digest": reference.approval_digest,
             "protocol_digest": protocol.content_digest(),
             "candidate_snapshot_id": candidate_snapshot_id,
+            "metric_field": protocol.metric_field, "direction": protocol.direction,
+            "baseline_metric": base_value if base_value is not None else 0.0,
+            "candidate_metric": candidate_value if candidate_value is not None else 0.0,
             "baseline_run_receipt_digest": baseline.receipt_digest,
             "candidate_run_receipt_digest": candidate.receipt_digest,
             "budget_settlement_digest": budget_digest,

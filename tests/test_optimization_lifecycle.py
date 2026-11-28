@@ -11,6 +11,7 @@ from bananloop.budget_ledger import BudgetLedger
 from bananloop.champion_promotion import ChampionPromotionService
 from bananloop.worker_queue import DurableWorkerQueue
 from bananloop.graph_store import TransitionNodePhase, TransitionNodeStatus
+from bananloop.evaluator_verification import IntegrationCoreEvidenceV1, _digest
 from bananloop.optimization_lifecycle import (
     OptimizationAttemptCoordinator,
     OptimizationLifecycleError,
@@ -258,6 +259,29 @@ def _verification_coordinator(*, state="READY", decision="PASS", integration_typ
         spec_hash="d" * 64, approval_digest="e" * 64, protocol_digest="f" * 64,
         source_snapshot_id="a" * 40, candidate_snapshot_id="b" * 40,
     )
+    if decision == "PASS":
+        fields = {
+            "campaign_id": "campaign-1", "spec_hash": "d" * 64,
+            "source_snapshot_id": "a" * 40, "approval_digest": "e" * 64,
+            "protocol_digest": "f" * 64, "candidate_snapshot_id": "b" * 40,
+            "metric_field": "quality", "direction": "MAXIMIZE",
+            "baseline_metric": 0.5, "candidate_metric": 0.8,
+            "baseline_run_receipt_digest": "1" * 64,
+            "candidate_run_receipt_digest": "2" * 64,
+            "budget_settlement_digest": "3" * 64,
+            "artifact_integrity_digest": "4" * 64,
+            "regression_policy_digest": "5" * 64,
+            "check_results": {name: True for name in (
+                "candidate_identity", "protocol_identity", "evaluation_receipt",
+                "budget_receipt", "artifact_integrity", "regression_policy",
+            )},
+            "decision": "PASS",
+        }
+        evidence = IntegrationCoreEvidenceV1(evidence_digest=_digest(fields), **fields)
+        graph.conn.execute("CREATE TABLE evaluator_integration_evidence(evidence_digest TEXT PRIMARY KEY,evidence_json TEXT NOT NULL)")
+        graph.conn.execute("INSERT INTO evaluator_integration_evidence VALUES(?,?)",
+                           (evidence.evidence_digest, evidence.model_dump_json()))
+        receipt.core_evidence_digest = evidence.evidence_digest
     graph._integration_receipt = receipt
     queue.states.update({"eval-1": "COMPLETED", "eval-2": "COMPLETED",
                          "val-1": "READY", "val-2": "READY"})

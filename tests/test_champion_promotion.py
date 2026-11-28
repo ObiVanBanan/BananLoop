@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from bananloop.champion_promotion import ChampionPromotionError, ChampionPromotionService
-from bananloop.evaluator_verification import EvaluatorVerificationError
+from bananloop.evaluator_verification import (
+    EvaluatorVerificationError, IntegrationCoreEvidenceV1, _digest,
+)
 
 
 CAMPAIGN = "campaign-1"
@@ -36,11 +39,36 @@ class _TrustedAuthority:
         }
         if not self.accept or candidate is None or bindings != expected:
             raise EvaluatorVerificationError("no exact trusted PASS receipt")
+        return SimpleNamespace(core_evidence_digest=self.core_evidence_digests[receipt_digest])
 
 
-def _service(path, authority=None):
+def _service(path, authority=None, *, direction="MAXIMIZE", baseline_metric=1.0, candidate_metric=2.0):
     conn = sqlite3.connect(path, timeout=10, isolation_level=None)
-    return conn, ChampionPromotionService(conn, authority or _TrustedAuthority())
+    authority = authority or _TrustedAuthority()
+    authority.core_evidence_digests = {}
+    conn.execute("CREATE TABLE IF NOT EXISTS evaluator_integration_evidence(evidence_digest TEXT PRIMARY KEY,evidence_json TEXT NOT NULL)")
+    for receipt, candidate in authority.variants.items():
+        digest = _digest({"receipt": receipt})
+        fields = {
+            "campaign_id": CAMPAIGN, "spec_hash": SPEC, "source_snapshot_id": SOURCE,
+            "approval_digest": APPROVAL, "protocol_digest": PROTOCOL,
+            "candidate_snapshot_id": candidate, "metric_field": "quality",
+            "direction": direction, "baseline_metric": baseline_metric,
+            "candidate_metric": candidate_metric + int(candidate[0] == "7"),
+            "baseline_run_receipt_digest": "a" * 64, "candidate_run_receipt_digest": "b" * 64,
+            "budget_settlement_digest": "c" * 64, "artifact_integrity_digest": "d" * 64,
+            "regression_policy_digest": "e" * 64,
+            "check_results": {name: True for name in (
+                "candidate_identity", "protocol_identity", "evaluation_receipt",
+                "budget_receipt", "artifact_integrity", "regression_policy",
+            )},
+            "decision": "PASS",
+        }
+        evidence = IntegrationCoreEvidenceV1(evidence_digest=_digest(fields), **fields)
+        conn.execute("INSERT OR IGNORE INTO evaluator_integration_evidence VALUES(?,?)",
+                     (evidence.evidence_digest, evidence.model_dump_json()))
+        authority.core_evidence_digests[receipt] = evidence.evidence_digest
+    return conn, ChampionPromotionService(conn, authority)
 
 
 def _promote(service, **overrides):
@@ -195,5 +223,100 @@ def test_candidate_graph_success_does_not_promote_champion_implicitly(tmp_path):
         # requires an explicit call to ChampionPromotionService.promote().
         assert service.current()["snapshot_id"] == SOURCE
         assert service.current()["revision"] == 0
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("direction,baseline,candidate", [
+    ("MAXIMIZE", 1.0, 2.0), ("MINIMIZE", 10.0, 9.0),
+])
+def test_only_strict_primary_metric_improvement_promotes(tmp_path, direction, baseline, candidate):
+    conn, service = _service(tmp_path / "strict.sqlite3", direction=direction,
+                             baseline_metric=baseline, candidate_metric=candidate)
+    try:
+        service.initialize(campaign_id=CAMPAIGN, source_snapshot_id=SOURCE)
+        assert _promote(service)["snapshot_id"] == CANDIDATE
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("direction,baseline,candidate", [
+    ("MAXIMIZE", 1.0, 1.0), ("MAXIMIZE", 1.0, 0.5),
+    ("MINIMIZE", 1.0, 1.0), ("MINIMIZE", 1.0, 2.0),
+])
+def test_equal_or_worse_metric_never_promotes(tmp_path, direction, baseline, candidate):
+    conn, service = _service(tmp_path / "reject.sqlite3", direction=direction,
+                             baseline_metric=baseline, candidate_metric=candidate)
+    try:
+        service.initialize(campaign_id=CAMPAIGN, source_snapshot_id=SOURCE)
+        with pytest.raises(ChampionPromotionError, match="strictly improve"):
+            _promote(service)
+        assert service.current()["snapshot_id"] == SOURCE
+        assert conn.execute("SELECT COUNT(*) FROM champion_promotion_history").fetchone()[0] == 0
+        assert conn.execute("SELECT snapshot_id,value FROM champion_metric_state").fetchone() == (SOURCE, baseline)
+    finally:
+        conn.close()
+
+
+def test_sqlite_failure_before_commit_rolls_back_pointer_and_metric(tmp_path):
+    path = tmp_path / "crash.sqlite3"
+    conn, service = _service(path)
+    service.initialize(campaign_id=CAMPAIGN, source_snapshot_id=SOURCE)
+    conn.execute("""CREATE TRIGGER abort_history BEFORE INSERT ON champion_promotion_history
+                    BEGIN SELECT RAISE(ABORT,'simulated crash boundary'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="simulated crash boundary"):
+        _promote(service)
+    assert service.current()["snapshot_id"] == SOURCE
+    assert conn.execute("SELECT COUNT(*) FROM champion_metric_state").fetchone()[0] == 0
+    conn.close()
+    reopened, restored = _service(path)
+    try:
+        assert restored.current()["snapshot_id"] == SOURCE
+        assert reopened.execute("SELECT COUNT(*) FROM champion_metric_state").fetchone()[0] == 0
+    finally:
+        reopened.close()
+
+
+def test_committed_promotion_survives_reopen(tmp_path):
+    path = tmp_path / "committed.sqlite3"
+    conn, service = _service(path)
+    service.initialize(campaign_id=CAMPAIGN, source_snapshot_id=SOURCE)
+    assert _promote(service)["snapshot_id"] == CANDIDATE
+    conn.close()
+    reopened, restored = _service(path)
+    try:
+        assert restored.current() == {
+            "campaign_id": CAMPAIGN, "snapshot_id": CANDIDATE, "revision": 1,
+        }
+        assert reopened.execute(
+            "SELECT snapshot_id,value FROM champion_metric_state"
+        ).fetchone() == (CANDIDATE, 2.0)
+    finally:
+        reopened.close()
+
+
+def test_missing_baseline_metric_fails_closed_without_moving_champion(tmp_path):
+    conn, service = _service(tmp_path / "missing-baseline.sqlite3")
+    service.initialize(campaign_id=CAMPAIGN, source_snapshot_id="9" * 40)
+    try:
+        with pytest.raises(ChampionPromotionError, match="baseline metric is unavailable"):
+            _promote(service, expected_snapshot_id="9" * 40)
+        assert service.current()["snapshot_id"] == "9" * 40
+    finally:
+        conn.close()
+
+
+def test_corrupt_metric_evidence_fails_closed_without_moving_champion(tmp_path):
+    conn, service = _service(tmp_path / "corrupt-evidence.sqlite3")
+    service.initialize(campaign_id=CAMPAIGN, source_snapshot_id=SOURCE)
+    core_digest = service.authority.core_evidence_digests[RECEIPT]
+    conn.execute(
+        "UPDATE evaluator_integration_evidence SET evidence_json='not-json' WHERE evidence_digest=?",
+        (core_digest,),
+    )
+    try:
+        with pytest.raises(ChampionPromotionError, match="evidence is corrupt"):
+            _promote(service)
+        assert service.current()["snapshot_id"] == SOURCE
     finally:
         conn.close()

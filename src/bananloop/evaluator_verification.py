@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import sqlite3
 import tempfile
@@ -447,6 +448,10 @@ class IntegrationCoreEvidenceV1(BaseModel):
     approval_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     protocol_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     candidate_snapshot_id: str = Field(min_length=40, max_length=64)
+    metric_field: str = Field(pattern=r"^[a-z][a-z0-9_.:-]{0,119}$")
+    direction: Literal["MAXIMIZE", "MINIMIZE"]
+    baseline_metric: float
+    candidate_metric: float
     baseline_run_receipt_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     candidate_run_receipt_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     budget_settlement_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -464,6 +469,8 @@ class IntegrationCoreEvidenceV1(BaseModel):
 
     @model_validator(mode="after")
     def digest_and_decision_match(self) -> "IntegrationCoreEvidenceV1":
+        if not math.isfinite(self.baseline_metric) or not math.isfinite(self.candidate_metric):
+            raise ValueError("Core integration metric evidence must be finite")
         if set(self.check_results) != _INTEGRATION_CHECK_NAMES:
             raise ValueError("Core integration evidence must record every deterministic check")
         expected_decision = "PASS" if all(self.check_results.values()) else "FAIL"
@@ -992,7 +999,9 @@ class EvaluatorProtocolAuthority:
                 or evidence.source_snapshot_id != source_snapshot_id
                 or evidence.approval_digest != approval_digest
                 or evidence.protocol_digest != protocol_digest
-                or evidence.candidate_snapshot_id != output.candidate_snapshot_id):
+                or evidence.candidate_snapshot_id != output.candidate_snapshot_id
+                or evidence.metric_field != self.approved_protocol(approval_digest)[0].protocol.metric_field
+                or evidence.direction != self.approved_protocol(approval_digest)[0].protocol.direction):
             raise EvaluatorVerificationError("Core integration evidence is stale or cross-bound")
         # A role decision is necessary but cannot override a deterministic Core
         # failure. Preserve FAIL on either source of evidence.
@@ -1049,13 +1058,17 @@ class EvaluatorProtocolAuthority:
         if evidence_row is None:
             raise EvaluatorVerificationError("integration receipt has no Core-derived proof record")
         evidence = IntegrationCoreEvidenceV1.model_validate_json(evidence_row[0])
+        proposal, _ = self.approved_protocol(approval_digest)
+        protocol = proposal.protocol
         if ((decision == "PASS" and evidence.decision != "PASS")
                 or evidence.campaign_id != campaign_id
                 or evidence.spec_hash != spec_hash
                 or evidence.source_snapshot_id != source_snapshot_id
                 or evidence.approval_digest != approval_digest
                 or evidence.protocol_digest != protocol_digest
-                or evidence.candidate_snapshot_id != candidate_snapshot_id):
+                or evidence.candidate_snapshot_id != candidate_snapshot_id
+                or evidence.metric_field != protocol.metric_field
+                or evidence.direction != protocol.direction):
             raise EvaluatorVerificationError("integration decision is not supported by matching Core evidence")
         return receipt
 
@@ -1068,6 +1081,10 @@ class EvaluatorProtocolAuthority:
             protocol_digest=evidence.protocol_digest, approval_digest=evidence.approval_digest,
             campaign_id=evidence.campaign_id,
         )
+        if (isinstance(evidence, IntegrationCoreEvidenceV1)
+                and (evidence.metric_field != proposal.protocol.metric_field
+                     or evidence.direction != proposal.protocol.direction)):
+            raise EvaluatorVerificationError("integration metric evidence differs from the frozen protocol")
         baseline = self.require_run_receipt(
             evidence.baseline_run_receipt_digest, campaign_id=evidence.campaign_id,
             spec_hash=evidence.spec_hash, approval_digest=evidence.approval_digest,

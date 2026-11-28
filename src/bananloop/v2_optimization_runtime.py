@@ -29,7 +29,7 @@ from .capabilities import (
 from .contracts import OptimizationCampaignSpecV2, RuntimePaths, utc_now
 from .evaluator_verification import EvaluatorProtocolAuthority
 from .graph_store import AddEdge, AddNode, MutateGraph, TransitionNodeStatus
-from .optimization_lifecycle import OptimizationAttemptCoordinator
+from .optimization_lifecycle import OptimizationAttemptCoordinator, OptimizationLifecycleError
 from .roles import (
     PinnedRoleExecutorV1, RoleContextSourceV1, RoleContractError,
     RoleRegistryV1, TeamFactoryV1, TeamManifestAuthority, TeamRequestV1,
@@ -1086,11 +1086,23 @@ class V2OptimizationRuntime:
                 campaign_id=self.campaign_id,
                 source_snapshot_id=receipt.source_snapshot_id,
             )
-            promotion = self.lifecycle.promote_candidate(
-                node_id=selected.node_id,
-                expected_champion_snapshot_id=current["snapshot_id"],
-                expected_champion_revision=current["revision"],
-            )
+            try:
+                promotion = self.lifecycle.promote_candidate(
+                    node_id=selected.node_id,
+                    expected_champion_snapshot_id=current["snapshot_id"],
+                    expected_champion_revision=current["revision"],
+                )
+            except OptimizationLifecycleError as exc:
+                if "strictly improve current champion" not in str(exc):
+                    raise
+                # PASS proves the candidate against the pinned baseline. The
+                # promotion CAS still rejects a tie or a worse current score;
+                # continue the search from the unchanged Champion.
+                latest = champion.current()
+                promotion = {
+                    **latest, "promoted": False,
+                    "reason": "CANDIDATE_NOT_STRICTLY_BETTER",
+                }
             followup = self._schedule_followup_candidate(
                 candidate_node_id=selected.node_id, receipt=receipt,
                 promotion=promotion,

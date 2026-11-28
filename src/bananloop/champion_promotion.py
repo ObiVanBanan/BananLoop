@@ -9,6 +9,7 @@ import sqlite3
 from typing import Any
 
 from .evaluator_verification import EvaluatorProtocolAuthority, EvaluatorVerificationError
+from .evaluator_verification import IntegrationCoreEvidenceV1
 
 
 class ChampionPromotionError(RuntimeError):
@@ -27,6 +28,17 @@ class ChampionPromotionService:
                 campaign_id TEXT NOT NULL,
                 snapshot_id TEXT NOT NULL,
                 revision INTEGER NOT NULL CHECK(revision >= 0)
+            )"""
+        )
+        self.conn.execute(
+            """CREATE TABLE IF NOT EXISTS champion_metric_state (
+                id INTEGER PRIMARY KEY CHECK(id=1),
+                campaign_id TEXT NOT NULL,
+                snapshot_id TEXT NOT NULL,
+                metric_field TEXT NOT NULL,
+                direction TEXT NOT NULL CHECK(direction IN ('MAXIMIZE','MINIMIZE')),
+                value REAL NOT NULL,
+                evidence_digest TEXT NOT NULL
             )"""
         )
         self.conn.execute(
@@ -87,7 +99,7 @@ class ChampionPromotionService:
     ) -> dict[str, Any]:
         """Promote only the exact candidate covered by a durable trusted PASS receipt."""
         try:
-            self.authority.require_integration_decision(
+            receipt = self.authority.require_integration_decision(
                 integration_receipt_digest, decision="PASS", campaign_id=campaign_id,
                 approval_digest=approval_digest, spec_hash=spec_hash,
                 source_snapshot_id=source_snapshot_id, protocol_digest=protocol_digest,
@@ -97,6 +109,21 @@ class ChampionPromotionService:
             raise ChampionPromotionError("promotion requires an exact trusted integration PASS") from exc
         self.conn.execute("BEGIN IMMEDIATE")
         try:
+            evidence_row = self.conn.execute(
+                "SELECT evidence_json FROM evaluator_integration_evidence WHERE evidence_digest=?",
+                (receipt.core_evidence_digest,),
+            ).fetchone()
+            if evidence_row is None:
+                raise ChampionPromotionError("trusted integration metric evidence is missing")
+            try:
+                evidence = IntegrationCoreEvidenceV1.model_validate_json(evidence_row[0])
+            except Exception as exc:
+                raise ChampionPromotionError("trusted integration metric evidence is corrupt") from exc
+            if (evidence.evidence_digest != receipt.core_evidence_digest
+                    or evidence.decision != "PASS" or evidence.campaign_id != campaign_id
+                    or evidence.candidate_snapshot_id != candidate_snapshot_id
+                    or evidence.protocol_digest != protocol_digest):
+                raise ChampionPromotionError("trusted integration metric evidence is stale")
             replay = self.conn.execute(
                 """SELECT campaign_id,promoted_snapshot_id,revision
                    FROM champion_promotion_history WHERE integration_receipt_digest=?""",
@@ -111,6 +138,37 @@ class ChampionPromotionService:
                 }
                 self.conn.commit()
                 return result
+            metric = self.conn.execute(
+                "SELECT campaign_id,snapshot_id,metric_field,direction,value FROM champion_metric_state WHERE id=1"
+            ).fetchone()
+            if metric is None:
+                # The first verified candidate supplies a Core-derived score for the pinned source.
+                current = self.current()
+                if (current["campaign_id"] != campaign_id
+                        or current["snapshot_id"] != evidence.source_snapshot_id):
+                    raise ChampionPromotionError("champion baseline metric is unavailable for current snapshot")
+                self.conn.execute(
+                    """INSERT INTO champion_metric_state
+                       (id,campaign_id,snapshot_id,metric_field,direction,value,evidence_digest)
+                       VALUES(1,?,?,?,?,?,?)""",
+                    (campaign_id, evidence.source_snapshot_id, evidence.metric_field,
+                     evidence.direction, evidence.baseline_metric, receipt.core_evidence_digest),
+                )
+                current_metric = evidence.baseline_metric
+            else:
+                if (metric[0] != campaign_id or metric[1] != expected_snapshot_id
+                        or metric[2] != evidence.metric_field or metric[3] != evidence.direction):
+                    raise ChampionPromotionError("champion metric binding is stale or incompatible")
+                current_metric = float(metric[4])
+            improved = (evidence.candidate_metric > current_metric
+                        if evidence.direction == "MAXIMIZE"
+                        else evidence.candidate_metric < current_metric)
+            if not improved:
+                # Persist the first verified score for the pinned baseline even
+                # when this candidate is rejected; later candidates need it.
+                if metric is None:
+                    self.conn.commit()
+                raise ChampionPromotionError("candidate metric does not strictly improve current champion")
             cursor = self.conn.execute(
                 """UPDATE champion_state SET snapshot_id=?, revision=revision+1
                    WHERE id=1 AND campaign_id=? AND snapshot_id=? AND revision=?""",
@@ -118,6 +176,10 @@ class ChampionPromotionService:
             )
             if cursor.rowcount != 1:
                 raise ChampionPromotionError("stale champion expectation; candidate must be reconsidered")
+            self.conn.execute(
+                """UPDATE champion_metric_state SET snapshot_id=?,value=?,evidence_digest=? WHERE id=1""",
+                (candidate_snapshot_id, evidence.candidate_metric, receipt.core_evidence_digest),
+            )
             self.conn.execute(
                 """INSERT INTO champion_promotion_history(
                     revision,campaign_id,previous_snapshot_id,promoted_snapshot_id,
