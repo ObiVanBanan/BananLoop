@@ -49,6 +49,22 @@ def _candidate_node_id(parent_node_id: str, job_id: str) -> str:
     return f"{parent_node_id[:200 - len(suffix)]}{suffix}"
 
 
+def _optimizer_role_allocation(manifest: Any, member: Any) -> dict[str, Any]:
+    """Map nullable Time Only role quotas onto the queue's zero=unlimited sentinel."""
+    calls = member.role.calls_per_instance
+    tokens = member.role.tokens_per_instance
+    return {
+        "manifest_digest": manifest.manifest_digest,
+        "role_instance_id": member.instance_id,
+        "role_id": "optimizer",
+        "calls_limit": calls or 0,
+        "tokens_limit": tokens or 0,
+        # Role bindings encode an unlimited per-call ceiling as None; the
+        # queue's immutable allocation uses 1 as its no-additional-cap marker.
+        "token_upper_bound": max(1, tokens // calls) if tokens is not None and calls is not None else 1,
+    }
+
+
 def _iteration_schedule_command_id(candidate_node_id: str, receipt_digest: str) -> str:
     """Build a compact, deterministic mutation key from the full schedule identity."""
     identity = hashlib.sha256(
@@ -602,17 +618,7 @@ class V2OptimizationCandidateAdapter:
             resource="agent_calls", upper_bound=1,
             resource_bounds=self._resource_bounds(pinned),
             request=request,
-            role_allocation={
-                "manifest_digest": pinned["manifest"].manifest_digest,
-                "role_instance_id": member.instance_id, "role_id": "optimizer",
-                "calls_limit": member.role.calls_per_instance,
-                "tokens_limit": member.role.tokens_per_instance,
-                "token_upper_bound": (
-                    max(1, member.role.tokens_per_instance // member.role.calls_per_instance)
-                    if member.role.tokens_per_instance is not None
-                    and member.role.calls_per_instance is not None else 0
-                ),
-            },
+            role_allocation=_optimizer_role_allocation(pinned["manifest"], member),
         )
 
     @staticmethod
