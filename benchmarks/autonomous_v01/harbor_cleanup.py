@@ -1,21 +1,205 @@
-"""Narrow Docker cleanup for one already-verified Compose project.
-
-This primitive only establishes Docker resource ownership. It does not correlate
-containers with Harbor sessions or benchmark trials.
-"""
+"""Arm-scoped Docker ownership and bounded cleanup for Harbor Compose resources."""
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import subprocess
+import time
 from typing import Callable
 
 PROJECT_LABEL = "com.docker.compose.project"
 _PROJECT_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
 _CONTAINER_ID = re.compile(r"[0-9a-fA-F]{12,64}\Z")
+_RESOURCE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}\Z")
+_ARM_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,255}\Z")
+TOTAL_CLEANUP_SECONDS = 15.0
+STOP_CLEANUP_SECONDS = 5.0
 
 
 class CleanupUnknown(RuntimeError):
     """Cleanup could not be proven safe or complete."""
+
+
+def arm_project_prefix(arm_id: str) -> str:
+    """Return a Docker Compose task-name prefix uniquely scoped to one arm.
+
+    Harbor derives every Docker Compose project name from the task directory
+    name. Keeping this 26-hex digest at the beginning of that name means the
+    Compose project label carries the arm identity on containers, networks,
+    and volumes as they are created, without relying on Harbor output files.
+    """
+    if not isinstance(arm_id, str) or not _ARM_ID.fullmatch(arm_id):
+        raise ValueError("invalid arm ID")
+    return "bl-" + hashlib.sha256(arm_id.encode("utf-8")).hexdigest()[:26]
+
+
+def _belongs_to_arm(project: str, prefix: str) -> bool:
+    return project.startswith(prefix + "_") or project.startswith(prefix + "-")
+
+
+def cleanup_arm_resources(
+    arm_id: str,
+    *,
+    creators_quiescent: bool = False,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    total_timeout: float = TOTAL_CLEANUP_SECONDS,
+    stop_timeout: float = STOP_CLEANUP_SECONDS,
+) -> dict[str, object]:
+    """Stop and remove only Compose resources created under this arm's prefix.
+
+    Docker inventory and each inspect/action call share a hard wall-clock
+    budget. Containers must be confirmed stopped inside the first five seconds;
+    the whole cleanup, including final verification, is capped at fifteen.
+    The caller must prove the Harbor/Compose creator process group is gone
+    before authorizing cleanup; empty inventories alone cannot prove that.
+    Images and resources with any other project label are never changed.
+    """
+    started = time.monotonic()
+    if creators_quiescent is not True:
+        return {"status": "UNKNOWN", "arm_id": arm_id, "found": [], "stopped": [],
+                "removed": [], "error": "Harbor/Compose creators are not proven quiescent"}
+    if (isinstance(total_timeout, bool) or not isinstance(total_timeout, (int, float))
+            or not 0 < total_timeout <= TOTAL_CLEANUP_SECONDS
+            or isinstance(stop_timeout, bool) or not isinstance(stop_timeout, (int, float))
+            or not 0 < stop_timeout <= min(STOP_CLEANUP_SECONDS, total_timeout)):
+        return {"status": "UNKNOWN", "found": [], "stopped": [], "removed": [],
+                "error": "invalid cleanup timeout"}
+    try:
+        prefix = arm_project_prefix(arm_id)
+    except ValueError as exc:
+        return {"status": "UNKNOWN", "found": [], "stopped": [], "removed": [],
+                "error": str(exc)}
+    deadline = started + total_timeout
+    stop_deadline = started + stop_timeout
+    found: list[dict[str, str]] = []
+    stopped: list[str] = []
+    removed: list[dict[str, str]] = []
+
+    def docker(*args: str, before: float = deadline) -> str:
+        remaining = min(deadline, before) - time.monotonic()
+        if remaining <= 0:
+            raise CleanupUnknown("cleanup deadline exceeded")
+        try:
+            result = run(["docker", *args], capture_output=True, text=True,
+                         check=False, timeout=remaining)
+        except subprocess.TimeoutExpired as exc:
+            raise CleanupUnknown("Docker command timed out") from exc
+        if result.returncode != 0:
+            raise CleanupUnknown((result.stderr or "docker command failed").strip())
+        return result.stdout
+
+    def inventory() -> list[dict[str, object]]:
+        objects: list[dict[str, object]] = []
+        commands = (
+            ("container", ("ps", "-aq", "--filter", f"label={PROJECT_LABEL}")),
+            ("network", ("network", "ls", "-q", "--filter", f"label={PROJECT_LABEL}")),
+            ("volume", ("volume", "ls", "-q", "--filter", f"label={PROJECT_LABEL}")),
+        )
+        for kind, args in commands:
+            ids = [line.strip() for line in docker(*args).splitlines() if line.strip()]
+            validator = _CONTAINER_ID if kind == "container" else _RESOURCE_ID
+            if any(not validator.fullmatch(item) for item in ids) or len(ids) != len(set(ids)):
+                raise CleanupUnknown(f"Docker returned an invalid {kind} ID")
+            for offset in range(0, len(ids), 128):
+                batch = ids[offset:offset + 128]
+                template = ("{{json .Config.Labels}}|{{.State.Running}}" if kind == "container"
+                            else "{{json .Labels}}")
+                output = docker("inspect", "--format", template, *batch)
+                rows = output.splitlines()
+                if len(rows) != len(batch):
+                    raise CleanupUnknown(f"incomplete {kind} inspection")
+                for object_id, row in zip(batch, rows):
+                    parts = row.strip().split("|", 1) if kind == "container" else [row.strip()]
+                    try:
+                        labels = json.loads(parts[0]) if parts[0] not in ("", "<no value>") else {}
+                    except json.JSONDecodeError as exc:
+                        raise CleanupUnknown(f"could not parse {kind} labels") from exc
+                    if not isinstance(labels, dict):
+                        raise CleanupUnknown(f"invalid {kind} labels")
+                    project = labels.get(PROJECT_LABEL)
+                    if not isinstance(project, str):
+                        raise CleanupUnknown(f"{kind} is missing its Compose project label")
+                    if not _belongs_to_arm(project, prefix):
+                        continue
+                    running = False
+                    if kind == "container":
+                        if len(parts) != 2 or parts[1].strip() not in {"true", "false"}:
+                            raise CleanupUnknown("could not determine container running state")
+                        running = parts[1].strip() == "true"
+                    objects.append({"kind": kind, "id": object_id, "project": project,
+                                    "running": running})
+        return objects
+
+    try:
+        found_keys: set[tuple[str, str]] = set()
+        removed_keys: set[tuple[str, str]] = set()
+        while time.monotonic() < deadline:
+            resources = inventory()
+            for item in resources:
+                key = (str(item["kind"]), str(item["id"]))
+                if key not in found_keys:
+                    found_keys.add(key)
+                    found.append({"kind": key[0], "id": key[1], "project": str(item["project"])})
+            containers = [item for item in resources if item["kind"] == "container"]
+            for item in containers:
+                object_id = str(item["id"])
+                if item["running"]:
+                    # Never extend a stop attempt beyond the five-second
+                    # compute-stop budget. If Docker cannot confirm it in time,
+                    # leave the campaign UNKNOWN for operator intervention.
+                    docker("kill", object_id, before=stop_deadline)
+                    running = docker("inspect", "--format", "{{.State.Running}}",
+                                     object_id, before=stop_deadline).strip()
+                    if running != "false":
+                        raise CleanupUnknown(f"container {object_id} is still running")
+                    if object_id not in stopped:
+                        stopped.append(object_id)
+                docker("rm", object_id)
+                removed_keys.add(("container", object_id))
+                removed.append({"kind": "container", "id": object_id})
+
+            # Never force-remove attached networks or volumes. A Docker
+            # "in use" response triggers a fresh label inventory and bounded
+            # retry; uncertainty still ends as UNKNOWN at the deadline.
+            if containers:
+                continue
+            try:
+                for kind in ("network", "volume"):
+                    for item in resources:
+                        if item["kind"] != kind:
+                            continue
+                        object_id = str(item["id"])
+                        if (kind, object_id) in removed_keys:
+                            continue
+                        command = (("network", "rm", object_id) if kind == "network"
+                                   else ("volume", "rm", object_id))
+                        docker(*command)
+                        removed_keys.add((kind, object_id))
+                        removed.append({"kind": kind, "id": object_id})
+            except CleanupUnknown as exc:
+                if "in use" not in str(exc).lower():
+                    raise
+                time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+                continue
+
+            remaining = inventory()
+            if remaining:
+                continue
+            return {
+                "status": "CLEANED", "arm_id": arm_id, "project_prefix": prefix,
+                "creator_quiescence": "PROVEN", "found": found, "stopped": stopped,
+                "removed": removed, "stop_timeout_seconds": stop_timeout,
+                "total_timeout_seconds": total_timeout,
+                "elapsed_seconds": round(time.monotonic() - started, 4),
+            }
+        raise CleanupUnknown("cleanup deadline exceeded")
+    except Exception as exc:
+        return {"status": "UNKNOWN", "arm_id": arm_id, "project_prefix": prefix,
+                "found": found, "stopped": stopped, "removed": removed,
+                "stop_timeout_seconds": stop_timeout, "total_timeout_seconds": total_timeout,
+                "error": str(exc) or type(exc).__name__,
+                "elapsed_seconds": round(time.monotonic() - started, 4)}
 
 
 def cleanup_compose_project(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -14,6 +15,8 @@ import pytest
 from benchmarks.autonomous_v01 import runner
 from benchmarks.autonomous_v01 import full_arm_launch as launch
 from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline
+from benchmarks.autonomous_v01.runner import _copy_arm_scoped_harbor_task
+from benchmarks.autonomous_v01.harbor_cleanup import arm_project_prefix
 
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="whole-arm supervision requires POSIX")
@@ -55,6 +58,31 @@ def config_for(jobs_root, checkout, sha):
 
 def _git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def test_arm_scoped_harbor_task_binds_compose_project_name_without_changing_pinned_files(tmp_path):
+    source = tmp_path / "source-task"
+    source.mkdir()
+    (source / "task.toml").write_text("[task]\nversion = '1'\n")
+    environment = tmp_path / "source-environment"
+    environment.mkdir()
+    (environment / "docker-compose.yaml").write_text("services: {}\n")
+    (source / "environment").symlink_to(environment, target_is_directory=True)
+    arm_root = tmp_path / "arm"
+    arm_root.mkdir()
+    arm_id = "pair-4-bananloop_full"
+
+    scoped = _copy_arm_scoped_harbor_task(
+        source, arm_root, arm_id,
+        hashlib.sha256((source / "task.toml").read_bytes()).hexdigest(),
+    )
+
+    assert scoped.name == arm_project_prefix(arm_id)
+    assert scoped.resolve().name == arm_project_prefix(arm_id)
+    assert (scoped / "environment").is_symlink()
+    assert (scoped / "environment").resolve() == environment
+    assert (scoped / "task.toml").read_bytes() == (source / "task.toml").read_bytes()
+
 
 
 def test_gate_rejects_bad_manifest_before_creating_arm(tmp_path):
@@ -106,7 +134,7 @@ def test_json_worker_config_restores_paths_for_real_backend_constructor(tmp_path
     assert backend.jobs_root == (tmp_path / "jobs").absolute()
 
 
-def test_runs_single_worker_and_cleans_only_derived_exact_projects(tmp_path, monkeypatch):
+def test_cleanup_status_is_independent_of_harbor_trial_inventory(tmp_path, monkeypatch):
     checkout, mp, pp, manifest, sha = evidence(tmp_path)
     root = tmp_path / "arm"
     candidate = tmp_path / "candidate.py"
@@ -132,30 +160,30 @@ def test_runs_single_worker_and_cleans_only_derived_exact_projects(tmp_path, mon
         jobs.mkdir()
         (jobs / "config.json").write_text(json.dumps({"trial_name": "trial-x", "environment": {"type": "docker"},
             "task": {"steps": [], "verifier": {"environment_mode": "shared"}}}))
-        return {"status": "COMPLETED", "returncode": 0, "deadline_epoch": deadline.epoch}
+        return {"status": "COMPLETED", "returncode": 0, "deadline_epoch": deadline.epoch,
+                "creator_quiescence": "PROVEN"}
 
-    def clean(project):
-        removed.append(project)
-        return {"status": "CLEANED", "removed": []}
+    def clean(cleanup_arm_id, **_kwargs):
+        removed.append(cleanup_arm_id)
+        return {"status": "CLEANED", "found": [], "stopped": [], "removed": []}
 
     monkeypatch.setattr(launch, "_unused", None, raising=False)
     monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", fake_run)
-    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_compose_project", clean)
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources", clean)
     record = launch.launch_full_arm(manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
         expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4", candidate_source_sha=sha,
         arm_id="pair-4-bananloop_full", backend_config=config_for(root, checkout, sha), arm_root=root, candidate_path=candidate)
     assert record["gate"]["authorization"] == "NOT_ESTABLISHED"
-    assert record["result"]["status"] == "INTERRUPTED_UNKNOWN"
-    assert record["result"]["worker_status"] == "DONE"
-    assert record["cleanup_status"] == "UNKNOWN"
-    assert all(item["status"] == "CLEANED" for item in record["cleanup"])
+    assert record["result"]["status"] == "DONE"
+    assert record["cleanup_status"] == "CLEANED"
+    assert record["cleanup"]["status"] == "CLEANED"
     assert record["result"]["final_artifact"]["status"] == "CAPTURED"
     assert record["result"]["final_artifact"]["files"][0]["sha256"] == "worker-sha"
-    assert removed == ["trial-x__agent", "trial-x__env"]
+    assert removed == ["pair-4-bananloop_full"]
     assert json.loads((root / "result.json").read_text()) == record
 
 
-def test_unclear_trial_inventory_marks_unknown_and_does_not_cleanup(tmp_path, monkeypatch):
+def test_unclear_trial_inventory_still_runs_arm_scoped_cleanup(tmp_path, monkeypatch):
     checkout, mp, pp, manifest, sha = evidence(tmp_path)
     root = tmp_path / "arm"
     candidate = tmp_path / "candidate.py"
@@ -163,18 +191,53 @@ def test_unclear_trial_inventory_marks_unknown_and_does_not_cleanup(tmp_path, mo
     def timed_out(_command, *, arm_root, deadline, **_kwargs):
         (arm_root / "harbor-jobs").mkdir(mode=0o700)
         (arm_root / "harbor-jobs" / "partial").mkdir()
-        return {"status": "TIMED_OUT", "returncode": -15, "deadline_epoch": deadline.epoch}
+        return {"status": "TIMED_OUT", "returncode": -15, "deadline_epoch": deadline.epoch,
+                "creator_quiescence": "PROVEN"}
     monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", timed_out)
-    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_compose_project",
-                        lambda project: pytest.fail("must not clean unknown ownership"))
+    cleanup_calls = []
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
+                        lambda arm_id, **_kwargs: cleanup_calls.append(arm_id) or {"status": "UNKNOWN", "arm_id": arm_id,
+                                        "found": [], "stopped": [], "removed": [],
+                                        "error": "daemon unavailable"})
     record = launch.launch_full_arm(manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
         expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4", candidate_source_sha=sha,
         arm_id="pair-4-bananloop_full", backend_config=config_for(root, checkout, sha), arm_root=root, candidate_path=candidate)
     assert record["result"]["status"] == "INTERRUPTED_UNKNOWN"
     assert record["result"]["usage_unknown"] is True
-    assert record["result"]["result_status"] == "RECOVERY_FAILED"
+    assert record["result"]["result_status"] == "RECOVERY_NOT_ATTEMPTED"
+    assert record["champion_recovery"] == {
+        "status": "NOT_ATTEMPTED", "reason": "CLEANUP_NOT_CONFIRMED",
+    }
     assert record["result"]["final_artifact"]["status"] == "UNKNOWN"
     assert record["cleanup_status"] == "UNKNOWN"
+    assert cleanup_calls == ["pair-4-bananloop_full"]
+
+
+def test_creator_group_unknown_blocks_cleanup_and_marks_arm_unknown(tmp_path, monkeypatch):
+    checkout, mp, pp, manifest, sha = evidence(tmp_path)
+    root = tmp_path / "arm"
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text("partial\n")
+
+    def unproven_worker(_command, *, cwd, arm_root, deadline):
+        (arm_root / "harbor-jobs").mkdir()
+        return {"status": "TIMED_OUT", "returncode": -9, "deadline_epoch": deadline.epoch,
+                "creator_quiescence": "UNKNOWN"}
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", unproven_worker)
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
+                        lambda *_args, **_kwargs: pytest.fail("cleanup must not race a live creator"))
+    record = launch.launch_full_arm(manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
+        expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4",
+        candidate_source_sha=sha, arm_id="pair-4-bananloop_full",
+        backend_config=config_for(root, checkout, sha), arm_root=root, candidate_path=candidate)
+
+    assert record["worker"]["creator_quiescence"] == "UNKNOWN"
+    assert record["cleanup_status"] == "UNKNOWN"
+    assert record["cleanup"]["removed"] == []
+    assert record["result"]["status"] == "INTERRUPTED_UNKNOWN"
+    assert record["result"]["result_status"] == "RECOVERY_NOT_ATTEMPTED"
+    assert record["champion_recovery"]["status"] == "NOT_ATTEMPTED"
 
 
 def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provider_calls(
@@ -268,6 +331,23 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
 
     publisher = threading.Thread(target=publish_champion_once_worker_has_initialized_state)
     publisher.start()
+    lifecycle = []
+    real_materialize = __import__(
+        "benchmarks.autonomous_v01.champion_recovery", fromlist=["materialize_snapshot"]
+    ).materialize_snapshot
+
+    def cleanup_after_worker_exit(*args, **kwargs):
+        lifecycle.append("cleanup")
+        return {"status": "CLEANED", "arm_id": arm_id, "found": [], "stopped": [], "removed": []}
+
+    def materialize_after_cleanup(*args, **kwargs):
+        lifecycle.append("recovery")
+        return real_materialize(*args, **kwargs)
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
+                        cleanup_after_worker_exit)
+    monkeypatch.setattr("benchmarks.autonomous_v01.champion_recovery.materialize_snapshot",
+                        materialize_after_cleanup)
     unverified_candidate = tmp_path / "candidate.py"
     unverified_candidate.write_text("unverified output must not be returned\n")
     record = launch.launch_full_arm(
@@ -284,6 +364,9 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
     assert not (root / "worker-result.json").exists()
     assert not (root / "harbor-jobs").exists()
     assert record["result"]["result_status"] == "CHAMPION_RECOVERED"
+    assert lifecycle == ["cleanup", "recovery"]
+    assert record["cleanup_status"] == "CLEANED"
+    assert record["result"]["champion_recovery"]["status"] == "CHAMPION_RECOVERED"
     recovery = record["champion_recovery"]
     assert recovery["snapshot_id"] == champion
     recovered = Path(recovery["materialized_path"])
@@ -297,7 +380,6 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
     assert resolve_champion(discovered_root, discovered_id)[0] == champion
 
 
-def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(tmp_path, monkeypatch):
 @pytest.mark.parametrize("worker_status", ["PROTOCOL_REJECTED", "READY_FOR_OWNER_APPROVAL"])
 def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(
         tmp_path, monkeypatch, worker_status):
@@ -310,11 +392,12 @@ def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(
             "deadline_epoch": deadline.epoch, "usage": {"known": True},
             "final_artifact": {"status": "UNKNOWN", "files": []}}
         (arm_root / "worker-result.json").write_text(json.dumps(receipt))
-        return {"status": "COMPLETED", "returncode": 0, "deadline_epoch": deadline.epoch}
+        return {"status": "COMPLETED", "returncode": 0, "deadline_epoch": deadline.epoch,
+                "creator_quiescence": "PROVEN"}
 
     monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", worker_before_harbor)
-    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_compose_project",
-                        lambda project: pytest.fail("Harbor did not start"))
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
+                        lambda arm_id: pytest.fail("Harbor did not start"))
     record = launch.launch_full_arm(manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
         expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4", candidate_source_sha=sha,
         arm_id="pair-4-bananloop_full", backend_config=config_for(root, checkout, sha), arm_root=root)
@@ -331,6 +414,9 @@ def test_keyboard_interrupt_is_reraised_after_unknown_result_is_durable(tmp_path
     def interrupted(*_args, **_kwargs):
         raise KeyboardInterrupt()
     monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", interrupted)
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
+                        lambda arm_id: {"status": "UNKNOWN", "arm_id": arm_id,
+                                        "found": [], "stopped": [], "removed": []})
     with pytest.raises(KeyboardInterrupt):
         launch.launch_full_arm(manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
             expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4",

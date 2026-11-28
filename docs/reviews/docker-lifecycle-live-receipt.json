@@ -1,0 +1,616 @@
+{
+  "ac02_status": "PASS",
+  "acceptance_checks": {
+    "active_operation_before_deadline": true,
+    "cleanup_complete": true,
+    "cleanup_within_fifteen_second_budget": true,
+    "creator_quiescence_proven": true,
+    "harbor_killed_without_final_report": true,
+    "images_unchanged": true,
+    "llm_calls_zero": true,
+    "parallel_campaign_unchanged": true,
+    "repeat_cleanup_idempotent": true,
+    "running_containers_zero_within_five_seconds_of_deadline": true,
+    "watchdog_timed_out": true,
+    "zero_running_at_deadline_plus_five": true
+  },
+  "active_operation_observation": {
+    "container_id": "2614645fc59481e917bd32e93b7f92b46ac22d08bebdc5ff4863b50071ca1075",
+    "docker_top": "",
+    "docker_top_error": "Error response from daemon: Couldn't find PID field in ps output\n",
+    "oracle_compose_processes": [
+      {
+        "command": "docker compose --project-name bl-71370d0d820d2d549ae160e0bd__kctgytq__env --project-directory /tmp/bl053-harbor-watchdog-asdpf2gb/bl-71370d0d820d2d549ae160e0bd/environment -f /tmp/tmpkeol8hkz/bl-71370d0d820d2d549ae160e0bd__kCTGYtq__env-docker-compose-resources.json -f /home/sonik/bananloop-benchmark-env/harbor-venv/lib/python3.12/site-packages/harbor/environments/docker/docker-compose-prebuilt.yaml -f /tmp/bl053-harbor-watchdog-asdpf2gb/bl-71370d0d820d2d549ae160e0bd/environment/docker-compose.yaml -f /tmp/tmp6tz22ej6/docker-compose-environment.json -f /tmp/tmpdpsepnay/docker-compose-mounts.json exec -e DEBIAN_FRONTEND=noninteractive main bash -c (/solution/solve.sh) > /logs/agent/oracle.txt 2>&1",
+        "pgid": 251832,
+        "pid": 253337,
+        "ppid": 251832,
+        "sid": 251832
+      }
+    ],
+    "oracle_operation_visible": true,
+    "resources": {
+      "container": [
+        [
+          "2614645fc59481e917bd32e93b7f92b46ac22d08bebdc5ff4863b50071ca1075",
+          "bl-71370d0d820d2d549ae160e0bd__kctgytq__env",
+          "true"
+        ]
+      ],
+      "network": [
+        [
+          "e61041d1d19e4665e5512eb243714332df013dfdaf196ebd5d9754aa5056c784",
+          "bl-71370d0d820d2d549ae160e0bd__kctgytq__env"
+        ]
+      ],
+      "volume": [
+        [
+          "bl-71370d0d820d2d549ae160e0bd__kctgytq__env_arm-data",
+          "bl-71370d0d820d2d549ae160e0bd__kctgytq__env"
+        ]
+      ]
+    }
+  },
+  "arm_id": "bl053-live-harbor-oracle-982390ff626b92b8",
+  "cleanup": {
+    "arm_id": "bl053-live-harbor-oracle-982390ff626b92b8",
+    "creator_quiescence": "PROVEN",
+    "elapsed_seconds": 4.6747,
+    "found": [
+      {
+        "id": "2614645fc594",
+        "kind": "container",
+        "project": "bl-71370d0d820d2d549ae160e0bd__kctgytq__env"
+      },
+      {
+        "id": "e61041d1d19e",
+        "kind": "network",
+        "project": "bl-71370d0d820d2d549ae160e0bd__kctgytq__env"
+      },
+      {
+        "id": "bl-71370d0d820d2d549ae160e0bd__kctgytq__env_arm-data",
+        "kind": "volume",
+        "project": "bl-71370d0d820d2d549ae160e0bd__kctgytq__env"
+      }
+    ],
+    "project_prefix": "bl-71370d0d820d2d549ae160e0bd",
+    "removed": [
+      {
+        "id": "2614645fc594",
+        "kind": "container"
+      },
+      {
+        "id": "e61041d1d19e",
+        "kind": "network"
+      },
+      {
+        "id": "bl-71370d0d820d2d549ae160e0bd__kctgytq__env_arm-data",
+        "kind": "volume"
+      }
+    ],
+    "status": "CLEANED",
+    "stop_timeout_seconds": 4.935528523999892,
+    "stopped": [
+      "2614645fc594"
+    ],
+    "total_timeout_seconds": 15.0
+  },
+  "cleanup_completed_seconds_after_deadline": 4.7392,
+  "cleanup_docker_commands": [
+    {
+      "command": [
+        "ps",
+        "-aq",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.028,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Config.Labels}}|{{.State.Running}}",
+        "2614645fc594",
+        "bf255df396e0",
+        "5fb9b002c291",
+        "c4e94fb18a7a",
+        "d9f4929a4584",
+        "549b9ff24bbd"
+      ],
+      "elapsed_seconds": 0.015,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "network",
+        "ls",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.013,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Labels}}",
+        "1f92658ecc4d",
+        "e61041d1d19e",
+        "84b0be67fa81",
+        "199d133e51c0",
+        "07d71d34e49e",
+        "a8310e3bb5e4",
+        "e3f14aac14b1"
+      ],
+      "elapsed_seconds": 0.0245,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "volume",
+        "ls",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.0144,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Labels}}",
+        "are-v1-1-budgeted-imputation-mca__hbdbejr__env_are-deliverable-0",
+        "are-v1-1-budgeted-imputation-mca__hbdbejr__env_are-secret",
+        "are-v1-1-budgeted-imputation-mca__np3yy74__env_are-deliverable-0",
+        "are-v1-1-budgeted-imputation-mca__np3yy74__env_are-secret",
+        "bl-50a4ac019265ba72b405def2b0__control__agent_arm-data",
+        "bl-71370d0d820d2d549ae160e0bd__kctgytq__env_arm-data",
+        "budgeted-imputation-mcar50__c7ejfds__env_are-deliverable-0",
+        "cpu-decoder-graph-executor__yolrvzc__env_are-deliverable-0",
+        "dctabeval-aeac-pooled-cat-statis__2pxknsw__env_are-deliverable-0",
+        "dctabeval-aeac-pooled-cat-statis__eqkbheu__env_are-deliverable-0"
+      ],
+      "elapsed_seconds": 0.0301,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "kill",
+        "2614645fc594"
+      ],
+      "elapsed_seconds": 2.9758,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{.State.Running}}",
+        "2614645fc594"
+      ],
+      "elapsed_seconds": 0.1323,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "rm",
+        "2614645fc594"
+      ],
+      "elapsed_seconds": 0.6265,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "ps",
+        "-aq",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.0329,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Config.Labels}}|{{.State.Running}}",
+        "bf255df396e0",
+        "5fb9b002c291",
+        "c4e94fb18a7a",
+        "d9f4929a4584",
+        "549b9ff24bbd"
+      ],
+      "elapsed_seconds": 0.0145,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "network",
+        "ls",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.0137,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Labels}}",
+        "1f92658ecc4d",
+        "e61041d1d19e",
+        "84b0be67fa81",
+        "199d133e51c0",
+        "07d71d34e49e",
+        "a8310e3bb5e4",
+        "e3f14aac14b1"
+      ],
+      "elapsed_seconds": 0.0252,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "volume",
+        "ls",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.014,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Labels}}",
+        "are-v1-1-budgeted-imputation-mca__hbdbejr__env_are-deliverable-0",
+        "are-v1-1-budgeted-imputation-mca__hbdbejr__env_are-secret",
+        "are-v1-1-budgeted-imputation-mca__np3yy74__env_are-deliverable-0",
+        "are-v1-1-budgeted-imputation-mca__np3yy74__env_are-secret",
+        "bl-50a4ac019265ba72b405def2b0__control__agent_arm-data",
+        "bl-71370d0d820d2d549ae160e0bd__kctgytq__env_arm-data",
+        "budgeted-imputation-mcar50__c7ejfds__env_are-deliverable-0",
+        "cpu-decoder-graph-executor__yolrvzc__env_are-deliverable-0",
+        "dctabeval-aeac-pooled-cat-statis__2pxknsw__env_are-deliverable-0",
+        "dctabeval-aeac-pooled-cat-statis__eqkbheu__env_are-deliverable-0"
+      ],
+      "elapsed_seconds": 0.0233,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "network",
+        "rm",
+        "e61041d1d19e"
+      ],
+      "elapsed_seconds": 0.457,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "volume",
+        "rm",
+        "bl-71370d0d820d2d549ae160e0bd__kctgytq__env_arm-data"
+      ],
+      "elapsed_seconds": 0.1169,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "ps",
+        "-aq",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.0265,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Config.Labels}}|{{.State.Running}}",
+        "bf255df396e0",
+        "5fb9b002c291",
+        "c4e94fb18a7a",
+        "d9f4929a4584",
+        "549b9ff24bbd"
+      ],
+      "elapsed_seconds": 0.014,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "network",
+        "ls",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.0141,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Labels}}",
+        "1f92658ecc4d",
+        "84b0be67fa81",
+        "199d133e51c0",
+        "07d71d34e49e",
+        "a8310e3bb5e4",
+        "e3f14aac14b1"
+      ],
+      "elapsed_seconds": 0.0238,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "volume",
+        "ls",
+        "-q",
+        "--filter",
+        "label=com.docker.compose.project"
+      ],
+      "elapsed_seconds": 0.0142,
+      "returncode": 0
+    },
+    {
+      "command": [
+        "inspect",
+        "--format",
+        "{{json .Labels}}",
+        "are-v1-1-budgeted-imputation-mca__hbdbejr__env_are-deliverable-0",
+        "are-v1-1-budgeted-imputation-mca__hbdbejr__env_are-secret",
+        "are-v1-1-budgeted-imputation-mca__np3yy74__env_are-deliverable-0",
+        "are-v1-1-budgeted-imputation-mca__np3yy74__env_are-secret",
+        "bl-50a4ac019265ba72b405def2b0__control__agent_arm-data",
+        "budgeted-imputation-mcar50__c7ejfds__env_are-deliverable-0",
+        "cpu-decoder-graph-executor__yolrvzc__env_are-deliverable-0",
+        "dctabeval-aeac-pooled-cat-statis__2pxknsw__env_are-deliverable-0",
+        "dctabeval-aeac-pooled-cat-statis__eqkbheu__env_are-deliverable-0"
+      ],
+      "elapsed_seconds": 0.024,
+      "returncode": 0
+    }
+  ],
+  "cleanup_elapsed_seconds": 4.6747,
+  "cleanup_started_seconds_after_deadline": 0.0645,
+  "cleanup_stop_budget_seconds": 4.935528523999892,
+  "command": "uv run --offline python benchmarks/autonomous_v01/live/bl053_docker_lifecycle_harness.py",
+  "compose_creator_group_matches_watchdog": true,
+  "creator_process_group_quiescent": true,
+  "deadline_epoch": 1795890919.7416444,
+  "deadline_plus_five_observation": {
+    "observation_completed_seconds_after_deadline": 3.6213,
+    "observation_started_seconds_after_deadline": 3.5001,
+    "resources": {
+      "container": [
+        [
+          "2614645fc59481e917bd32e93b7f92b46ac22d08bebdc5ff4863b50071ca1075",
+          "bl-71370d0d820d2d549ae160e0bd__kctgytq__env",
+          "false"
+        ]
+      ],
+      "network": [
+        [
+          "e61041d1d19e4665e5512eb243714332df013dfdaf196ebd5d9754aa5056c784",
+          "bl-71370d0d820d2d549ae160e0bd__kctgytq__env"
+        ]
+      ],
+      "volume": [
+        [
+          "bl-71370d0d820d2d549ae160e0bd__kctgytq__env_arm-data",
+          "bl-71370d0d820d2d549ae160e0bd__kctgytq__env"
+        ]
+      ]
+    },
+    "running_container_count": 0
+  },
+  "deadline_seconds": 45,
+  "docker_version": "29.8.2",
+  "harbor_final_report_present": false,
+  "harbor_output_files": [
+    "bl053-live-5a3b3868/bl-71370d0d820d2d549ae160e0bd__kCTGYtq/config.json",
+    "bl053-live-5a3b3868/bl-71370d0d820d2d549ae160e0bd__kCTGYtq/lock.json",
+    "bl053-live-5a3b3868/bl-71370d0d820d2d549ae160e0bd__kCTGYtq/trial.log",
+    "bl053-live-5a3b3868/config.json",
+    "bl053-live-5a3b3868/job.log",
+    "bl053-live-5a3b3868/lock.json",
+    "bl053-live-5a3b3868/result.json"
+  ],
+  "harbor_result_files": [
+    {
+      "finished_at": null,
+      "json_keys": [
+        "finished_at",
+        "id",
+        "n_total_trials",
+        "started_at",
+        "stats",
+        "updated_at"
+      ],
+      "path": "bl053-live-5a3b3868/result.json",
+      "sha256": "192fa90c51f6394ddc938bb42e16ed81e4dc906226090a93a4bb3683ae21f85f",
+      "size_bytes": 547,
+      "status": null
+    }
+  ],
+  "harbor_version": "0.25.0",
+  "harness": "benchmarks/autonomous_v01/live/bl053_docker_lifecycle_harness.py",
+  "image_ids_before": [
+    "sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb",
+    "sha256:14d2cd7c8f7b36314841805af2784620b406757f92ddc7603b8fcef2057c19e1",
+    "sha256:15f761f78ae03b7ad1f8eda8a73e9250783d86fa9b1230cc4b3b88746758fdbe",
+    "sha256:1bb6c112e0e005fb8636dc374f2b762f3d79537b228073c4d2736bd09083bba8",
+    "sha256:24dcd2212369b30ad6309344387e115fc55ecd03cfd673990c191736fe03786e",
+    "sha256:3a282752833ce34730ee0621e22033501c993f45742775ca57f04c9ff27178a0",
+    "sha256:3aa086334095e982337c527c9324560e6218c6601b313d607cca7ad0071d1cf1",
+    "sha256:3b043696a33b787b0e05f960a7c180e47378016c0c7c0e72ec2cf658af795bac",
+    "sha256:426ce20768a74df95dacc539c5bfe21b07303f95854cca093caf4d94080bb75b",
+    "sha256:47bf0dd046b86516eabfa84546389401785a65019433d3ba7ed0f15a9fd99d9b",
+    "sha256:4ac7196375b04b6804f2b9ccf0059a64fdfc0e1fb0058ee5d7275dbdb0e6198a",
+    "sha256:4c4dc38948bd44aeac45b98b396b3715545681642c418557f1df50364036e1a5",
+    "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8",
+    "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2",
+    "sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11",
+    "sha256:5cbebbcb84b37ca09423d2dc1d388f0bb8cecfdea09653ef854b53531ef20ea0",
+    "sha256:5d2bac54769dc124be218efc1a1495210197a25652f6005ad327d9fa5bc8f9f4",
+    "sha256:5f9c84f29c2aef2fb12bab93098b06f39e059f8d50313414ff8fe97e444d45f4",
+    "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+    "sha256:682b01ecc8b472b9cf422bf2732d6f30a08c9a6fbc7d75703a5e4b7028c02ddd",
+    "sha256:71017784cab191c286a2ae206f345b00706ceb51c80c1c2dc9c78835dc69cf12",
+    "sha256:7c4cefdf35f1455fb2817780d50360401d257709ec8f72f392e67c069e977e68",
+    "sha256:8163c113d0a6d18e7708969dc65e32adaac9884631b40651585403af38801ddb",
+    "sha256:926252b1f9c047d96fac104aebbcd9128739d23c22a7bb3a7de9ddb1f9682fe7",
+    "sha256:9516a39fe901c862f7c31dd643e40a60074faaf906945446c389f68d080a9cc1",
+    "sha256:adbe49bfbba06f2a0335dff9097da2267872d43a8a3bc69026672c12729b1c4a",
+    "sha256:c6622b693b57caec70b9d00acd9318e4850a33b206f9a9ef900b522d968606c2",
+    "sha256:ca48fe7465098a442b0e0446bcf86556cbd062ccdded0b6dab4f2983fa71adc9",
+    "sha256:db6a3d151f7777cb53d9fdf38d481b18dffb2e962dd88e0fc2700292e9b66486",
+    "sha256:dd54ec300f39cb3bb9766592fcde5e92fce7b09df64364a21551cb8eb04757f7",
+    "sha256:ecaa5e7829d6aca51f8dc782396717d0b53460adeb263644e2f1c25b2a0e0df1",
+    "sha256:f8609c86115e4f304fc0c9e1e9d176693d3c11e53f7986a07d3bdbece23d6875"
+  ],
+  "images_unchanged": true,
+  "llm_calls": 0,
+  "not_proven": [],
+  "parallel_arm_id": "bl053-live-harbor-oracle-982390ff626b92b8-parallel",
+  "parallel_campaign_unchanged": true,
+  "parallel_cleanup": {
+    "arm_id": "bl053-live-harbor-oracle-982390ff626b92b8-parallel",
+    "creator_quiescence": "PROVEN",
+    "elapsed_seconds": 2.9281,
+    "found": [
+      {
+        "id": "bf255df396e0",
+        "kind": "container",
+        "project": "bl-50a4ac019265ba72b405def2b0__control__agent"
+      },
+      {
+        "id": "1f92658ecc4d",
+        "kind": "network",
+        "project": "bl-50a4ac019265ba72b405def2b0__control__agent"
+      },
+      {
+        "id": "bl-50a4ac019265ba72b405def2b0__control__agent_arm-data",
+        "kind": "volume",
+        "project": "bl-50a4ac019265ba72b405def2b0__control__agent"
+      }
+    ],
+    "project_prefix": "bl-50a4ac019265ba72b405def2b0",
+    "removed": [
+      {
+        "id": "bf255df396e0",
+        "kind": "container"
+      },
+      {
+        "id": "1f92658ecc4d",
+        "kind": "network"
+      },
+      {
+        "id": "bl-50a4ac019265ba72b405def2b0__control__agent_arm-data",
+        "kind": "volume"
+      }
+    ],
+    "status": "CLEANED",
+    "stop_timeout_seconds": 5.0,
+    "stopped": [
+      "bf255df396e0"
+    ],
+    "total_timeout_seconds": 15.0
+  },
+  "parallel_compose_returncode": 0,
+  "parallel_project_prefix": "bl-50a4ac019265ba72b405def2b0",
+  "parallel_resources_after_cleanup": {
+    "container": [
+      [
+        "bf255df396e06178bb73862443e47fffb6a2be1a397dbc96a50f91a1c8670721",
+        "bl-50a4ac019265ba72b405def2b0__control__agent",
+        "true"
+      ]
+    ],
+    "network": [
+      [
+        "1f92658ecc4d1ed30fda160e18a846c53ac0001b65bd3fc6742384c4114dd312",
+        "bl-50a4ac019265ba72b405def2b0__control__agent"
+      ]
+    ],
+    "volume": [
+      [
+        "bl-50a4ac019265ba72b405def2b0__control__agent_arm-data",
+        "bl-50a4ac019265ba72b405def2b0__control__agent"
+      ]
+    ]
+  },
+  "parallel_resources_before_cleanup": {
+    "container": [
+      [
+        "bf255df396e06178bb73862443e47fffb6a2be1a397dbc96a50f91a1c8670721",
+        "bl-50a4ac019265ba72b405def2b0__control__agent",
+        "true"
+      ]
+    ],
+    "network": [
+      [
+        "1f92658ecc4d1ed30fda160e18a846c53ac0001b65bd3fc6742384c4114dd312",
+        "bl-50a4ac019265ba72b405def2b0__control__agent"
+      ]
+    ],
+    "volume": [
+      [
+        "bl-50a4ac019265ba72b405def2b0__control__agent_arm-data",
+        "bl-50a4ac019265ba72b405def2b0__control__agent"
+      ]
+    ]
+  },
+  "preexisting_images_preserved": true,
+  "project_prefix": "bl-71370d0d820d2d549ae160e0bd",
+  "repeat_cleanup": {
+    "arm_id": "bl053-live-harbor-oracle-982390ff626b92b8",
+    "creator_quiescence": "PROVEN",
+    "elapsed_seconds": 0.2404,
+    "found": [],
+    "project_prefix": "bl-71370d0d820d2d549ae160e0bd",
+    "removed": [],
+    "status": "CLEANED",
+    "stop_timeout_seconds": 5.0,
+    "stopped": [],
+    "total_timeout_seconds": 15.0
+  },
+  "residual_resources_after_cleanup": {
+    "container": [],
+    "network": [],
+    "volume": []
+  },
+  "schema": "bananloop-bl053-live-acceptance-v1",
+  "status": "PASS",
+  "watchdog_command": [
+    "/home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor",
+    "run",
+    "--config",
+    "/tmp/bl053-harbor-watchdog-asdpf2gb/job.json",
+    "--yes",
+    "--disable-verification"
+  ],
+  "watchdog_result": {
+    "active_compose_mutation_at_termination": false,
+    "creator_quiescence": "PROVEN",
+    "deadline_epoch": 1795890919.7416444,
+    "process_group_absent": true,
+    "process_group_frozen": true,
+    "process_group_id": 251832,
+    "returncode": -9,
+    "status": "TIMED_OUT"
+  },
+  "watchdog_return_seconds_after_deadline": 0.0645
+}

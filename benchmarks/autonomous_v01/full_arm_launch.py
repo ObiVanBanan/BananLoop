@@ -167,43 +167,8 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
         receipt = {}
     timeout_recovery: dict[str, Any] | None = None
     timeout_recovery_attempted = worker.get("status") in {"TIMED_OUT", "TIMED_OUT_BEFORE_START"}
-    if timeout_recovery_attempted:
-        from .champion_recovery import (
-            ChampionRecoveryError, locate_campaign, materialize_snapshot, resolve_champion,
-        )
-
-        try:
-            configured_state_root = Path(kwargs["state_root"]).expanduser().absolute()
-            if configured_state_root.is_symlink() or Path(arm_id).name != arm_id:
-                raise ChampionRecoveryError("arm campaign state root or ID is unsafe")
-            child_root, campaign_id = locate_campaign(configured_state_root / arm_id)
-            diagnostics: dict[str, Any] = {}
-            snapshot_id, outcome = resolve_champion(
-                child_root, campaign_id, diagnostics=diagnostics,
-            )
-            recovered_project = materialize_snapshot(
-                child_root, campaign_id, snapshot_id, root / "recovered-project",
-            )
-            from .runner import CodexDirectBackend
-
-            recovered_artifact = CodexDirectBackend.snapshot_final_artifacts(
-                task=task, repo=recovered_project, arm_root=root,
-            )
-            timeout_recovery = {
-                **diagnostics, "status": outcome, "campaign_id": campaign_id,
-                "materialized_path": str(recovered_project),
-                "final_artifact_status": recovered_artifact.get("status", "UNKNOWN"),
-            }
-            partial = recovered_artifact
-        except (ChampionRecoveryError, OSError, ValueError, subprocess.SubprocessError) as exc:
-            timeout_recovery = {
-                "status": "RECOVERY_FAILED", "error_type": type(exc).__name__,
-                "error": str(exc) if isinstance(exc, ChampionRecoveryError) else None,
-            }
-            # A hard timeout never returns an unverified worker candidate as a
-            # substitute for a missing/corrupt durable Champion.
-            partial = {"status": "UNKNOWN", "files": []}
-    else:
+    partial: dict[str, Any] = {"status": "UNKNOWN", "files": []}
+    if not timeout_recovery_attempted:
         # The worker owns artifact capture. Re-copying its source into the same
         # exclusive destination can turn a valid CAPTURED receipt into UNKNOWN.
         worker_artifact = receipt.get("final_artifact") if receipt else None
@@ -220,16 +185,10 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
         if not (isinstance(result.get("final_artifact"), dict)
                 and result["final_artifact"].get("status") == "CAPTURED"):
             result["final_artifact"] = partial if candidate_path else result.get("final_artifact", {"status": "UNKNOWN", "files": []})
-    if timeout_recovery is not None:
-        result["champion_recovery"] = timeout_recovery
-        result["result_status"] = (timeout_recovery["status"]
-                                    if timeout_recovery["status"] in {"CHAMPION_RECOVERED", "NO_IMPROVEMENT"}
-                                    else "RECOVERY_FAILED")
-
     # Cleanup only after worker process-group exit. UNKNOWN project derivation
     # authorizes no Docker calls; partial cleanup receipts remain visible.
     from .harbor_trial_projects import identify_trial_compose_projects
-    from .harbor_cleanup import cleanup_compose_project
+    from .harbor_cleanup import cleanup_arm_resources
     # A worker receipt with one of these backend terminal states proves it
     # returned before the Harbor run invocation. With its isolated jobs_root
     # absent, there are no Harbor side effects to clean and its outcome remains
@@ -266,26 +225,80 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
                      "inventory_complete": True, "error": None}
     else:
         inventory = identify_trial_compose_projects(jobs_root)
-    cleanup: list[dict[str, Any]] = []
-    if no_harbor_started:
-        cleanup = []
-    elif inventory.get("status") == "KNOWN" and inventory.get("projects") and inventory.get("configs_seen", 0) > 0:
-        cleanup = [{"project": project, **cleanup_compose_project(project)}
-                   for project in inventory["projects"]]
+    cleanup: dict[str, Any]
+    creators_quiescent = worker.get("creator_quiescence") == "PROVEN"
+    if not creators_quiescent:
+        cleanup = {"status": "UNKNOWN", "arm_id": arm_id, "found": [],
+                   "stopped": [], "removed": [],
+                   "error": "Harbor/Compose creator process group is not proven quiescent; cleanup skipped"}
+    elif no_harbor_started:
+        cleanup = {"status": "CLEANED", "arm_id": arm_id, "found": [],
+                   "stopped": [], "removed": [], "not_needed": True}
     else:
-        cleanup = [{"status": "UNKNOWN", "error": inventory.get("error", "trial project inventory incomplete")}]
-    # A known config inventory authorizes cleanup of those exact projects;
-    # it does not establish a whole-host Docker inventory.
-    cleanup_ok = (no_harbor_started or (inventory.get("status") == "KNOWN"
-                  and inventory.get("inventory_complete") is True
-                  and inventory.get("projects") and len(cleanup) == len(inventory["projects"])
-                  and all(item.get("status") == "CLEANED" for item in cleanup)))
+        # The Docker Compose project label is arm-scoped at task creation, so
+        # cleanup works even when Harbor did not persist its final artifacts.
+        # Convert the absolute arm deadline to the remaining 5-second stop
+        # window so watchdog return latency cannot extend AC-02's limit.
+        stop_budget = max(0.0, min(5.0, 5.0 + deadline.remaining()))
+        cleanup = cleanup_arm_resources(arm_id, creators_quiescent=True,
+                                        stop_timeout=stop_budget)
+    cleanup_ok = cleanup.get("status") == "CLEANED"
     if not cleanup_ok:
         if receipt:
             result["worker_status"] = receipt["status"]
         result["status"] = "INTERRUPTED_UNKNOWN"
         result["usage_unknown"] = True
         result["cleanup_unknown"] = True
+    if timeout_recovery_attempted:
+        if not cleanup_ok:
+            # Recovery reads durable campaign state, so do not inspect or
+            # materialize it while a Docker creator may still be active.
+            timeout_recovery = {
+                "status": "NOT_ATTEMPTED", "reason": "CLEANUP_NOT_CONFIRMED",
+            }
+        else:
+            from .champion_recovery import (
+                ChampionRecoveryError, locate_campaign, materialize_snapshot, resolve_champion,
+            )
+
+            try:
+                configured_state_root = Path(kwargs["state_root"]).expanduser().absolute()
+                if configured_state_root.is_symlink() or Path(arm_id).name != arm_id:
+                    raise ChampionRecoveryError("arm campaign state root or ID is unsafe")
+                child_root, campaign_id = locate_campaign(configured_state_root / arm_id)
+                diagnostics: dict[str, Any] = {}
+                snapshot_id, outcome = resolve_champion(
+                    child_root, campaign_id, diagnostics=diagnostics,
+                )
+                recovered_project = materialize_snapshot(
+                    child_root, campaign_id, snapshot_id, root / "recovered-project",
+                )
+                from .runner import CodexDirectBackend
+
+                recovered_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                    task=task, repo=recovered_project, arm_root=root,
+                )
+                timeout_recovery = {
+                    **diagnostics, "status": outcome, "campaign_id": campaign_id,
+                    "materialized_path": str(recovered_project),
+                    "final_artifact_status": recovered_artifact.get("status", "UNKNOWN"),
+                }
+                result["final_artifact"] = recovered_artifact
+            except (ChampionRecoveryError, OSError, ValueError, subprocess.SubprocessError) as exc:
+                timeout_recovery = {
+                    "status": "RECOVERY_FAILED", "error_type": type(exc).__name__,
+                    "error": str(exc) if isinstance(exc, ChampionRecoveryError) else None,
+                }
+                # A hard timeout never returns an unverified worker candidate
+                # as a substitute for a missing/corrupt durable Champion.
+                result["final_artifact"] = {"status": "UNKNOWN", "files": []}
+        result["champion_recovery"] = timeout_recovery
+        if timeout_recovery["status"] in {"CHAMPION_RECOVERED", "NO_IMPROVEMENT"}:
+            result["result_status"] = timeout_recovery["status"]
+        elif timeout_recovery["status"] == "RECOVERY_FAILED":
+            result["result_status"] = "RECOVERY_FAILED"
+        else:
+            result["result_status"] = "RECOVERY_NOT_ATTEMPTED"
     record = {**identity, "gate": gate, "worker": worker, "result": result,
               "harbor_inventory": inventory, "cleanup": cleanup,
               "cleanup_status": "CLEANED" if cleanup_ok else "UNKNOWN"}

@@ -353,7 +353,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
             "bl=out/'bananloop.json'; harbor=out/'harbor.json'\n"
             "bl.write_text(json.dumps({'repo':repo,'state_dir':state,'candidate_path':candidate,'deadline_epoch':float(deadline)}))\n"
             "job='job-'+task\n"
-            "harbor.write_text(json.dumps({'jobs_dir':str(jobs),'job_name':job,'task_id':task,'overlay_path':sys.argv[8],'candidate_path':candidate,'repo':repo,'bananloop_config':str(bl),'agents':[{}]}))\n"
+            "harbor.write_text(json.dumps({'jobs_dir':str(jobs),'job_name':job,'task_id':task,'overlay_path':sys.argv[8],'tasks':[{'path':sys.argv[8]}],'candidate_path':candidate,'repo':repo,'bananloop_config':str(bl),'agents':[{}]}))\n"
             "print(json.dumps({'bananloop_config':str(bl),'harbor_config':str(harbor)}))\n",
             encoding="utf-8",
         )
@@ -362,7 +362,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
             "source_task_root": str(source), "overlay_path": str(overlay),
             "config_builder_command": [sys.executable, str(config_builder), "{output_dir}",
                                        "{jobs_dir}", task_id, "{candidate_path}", "{repo}",
-                                       "{state_dir}", "{deadline_epoch}", str(overlay)],
+                                           "{state_dir}", "{deadline_epoch}", "{overlay}"],
         }
         adapter = task["adapter"]
         descriptor = {
@@ -393,7 +393,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
         " opts=dict(zip(args[2::2],args[3::2])); task=pathlib.Path(opts['--source-task']).name\n"
         " assert opts['--adapter-id'].endswith('-public-v1')\n"
         " import runpy\n"
-        " builder=pathlib.Path(opts['--overlay']).parent.parent/('builder-'+task+'.py')\n"
+            " builder=pathlib.Path(__file__).parent/('builder-'+task+'.py')\n"
         " sys.argv=[str(builder),opts['--output-dir'],opts['--jobs-dir'],task,"
         + repr({task["task_id"]: task["adapter"]["candidate_path"] for task in tasks})
         + "[task],opts['--repo'],opts['--state-dir'],opts['--deadline-epoch'],opts['--overlay']]\n"
@@ -521,14 +521,16 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
         assert not (archived / "bananloop-optimization.stdout").exists()
         return
     if scenario == "child_deadline":
-        failed, = [item for item in report["runs"] if item["result"]["status"] == "TIMED_OUT"]
+        failed, = [item for item in report["runs"] if item["task_id"] == "act-tensor-sparse-panel-imputation-r2"
+                   and item["system"] == "bananloop_full"]
         result = failed["result"]
-        assert failed["task_id"] == "act-tensor-sparse-panel-imputation-r2"
-        assert result["optimization_returncode"] == 0
+        assert result["status"] == "CHAMPION_RECOVERY_FAILED"
         assert result["harbor_bridge_receipt"]["bananloop_status"] == "DEADLINE_EXCEEDED"
         assert result["usage_unknown"] is True
         assert report["usage"]["unknown_usage_events"] == 1
         assert result["final_artifact"]["status"] == "CAPTURED"
+        assert result["champion_recovery"]["lookup"] == "RECOVERY_FAILED"
+        assert result["champion_recovery"]["error"] == "campaign database is missing or unsafe"
         assert (root / "final-archive" / failed["arm_id"] / "bananloop-optimization.stdout").is_file()
         return
     assert report["usage"]["model_turns_observed"] == 96
@@ -776,12 +778,16 @@ def test_full_backend_kills_process_group_after_term_leader_exits(monkeypatch):
             return 0
 
     sent_signals = []
-    monkeypatch.setattr(autonomous_runner.os, "killpg",
-                        lambda pid, sig: sent_signals.append((pid, sig)))
+    def fake_killpg(pid, sig):
+        sent_signals.append((pid, sig))
+        if sig == 0:
+            raise ProcessLookupError
+    monkeypatch.setattr(autonomous_runner.os, "killpg", fake_killpg)
 
     BananLoopFullBackend._kill_process(ExitedLeader())
 
-    assert sent_signals == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert sent_signals == [(4242, signal.SIGTERM), (4242, signal.SIGSTOP),
+                            (4242, signal.SIGKILL), (4242, 0)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX-specific")
