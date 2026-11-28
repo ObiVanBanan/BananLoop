@@ -20,7 +20,7 @@ Base: `66cb98f4b1ac33080efb9cb2aae22666aeedf47b`.
 | AC-05 crash leaves old or new complete Champion | PASS (process termination) | A child process exits with `os._exit` immediately before or after the promotion transaction's SQLite commit; reopening sees respectively the old pointer plus source score anchor or new pointer plus candidate score and history. |
 | AC-06 rejected candidate and evaluation archive | PASS (deterministic production runtime) | Lifecycle test resolves the rejected candidate SHA to a Git commit and verifies durable DEV/VALIDATION receipts plus linked FAIL Integration evidence remain in SQLite. |
 | AC-07 MAXIMIZE and MINIMIZE | PASS (deterministic) | Service tests cover strict improvement and tie/worse decisions in both directions |
-| AC-08 live Optimization update | PARTIAL (promotion observed) | One live GPT-6 Luna optimizer response plus production evaluator and trusted Integration pipeline produced PASS and promoted `e33c2ad784f5a1ceab51efbeb0abd8be5fb61ba6` from `20847f29b4a0605412d6d91c7c84f8042727efc1`; accuracy rose from `0.7022900763358778` to `0.7099236641221374` under MAXIMIZE before campaign completion. The test constrained the model prompt to a specific coefficient edit, and the integration-role executor was a deterministic fixture. |
+| AC-08 live Optimization update | NOT_PROVEN (partial live traces only) | The earlier Titanic smoke did promote after a constrained model prompt and deterministic integration-role fixture; it is only partial evidence. The no-fixture live full arm below stopped before the optimizer call because the shared 300-second deadline left less than the CLI's 240-second model-plus-finalization admission window. |
 
 ## Live Optimization attempt
 
@@ -34,6 +34,20 @@ BANANLOOP_TITANIC_LIVE=1 BANANLOOP_TITANIC_LIVE_EPOCHS=1 timeout 300s uv run pyt
 
 The model returned one completed response (`resp_007f7bf6fb1348a9016b0b0def452487d298e68a6c5067c842`) with 13,782 input and 205 output tokens (13,987 total). The command exited 1 because the run reached `STEP_LIMIT` at the harness's three-step ceiling while the test expected `ALL_NODES_COMPLETE`; Champion promotion had already committed, but HOLDOUT/terminal completion was not reached. No additional live invocation was made. Full live terminal acceptance and a live Integration Verifier model decision remain NOT_PROVEN.
 
+## No-fixture full-circuit attempt
+
+Command, source revision, and artifacts:
+
+```text
+env -u OPENAI_API_KEY PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m benchmarks.autonomous_v01.live_e2e run --case full --model gpt-6-luna --runtime-root /home/sonik/bananloop-benchmark-env/runs/bl044-safe-20261123/runtime --harbor /home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor --out /home/sonik/bananloop-benchmark-env/runs/live-e2e-bl051-20261128 --seconds 300 --approve-live
+```
+
+The run used source `dd8f8a60e5e7ebb805442ad270cbc0370f8a19c6`, the real ChatGPT subscription route, real researcher and independent Protocol Verifier calls, and the project's unmodified full-arm launcher. It created the Optimization child, but the child started with only 153 seconds remaining; `v2_optimization_runtime` declines a model dispatch when remaining time is at most its 120-second finalization reserve plus the 120-second optimizer timeout. The durable child report says `DEADLINE_NO_VERIFIED_CHAMPION`, `candidate_iterations_used=0`, and no optimizer provider attempts; therefore no candidate evaluation, Integration Verifier call, or Champion promotion occurred. The arm exited 1 (`DEADLINE_NO_VERIFIED_CHAMPION`); the run did not reach the branch where a candidate edit or verifier result could be supplied.
+
+Two genuine parent calls completed before the deadline gate: Researcher `resp_05e21dadf3c323d2016b0b0f3d61d887d2b3f4b8e9f6bb247d` (5,546 tokens) and independent Protocol Verifier `resp_0d085ae290268d78016b0b0f6b0c6c87d292ac164683edad2c` (46,442 tokens). No optimizer or evaluator output was fabricated, no retry was made, and no Champion exists for this run. The complete private run artifacts, including the manifest, provider receipts, child SQLite state, Harbor job result, reports and logs, are preserved under `/home/sonik/bananloop-benchmark-env/runs/live-e2e-bl051-20261128/`; the top-level summary is `live-e2e-report.json`.
+
+This attempt established that the environment can run the project's real provider route and that real researcher/reviewer decisions complete, but it did not prove live Optimization. With a 300-second whole-arm budget, the Exploration and Protocol Verification portion consumed enough time to trigger the child CLI's fail-closed optimizer admission rule. A fresh real candidate and a live Integration Verifier decision remain NOT_PROVEN.
+
 The changes were verified with:
 
 ```text
@@ -41,4 +55,4 @@ uv run pytest -q tests/test_champion_promotion.py tests/test_evaluator_verificat
 uv run ruff check src/bananloop/champion_promotion.py src/bananloop/evaluator_verification.py src/bananloop/trusted_evaluator.py src/bananloop/v2_optimization_runtime.py tests/test_champion_promotion.py tests/test_evaluator_verification.py tests/test_optimization_lifecycle.py
 ```
 
-Result: `56 passed`; Ruff reported `All checks passed!`; `git diff --check` passed. The forced process-exit test covers both sides of the Champion commit. Full live terminal acceptance and a live Integration Verifier model decision remain NOT_PROVEN.
+Result: `56 passed`; Ruff reported `All checks passed!`; `git diff --check` passed. The forced process-exit test covers both sides of the Champion commit. Full live Optimization, AC-08, live Integration Verifier decision, and terminal/HOLDOUT acceptance remain NOT_PROVEN.
