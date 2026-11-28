@@ -26,6 +26,7 @@ from .capabilities import (
     BubblewrapBackend, CapabilityAuthority, CapabilityDenied, CapabilityGrantV1,
     LocalBackend, PermissionEngine, SandboxUnavailable, ToolGateway,
 )
+from .chatgpt_responses import CompletedInvalidModelResponse
 from .contracts import OptimizationCampaignSpecV2, RuntimePaths, utc_now
 from .evaluator_verification import EvaluatorProtocolAuthority
 from .graph_store import AddEdge, AddNode, MutateGraph, TransitionNodeStatus
@@ -71,6 +72,53 @@ def _iteration_schedule_command_id(candidate_node_id: str, receipt_digest: str) 
         f"{candidate_node_id}\0{receipt_digest}".encode("utf-8")
     ).hexdigest()
     return f"schedule-optimization-iteration:{identity}"
+
+
+def _settle_completed_invalid_optimizer_response(
+    queue: DurableWorkerQueue, *, job_id: str, worker_id: str,
+    lease: dict[str, Any], node_id: str, error: CompletedInvalidModelResponse,
+) -> dict[str, Any]:
+    """Persist a known terminal response as a failed, charged, non-replayable job."""
+    usage = error.usage
+    total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+    if (isinstance(total_tokens, bool) or not isinstance(total_tokens, int)
+            or total_tokens < 0 or not isinstance(error.response_sha256, str)
+            or len(error.response_sha256) != 64):
+        raise V2OptimizationError("completed provider response lacks complete settlement evidence")
+    actual_usage: dict[str, int] = {}
+    for resource in lease["resource_bounds"]:
+        if resource in {"agent_calls", "experiments", "attempts"}:
+            actual_usage[resource] = 1
+        elif resource == "model_tokens":
+            actual_usage[resource] = total_tokens
+        else:
+            raise V2OptimizationError(
+                f"completed provider response has unsupported usage resource {resource!r}"
+            )
+    failed_result = {
+        "schema": "v2-optimization-failure-v1",
+        "node_id": node_id,
+        "status": "COMPLETED_INVALID_MODEL_RESPONSE",
+        "failure_type": type(error).__name__,
+        "message": str(error)[:300],
+        "provider_request_id": error.request_id,
+        "provider_response_sha256": error.response_sha256,
+        "usage": usage,
+    }
+    output_digest = _sha256(_canonical(failed_result).encode())
+    receipt_digest = _sha256(_canonical({
+        "job_id": job_id, "fence": int(lease["fence"]),
+        "request_hash": lease["request_hash"],
+        "provider_request_id": error.request_id,
+        "provider_response_sha256": error.response_sha256,
+        "output_digest": output_digest,
+    }).encode())
+    return queue.complete(
+        job_id, worker_id, int(lease["fence"]), output_digest=output_digest,
+        receipt_digest=receipt_digest,
+        actual_amount=actual_usage[queue.get_job(job_id)["resource"]],
+        actual_usage=actual_usage, result_payload=failed_result,
+    )
 
 
 def _format_report_metric(metric: dict[str, Any] | None) -> str:
@@ -719,6 +767,24 @@ class V2OptimizationCandidateAdapter:
                 actual_usage=actual_usage,
                 result_payload=result,
             )
+        except CompletedInvalidModelResponse as exc:
+            try:
+                _settle_completed_invalid_optimizer_response(
+                    self.queue, job_id=job["job_id"], worker_id=worker_id,
+                    lease=lease, node_id=node_id, error=exc,
+                )
+            except V2OptimizationError:
+                # Incomplete usage or a resource we do not understand remains
+                # UNKNOWN; never guess a settlement or permit a replay.
+                try:
+                    self.queue.cancel(job["job_id"], reason="completed response not fully settleable")
+                except WorkerQueueError:
+                    pass
+                raise
+            raise V2OptimizationError(
+                "optimizer received a completed provider response with invalid JSON; "
+                "the failed job is terminal and will not be replayed"
+            ) from exc
         except Exception as exc:
             # Once dispatched, preserve the reservation as UNKNOWN. In
             # particular, never replay a possibly billed provider request.
@@ -841,6 +907,10 @@ class V2OptimizationCandidateAdapter:
         result = durable.get("result")
         if job["state"] != "COMPLETED" or not isinstance(result, dict):
             raise V2OptimizationError("optimizer job has no durable completed result")
+        if result.get("schema") == "v2-optimization-failure-v1":
+            raise V2OptimizationError(
+                "optimizer job has a durable completed failure; provider work will not be replayed"
+            )
         if (_sha256(_canonical(result).encode()) != durable["output_digest"]
                 or int(durable["fence"]) != int(job["fence"])
                 or result.get("schema") != "v2-optimization-result-v1"

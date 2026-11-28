@@ -614,6 +614,52 @@ def test_vector_complete_can_preserve_unmetered_provider_usage_as_unknown(tmp_pa
     queue.close()
 
 
+def test_completed_invalid_model_response_can_settle_known_provider_usage(tmp_path):
+    from bananloop.chatgpt_responses import CompletedInvalidModelResponse
+    from bananloop.v2_optimization_runtime import (
+        V2OptimizationCandidateAdapter, V2OptimizationError,
+        _settle_completed_invalid_optimizer_response,
+    )
+
+    path = tmp_path / "completed-invalid-provider-response.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("root", {"agent_calls": 2, "model_tokens": 1000})
+    ledger.close()
+    queue = DurableWorkerQueue(path)
+    queue.enqueue(
+        job_id="job-known-invalid-response", enqueue_key="enqueue:known-invalid-response",
+        campaign_id="root", action_id="action:known-invalid-response",
+        resource="agent_calls", upper_bound=1,
+        resource_bounds={"agent_calls": 1, "model_tokens": 500},
+        request={"operation": "optimizer", "job": "known-invalid-response"},
+    )
+    lease = queue.claim("job-known-invalid-response", "worker-known-invalid", lease_seconds=30)
+    queue.mark_dispatched("job-known-invalid-response", "worker-known-invalid", lease["fence"])
+    _settle_completed_invalid_optimizer_response(
+        queue, job_id="job-known-invalid-response", worker_id="worker-known-invalid",
+        lease=lease, node_id="optimizer-node",
+        error=CompletedInvalidModelResponse(
+            "model did not produce strict JSON", request_id="resp-terminal-invalid-json",
+            usage={"input_tokens": 40, "output_tokens": 12, "total_tokens": 52},
+            response_sha256="a" * 64,
+        ),
+    )
+    assert queue.get_job("job-known-invalid-response")["state"] == "COMPLETED"
+    result = queue.get_result("job-known-invalid-response")["result"]
+    assert result["status"] == "COMPLETED_INVALID_MODEL_RESPONSE"
+    assert result["provider_request_id"] == "resp-terminal-invalid-json"
+    assert result["usage"]["total_tokens"] == 52
+    adapter = object.__new__(V2OptimizationCandidateAdapter)
+    adapter.queue = queue
+    with pytest.raises(V2OptimizationError, match="will not be replayed"):
+        adapter.publish_completed("job-known-invalid-response")
+    ledger = BudgetLedger(path)
+    assert ledger.snapshot("root")["model_tokens"]["spent"] == 52
+    assert ledger.snapshot("root")["model_tokens"]["unknown"] == 0
+    ledger.close()
+    queue.close()
+
+
 def test_vector_cancel_expiry_and_unknown_reconciliation_cover_every_dimension(tmp_path):
     path, queue = _vector_queue(tmp_path, evaluator_calls=5, evaluation_units=50)
     _enqueue_vector(queue, "job-vector-expire", calls=2, units=20)
