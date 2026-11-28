@@ -306,6 +306,22 @@ def sketched_newton_timeout_guidance() -> str:
     )
 
 
+def sketched_newton_hypothesis_guidance() -> str:
+    """Provide a measured public-DEV hypothesis lead without claiming a result."""
+    return (
+        " A separate, temporary public-DEV feasibility prototype (not this campaign, "
+        "not a model-authored candidate, and not Champion evidence) scored -0.382543549852931 "
+        "against the recorded source baseline -1.0 on one fixed 300,000-step DEV panel. "
+        "It used the task's documented record keys g and H, accumulated the final 20% of "
+        "the stream online, and tried a half-sandwich covariance estimate. Treat this only "
+        "as a falsifiable hypothesis lead: inspect the public instruction and source yourself, "
+        "make and explain an independent model-authored candidate edit, and rely only on this "
+        "campaign's own frozen DEV evaluator and independent Integration Verifier receipts "
+        "for any score or Champion decision. Do not copy the prototype score into campaign "
+        "evidence or claim that it proves a general improvement."
+    )
+
+
 def _implementation_gates() -> dict[str, bool]:
     """Check for linked implementation surfaces required before READY is possible."""
     if str(ROOT) not in sys.path:
@@ -1575,6 +1591,7 @@ class BananLoopFullBackend:
                      "The bundle includes the Codex Direct public_dev_cli.py and Full backend "
                      "source, so the reviewer can inspect their shared DEV scoring path. "
                      "This is a public DEV diagnostic and does not claim independent holdout.")
+            goal += sketched_newton_hypothesis_guidance()
         remaining_seconds = max(1, min(3600, int(remaining_time())))
         explore_command = [
             self.python_binary, "-m", "bananloop.cli", "v2", "explore",

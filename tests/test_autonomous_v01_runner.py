@@ -29,6 +29,7 @@ from benchmarks.autonomous_v01.runner import (
     run_fake_series,
     shortest_ci_timeout_guidance,
     sketched_newton_timeout_guidance,
+    sketched_newton_hypothesis_guidance,
 )
 from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
@@ -233,6 +234,15 @@ def test_sketched_newton_timeout_guidance_matches_measured_single_instance_contr
     assert "stops one candidate run after 90 seconds" in guidance
     assert "completed in 21.734 seconds" in guidance
     assert "shared campaign deadline remains authoritative" in guidance
+
+
+def test_sketched_newton_hypothesis_context_discloses_prototype_as_non_evidence():
+    guidance = sketched_newton_hypothesis_guidance()
+    assert "-0.382543549852931" in guidance
+    assert "baseline -1.0" in guidance
+    assert "keys g and H" in guidance
+    assert "not a model-authored candidate" in guidance
+    assert "Do not copy the prototype score into campaign evidence" in guidance
 
 
 def test_usage_ledger_is_observational_and_does_not_enforce_a_call_cap(tmp_path):
