@@ -616,8 +616,9 @@ class DurableWorkerQueue:
             budget_breached_by_resource = {
                 name: (
                     (amount is not None and amount > reservation_bounds[name])
-                    or snapshot[name]["spent"] + snapshot[name]["reserved"] + snapshot[name]["unknown"]
-                    > snapshot[name]["cap"]
+                    or (snapshot[name]["cap"] is not None
+                        and snapshot[name]["spent"] + snapshot[name]["reserved"] + snapshot[name]["unknown"]
+                        > snapshot[name]["cap"])
                 ) for name, amount in usage.items()
             }
             budget_breached = any(budget_breached_by_resource.values())

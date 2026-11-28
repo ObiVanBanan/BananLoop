@@ -167,6 +167,20 @@ def test_failure_diagnostics_include_fixed_core_runtime_contract_message():
     assert "model response" not in json.dumps(diagnostics)
 
 
+def test_failure_diagnostics_capture_code_location_without_exception_payload():
+    def fail_with_untrusted_message():
+        raise TypeError("private provider payload must not be copied")
+
+    try:
+        fail_with_untrusted_message()
+    except TypeError as exc:
+        diagnostics = _safe_failure_diagnostics(exc)
+    assert diagnostics[0]["type"] == "python_exception"
+    assert diagnostics[0]["message"] == "exception message omitted"
+    assert "fail_with_untrusted_message" in json.dumps(diagnostics)
+    assert "private provider payload" not in json.dumps(diagnostics)
+
+
 def _args(repo, state_dir, **overrides):
     values = {
         "repo": str(repo), "state_dir": str(state_dir), "request_id": "owner-request-1",
