@@ -1921,9 +1921,15 @@ class IntegrationVerificationAdapter:
             role_allocation={
                 "manifest_digest": manifest.manifest_digest,
                 "role_instance_id": member.instance_id, "role_id": member.role.role_id,
-                "calls_limit": member.role.calls_per_instance,
-                "tokens_limit": member.role.tokens_per_instance,
-                "token_upper_bound": member.role.tokens_per_instance // member.role.calls_per_instance,
+                # Queue storage uses zero for unbounded role quotas, while the
+                # immutable role binding keeps Time Only limits as None.
+                "calls_limit": member.role.calls_per_instance or 0,
+                "tokens_limit": member.role.tokens_per_instance or 0,
+                "token_upper_bound": (
+                    member.role.tokens_per_instance // member.role.calls_per_instance
+                    if member.role.tokens_per_instance is not None
+                    and member.role.calls_per_instance is not None else 1
+                ),
             },
         )
         return job, evidence

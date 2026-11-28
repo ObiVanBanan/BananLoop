@@ -563,8 +563,10 @@ def test_core_integration_evidence_digest_binds_every_deterministic_check():
         (0.8, "FAIL", "FAIL", "OPTIMIZATION", "PENDING", "REGRESSION_FAILED"),
     ],
 )
+@pytest.mark.parametrize("unlimited_role_quotas", [False, True])
 def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
     tmp_path, candidate_quality, reviewer_decision, decision, phase, status, guard,
+    unlimited_role_quotas,
 ):
     proposal = _proposal()
     approval = _receipt(proposal)
@@ -580,7 +582,8 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         ),
         context_fields=("campaign_goal", "public_task"),
         priority=1, min_instances=1, max_instances=1,
-        calls_per_instance=1, tokens_per_instance=100,
+        calls_per_instance=None if unlimited_role_quotas else 1,
+        tokens_per_instance=None if unlimited_role_quotas else 100,
     )
     registry = RoleRegistryV1(
         registry_id="test-integration-registry", version=1,
@@ -598,9 +601,13 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
             },
         },
         "budget": {
-            "max_experiments": 5, "max_attempts": 8, "max_agent_calls": 20,
-            "max_evaluator_calls": 10, "deadline_seconds": 3600,
-            "plateau_experiments": 3, "max_model_tokens": 1_000,
+            "max_experiments": None if unlimited_role_quotas else 5,
+            "max_attempts": None if unlimited_role_quotas else 8,
+            "max_agent_calls": None if unlimited_role_quotas else 20,
+            "max_evaluator_calls": None if unlimited_role_quotas else 10,
+            "deadline_seconds": 3600,
+            "plateau_experiments": 3,
+            "max_model_tokens": None if unlimited_role_quotas else 1_000,
         },
         "role_registry_digest": registry.digest(),
         "evaluation": {
@@ -613,7 +620,10 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
     spec_hash = spec.approved_hash()
     db_path = tmp_path / "campaign.sqlite3"
     ledger = BudgetLedger(db_path)
-    ledger.create_root(campaign_id, {"agent_calls": 20, "model_tokens": 1_000})
+    ledger.create_root(campaign_id, {
+        "agent_calls": None if unlimited_role_quotas else 20,
+        "model_tokens": None if unlimited_role_quotas else 1_000,
+    })
     ledger.close()
 
     conn = sqlite3.connect(db_path, isolation_level=None)
@@ -701,7 +711,8 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         TeamRequestV1(
             campaign_id=campaign_id, spec_hash=spec_hash,
             requested_instances={"integration_verifier": 1}, specializations=(),
-            available_agent_calls=10, available_model_tokens=1000,
+            available_agent_calls=None if unlimited_role_quotas else 10,
+            available_model_tokens=None if unlimited_role_quotas else 1000,
         ),
         expected_registry_digest=registry.digest(),
     )
@@ -792,7 +803,10 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         assert len(job_ids) == 1
         assert queue.get_job(job_ids[0])["state"] == "COMPLETED"
         integration_result = queue.get_result(job_ids[0])["response"]
-        assert integration_result["actual_usage"]["model_tokens"] == 59
+        if unlimited_role_quotas:
+            assert "model_tokens" not in integration_result["actual_usage"]
+        else:
+            assert integration_result["actual_usage"]["model_tokens"] == 59
         if reviewer_decision == "FAIL":
             assert integration_result["result"]["diagnostics"] == [
                 "One or more Core checks failed."
