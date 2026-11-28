@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -15,6 +16,86 @@ from typing import Any
 
 class ChampionRecoveryError(ValueError):
     """The durable Champion cannot be proven safe to return."""
+
+
+def _inherited_protocol_approves_baseline(conn: sqlite3.Connection, campaign_id: str,
+                                          snapshot_id: str) -> bool:
+    """Validate a pivot child's copied, parent-owned protocol approval handoff."""
+    try:
+        conn.row_factory = sqlite3.Row
+        from bananloop.contracts import OptimizationCampaignSpecV2, parse_campaign_spec_document
+        from bananloop.evaluator_verification import (
+            MetricDiscoveryProposalV1, VerifierReceiptV1, _digest,
+        )
+
+        campaign = conn.execute(
+            "SELECT spec_json,spec_hash FROM campaigns WHERE id=1",
+        ).fetchone()
+        if campaign is None:
+            return False
+        spec = parse_campaign_spec_document(campaign["spec_json"])
+        if (not isinstance(spec, OptimizationCampaignSpecV2)
+                or spec.parent is None
+                or spec.parent.parent_campaign_id == campaign_id
+                or spec.approved_hash() != campaign["spec_hash"]
+                or spec.parent.protocol_handoff_digest is None):
+            return False
+        lineage = spec.parent
+        handoff = conn.execute(
+            "SELECT * FROM evaluator_protocol_handoffs WHERE handoff_digest=? "
+            "AND child_campaign_id=?",
+            (lineage.protocol_handoff_digest, campaign_id),
+        ).fetchone()
+        if handoff is None:
+            return False
+        payload = json.loads(handoff["payload_json"])
+        if (_digest(payload) != lineage.protocol_handoff_digest
+                or handoff["child_spec_hash"] != campaign["spec_hash"]
+                or handoff["parent_campaign_id"] != lineage.parent_campaign_id
+                or handoff["parent_spec_hash"] != lineage.parent_spec_hash
+                or handoff["allocation_id"] != lineage.allocation_id
+                or handoff["approval_digest"] != spec.evaluation.approval_digest
+                or handoff["protocol_id"] != spec.evaluation.protocol_id
+                or handoff["protocol_version"] != spec.evaluation.version
+                or handoff["protocol_digest"] != spec.evaluation.content_sha256
+                or payload.get("source_snapshot_id") != snapshot_id):
+            return False
+        row = conn.execute(
+            "SELECT p.proposal_json,v.receipt_json FROM evaluator_protocol_proposals p "
+            "JOIN evaluator_verifier_receipts v ON v.proposal_digest=p.proposal_digest "
+            "WHERE p.proposal_digest=? AND p.campaign_id=? AND p.spec_hash=? "
+            "AND p.source_snapshot_id=? AND p.protocol_id=? AND p.protocol_version=? "
+            "AND p.protocol_digest=? AND v.receipt_digest=? AND v.campaign_id=? "
+            "AND v.spec_hash=? AND v.approval_digest=? AND v.protocol_digest=? "
+            "AND v.decision='APPROVE'",
+            (payload.get("proposal_digest"), lineage.parent_campaign_id,
+             lineage.parent_spec_hash, snapshot_id, spec.evaluation.protocol_id,
+             spec.evaluation.version, spec.evaluation.content_sha256,
+             handoff["receipt_digest"], lineage.parent_campaign_id,
+             lineage.parent_spec_hash, spec.evaluation.approval_digest,
+             spec.evaluation.content_sha256),
+        ).fetchone()
+        if row is None:
+            return False
+        proposal = MetricDiscoveryProposalV1.model_validate_json(row["proposal_json"])
+        receipt = VerifierReceiptV1.model_validate_json(row["receipt_json"])
+        return (
+            proposal.proposal_digest == payload.get("proposal_digest")
+            and proposal.campaign_id == lineage.parent_campaign_id
+            and proposal.spec_hash == lineage.parent_spec_hash
+            and proposal.source_snapshot_id == snapshot_id
+            and proposal.protocol.protocol_id == spec.evaluation.protocol_id
+            and proposal.protocol.version == spec.evaluation.version
+            and proposal.protocol.content_digest() == spec.evaluation.content_sha256
+            and receipt.receipt_digest == handoff["receipt_digest"]
+            and receipt.proposal_digest == proposal.proposal_digest
+            and receipt.campaign_id == lineage.parent_campaign_id
+            and receipt.spec_hash == lineage.parent_spec_hash
+            and receipt.approval_digest == spec.evaluation.approval_digest
+            and receipt.decision == "APPROVE"
+        )
+    except Exception:
+        return False
 
 
 def locate_campaign(child_state_root: Path) -> tuple[Path, str]:
@@ -101,7 +182,8 @@ def resolve_champion(child_root: Path, campaign_id: str, *,
                     "WHERE v.campaign_id=? AND p.campaign_id=? AND v.decision='APPROVE'",
                     (campaign_id, campaign_id),
                 ).fetchall()
-                if not any(row[0] == snapshot for row in approved_sources):
+                if (not any(row[0] == snapshot for row in approved_sources)
+                        and not _inherited_protocol_approves_baseline(conn, campaign_id, snapshot)):
                     raise ChampionRecoveryError("baseline pointer is not bound to approved campaign source")
                 outcome = "NO_IMPROVEMENT"
             else:
@@ -155,15 +237,57 @@ def resolve_champion(child_root: Path, campaign_id: str, *,
 
 def materialize_snapshot(child_root: Path, campaign_id: str, snapshot_id: str,
                          destination: Path) -> Path:
-    """Verify the stored Git commit and atomically materialize only its tree."""
+    """Verify the stored commit (or bound baseline source) and materialize its tree."""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", snapshot_id):
         raise ChampionRecoveryError("Champion snapshot identity is invalid")
     key = hashlib.sha256(snapshot_id.encode("ascii")).hexdigest()[:16]
     source = child_root / "s" / campaign_id / key
     try:
-        if (source.is_symlink() or not source.is_dir() or child_root.is_symlink()
-                or source.resolve() != child_root.resolve() / "s" / campaign_id / key):
-            raise ChampionRecoveryError("Champion Git snapshot is missing or unsafe")
+        if child_root.is_symlink():
+            raise ChampionRecoveryError("campaign root is unsafe")
+        if not source.is_dir() or source.is_symlink():
+            # A campaign's original source is not otherwise copied into its
+            # private candidate snapshot store. Permit that baseline only when
+            # the read-only resolver proves it is still the approved Champion.
+            selected, _ = resolve_champion(child_root, campaign_id)
+            if selected != snapshot_id:
+                raise ChampionRecoveryError("missing snapshot is not the approved Champion baseline")
+            from bananloop.contracts import parse_campaign_spec_document
+            database = child_root / "campaign.sqlite3"
+            try:
+                with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True,
+                                             timeout=1)) as conn:
+                    row = conn.execute(
+                        "SELECT spec_json,spec_hash FROM campaigns WHERE id=1",
+                    ).fetchone()
+            except sqlite3.Error as exc:
+                raise ChampionRecoveryError("Champion Git snapshot is missing or unsafe") from exc
+            if row is None:
+                raise ChampionRecoveryError("baseline campaign spec is missing")
+            spec = parse_campaign_spec_document(row[0])
+            if spec.approved_hash() != row[1] or spec.base_commit != snapshot_id:
+                raise ChampionRecoveryError("source repository is not bound to the approved baseline")
+            arm_root = child_root.parents[3].resolve()
+            candidate_source = Path(spec.source_repo)
+            if (not candidate_source.is_absolute() or candidate_source.is_symlink()
+                    or not candidate_source.is_dir()):
+                raise ChampionRecoveryError("baseline source repository is missing or unsafe")
+            source = candidate_source.resolve()
+            if not source.is_relative_to(arm_root):
+                raise ChampionRecoveryError("baseline source repository escapes the arm artifact root")
+            source_head = subprocess.check_output(
+                ["git", "-C", str(source), "rev-parse", "--verify", "HEAD^{commit}"],
+                stderr=subprocess.PIPE, text=True, timeout=15,
+            ).strip()
+            if source_head != snapshot_id:
+                raise ChampionRecoveryError("baseline source Git HEAD differs from SQLite pointer")
+            if subprocess.check_output(
+                ["git", "-C", str(source), "status", "--porcelain", "--untracked-files=no"],
+                stderr=subprocess.PIPE, timeout=15,
+            ).strip():
+                raise ChampionRecoveryError("baseline source has modified tracked files")
+        elif source.resolve() != child_root.resolve() / "s" / campaign_id / key:
+            raise ChampionRecoveryError("Champion Git snapshot is unsafe")
         commit = subprocess.check_output(
             ["git", "-C", str(source), "rev-parse", "--verify", "HEAD^{commit}"],
             stderr=subprocess.PIPE, text=True, timeout=15,
