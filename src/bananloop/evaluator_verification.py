@@ -1755,9 +1755,16 @@ class EvaluatorVerificationAdapter:
                 "manifest_digest": manifest.manifest_digest,
                 "role_instance_id": verifier.instance_id,
                 "role_id": verifier.role.role_id,
-                "calls_limit": verifier.role.calls_per_instance,
-                "tokens_limit": verifier.role.tokens_per_instance,
-                "token_upper_bound": verifier.role.tokens_per_instance // verifier.role.calls_per_instance,
+                # The durable queue represents unlimited role allocations as
+                # zero. Keep None in the pinned manifest and translate only
+                # at this storage boundary.
+                "calls_limit": verifier.role.calls_per_instance or 0,
+                "tokens_limit": verifier.role.tokens_per_instance or 0,
+                "token_upper_bound": (
+                    verifier.role.tokens_per_instance // verifier.role.calls_per_instance
+                    if verifier.role.tokens_per_instance is not None
+                    and verifier.role.calls_per_instance is not None else 1
+                ),
             },
         )
 
