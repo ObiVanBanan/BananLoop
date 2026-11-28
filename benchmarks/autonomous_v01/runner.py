@@ -536,6 +536,17 @@ class UsageLedger:
         return summary
 
 
+def _exploration_usage_observation(report: dict[str, Any], dispatched_calls: int
+                                  ) -> tuple[dict[str, Any] | None, bool]:
+    """Return usage and whether it is unknown, using explicit no-call evidence."""
+    usage = report.get("usage")
+    if isinstance(usage, dict):
+        return usage, False
+    if dispatched_calls == 0 and report.get("live_model_called") is False:
+        return {"input_tokens": 0, "output_tokens": 0}, False
+    return None, True
+
+
 @dataclass(frozen=True)
 class VerifiedCandidate:
     arm_id: str
@@ -1554,12 +1565,11 @@ class BananLoopFullBackend:
         observed_calls = (sum(bool(item.get("dispatched")) for item in request_history
                               if isinstance(item, dict))
                           if isinstance(request_history, list) else 0)
-        observed_usage = explore_report.get("usage")
-        usage_unknown = not isinstance(observed_usage, dict)
+        observed_usage, usage_unknown = _exploration_usage_observation(explore_report, observed_calls)
         usage.record(arm_id, "bananloop_full_exploration", {
             "model_turns_observed": observed_calls,
-            "usage": observed_usage if isinstance(observed_usage, dict) else None,
-            "usage_unknown": not isinstance(observed_usage, dict),
+            "usage": observed_usage,
+            "usage_unknown": usage_unknown,
         })
         if explore_status != "COMPLETED":
             return terminal(

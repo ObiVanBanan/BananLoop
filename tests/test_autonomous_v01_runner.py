@@ -23,6 +23,7 @@ from benchmarks.autonomous_v01.runner import (
     build_manifest,
     authorize_benchmark_pivot,
     canonical_sha,
+    _exploration_usage_observation,
     offline_preflight,
     parse_codex_jsonl_usage,
     run_fake_series,
@@ -41,6 +42,14 @@ def _dispatch_fake_executables_through_python(monkeypatch, *paths):
         return original_popen(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", portable_popen)
+
+
+def test_exploration_usage_marks_explicit_no_call_as_zero_but_missing_call_usage_unknown():
+    assert _exploration_usage_observation({"live_model_called": False}, 0) == (
+        {"input_tokens": 0, "output_tokens": 0}, False,
+    )
+    assert _exploration_usage_observation({"live_model_called": False}, 1) == (None, True)
+    assert _exploration_usage_observation({"live_model_called": True}, 0) == (None, True)
 
 
 def test_manifest_freezes_exact_curated_tasks_and_randomizes_only_arm_order():
