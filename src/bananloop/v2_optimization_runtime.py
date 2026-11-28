@@ -675,7 +675,8 @@ class V2OptimizationCandidateAdapter:
                     queue=self.queue, authority=authority, grant=grant, fence=fence,
                     workspace=workspace, artifacts=artifacts, backend=backend,
                 )
-                output = executor.dispatch(dict(lease["request"]), gateway)
+                with self.queue.process_guard(job["job_id"], worker_id, fence):
+                    output = executor.dispatch(dict(lease["request"]), gateway)
                 proposal = self._validate_output(output, job["request"], workspace)
                 candidate_id = gateway.commit_candidate(
                     proposal["changed_paths"],

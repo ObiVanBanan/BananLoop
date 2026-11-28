@@ -81,11 +81,19 @@ def terminate_process_tree(proc: subprocess.Popen) -> None:
         except (OSError, subprocess.TimeoutExpired):
             pass
     else:
-        # The leader may have exited while a child still holds an output pipe.
+        # Give wrappers a short graceful window, then kill the whole group.
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
+        graceful_deadline = time.monotonic() + 0.5
+        while time.monotonic() < graceful_deadline and _process_group_running(proc.pid):
+            time.sleep(0.02)
+        if _process_group_running(proc.pid):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     if proc.poll() is None:
         proc.kill()
     try:
@@ -94,6 +102,35 @@ def terminate_process_tree(proc: subprocess.Popen) -> None:
         if proc.poll() is None:
             proc.kill()
         proc.wait(timeout=5)
+    if os.name != "nt" and _process_group_running(proc.pid):
+        raise ProcessError("process group termination could not be confirmed")
+
+
+def _process_group_running(pgid: int) -> bool:
+    """Conservatively check for live members; Linux zombies are not running."""
+    procfs = Path("/proc")
+    if procfs.is_dir():
+        try:
+            for entry in procfs.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    stat_line = (entry / "stat").read_text(encoding="ascii")
+                    fields = stat_line[stat_line.rfind(")") + 2:].split()
+                    if len(fields) > 2 and int(fields[2]) == pgid and fields[0] != "Z":
+                        return True
+                except (FileNotFoundError, PermissionError, ValueError):
+                    continue
+            return False
+        except OSError:
+            pass
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def run_process(

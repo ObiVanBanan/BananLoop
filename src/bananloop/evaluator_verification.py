@@ -1786,7 +1786,8 @@ class EvaluatorVerificationAdapter:
         fence = int(lease["fence"])
         try:
             self.queue.mark_dispatched(verifier_job_id, worker_id, fence)
-            raw = executor.dispatch(dict(lease["request"]), None)
+            with self.queue.process_guard(verifier_job_id, worker_id, fence):
+                raw = executor.dispatch(dict(lease["request"]), None)
             model_tokens = _reported_model_tokens(executor)
             output = ProtocolVerifierOutputV1.model_validate(raw)
             if output.proposal_digest != lease["request"].get("proposal_digest"):
@@ -1989,7 +1990,8 @@ class IntegrationVerificationAdapter:
         try:
             self.queue.mark_dispatched(verifier_job_id, worker_id, fence)
             stage = "provider call"
-            raw_output = executor.dispatch(dict(lease["request"]), None)
+            with self.queue.process_guard(verifier_job_id, worker_id, fence):
+                raw_output = executor.dispatch(dict(lease["request"]), None)
             stage = "response validation"
             model_tokens = _reported_model_tokens(executor)
             # The transport has returned a lone diagnostic in place of the

@@ -178,6 +178,30 @@ class DurableWorkerQueue:
     def close(self) -> None:
         self.conn.close()
 
+    @contextmanager
+    def process_guard(self, job_id: str, worker_id: str, fence: int):
+        """Cancel managed subprocesses when this exact lease stops being live.
+
+        The guard is observed by ``bananloop.process.run_process`` between
+        waits. It cannot interrupt arbitrary Python/provider I/O; callers must
+        still classify a dispatched call as UNKNOWN if no receipt is returned.
+        """
+        from .process import process_control
+
+        def check() -> str | None:
+            row = self.conn.execute(
+                "SELECT state,lease_owner,lease_until,fence FROM worker_jobs WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            if (row is None or row["state"] not in {"LEASED", "DISPATCHED"}
+                    or row["lease_owner"] != worker_id or int(row["fence"]) != fence
+                    or row["lease_until"] is None or float(row["lease_until"]) <= time.time()):
+                return "worker lease expired or lost"
+            return None
+
+        with process_control(check):
+            yield
+
     def campaign_control(self, campaign_id: str) -> dict[str, Any]:
         if not isinstance(campaign_id, str) or not campaign_id:
             raise WorkerQueueError("campaign_id must be nonempty")

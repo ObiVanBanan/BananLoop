@@ -506,7 +506,8 @@ class EvidenceOnlyAttemptAdapter:
                 backend = LocalBackend() if grant.backend == "LOCAL" else BubblewrapBackend()
                 gateway = ToolGateway(queue=self.queue, authority=authority, grant=grant, fence=fence,
                                       workspace=workspace, artifacts=artifacts, backend=backend)
-                raw = executor.dispatch(dict(lease["request"]), gateway)
+                with self.queue.process_guard(job_id, worker_id, fence):
+                    raw = executor.dispatch(dict(lease["request"]), gateway)
             finally:
                 authority.close()
             output = EvidenceOnlyOutputV2.model_validate(raw)
