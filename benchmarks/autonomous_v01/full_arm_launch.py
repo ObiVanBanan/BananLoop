@@ -191,6 +191,11 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
     # absent, there are no Harbor side effects to clean and its outcome remains
     # authoritative.
     pre_harbor_statuses = {
+        # Exploration can finish successfully while governance intentionally
+        # leaves the result awaiting owner approval.  In that case the backend
+        # returns before creating Harbor's isolated jobs root, so there is no
+        # external trial inventory to inspect or clean.
+        "READY_FOR_OWNER_APPROVAL",
         "FAILED_UNSAFE_WORKSPACE_ROOT", "FAILED_WORKSPACE_ALREADY_EXISTS",
         "TIMED_OUT_BEFORE_CLONE", "TIMED_OUT_DURING_CLONE",
         "FAILED_TO_CLONE_INITIAL_REPOSITORY", "TIMED_OUT_BEFORE_CHECKOUT",
