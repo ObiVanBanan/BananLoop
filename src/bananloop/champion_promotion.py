@@ -147,6 +147,9 @@ class ChampionPromotionService:
                 if (current["campaign_id"] != campaign_id
                         or current["snapshot_id"] != evidence.source_snapshot_id):
                     raise ChampionPromotionError("champion baseline metric is unavailable for current snapshot")
+                if (current["snapshot_id"] != expected_snapshot_id
+                        or current["revision"] != expected_revision):
+                    raise ChampionPromotionError("stale champion expectation; candidate must be reconsidered")
                 self.conn.execute(
                     """INSERT INTO champion_metric_state
                        (id,campaign_id,snapshot_id,metric_field,direction,value,evidence_digest)
@@ -154,20 +157,28 @@ class ChampionPromotionService:
                     (campaign_id, evidence.source_snapshot_id, evidence.metric_field,
                      evidence.direction, evidence.baseline_metric, receipt.core_evidence_digest),
                 )
-                current_metric = evidence.baseline_metric
-            else:
-                if (metric[0] != campaign_id or metric[1] != expected_snapshot_id
-                        or metric[2] != evidence.metric_field or metric[3] != evidence.direction):
-                    raise ChampionPromotionError("champion metric binding is stale or incompatible")
-                current_metric = float(metric[4])
+                # The old source Champion now has a durable Core-derived score
+                # anchor. Commit it before attempting the pointer update so a
+                # process death before the promotion commit still leaves a
+                # fully comparable old Champion.
+                self.conn.commit()
+                self.conn.execute("BEGIN IMMEDIATE")
+                current = self.current()
+                if (current["campaign_id"] != campaign_id
+                        or current["snapshot_id"] != expected_snapshot_id
+                        or current["revision"] != expected_revision):
+                    raise ChampionPromotionError("stale champion expectation; candidate must be reconsidered")
+                metric = self.conn.execute(
+                    "SELECT campaign_id,snapshot_id,metric_field,direction,value FROM champion_metric_state WHERE id=1"
+                ).fetchone()
+            if (metric[0] != campaign_id or metric[1] != expected_snapshot_id
+                    or metric[2] != evidence.metric_field or metric[3] != evidence.direction):
+                raise ChampionPromotionError("champion metric binding is stale or incompatible")
+            current_metric = float(metric[4])
             improved = (evidence.candidate_metric > current_metric
                         if evidence.direction == "MAXIMIZE"
                         else evidence.candidate_metric < current_metric)
             if not improved:
-                # Persist the first verified score for the pinned baseline even
-                # when this candidate is rejected; later candidates need it.
-                if metric is None:
-                    self.conn.commit()
                 raise ChampionPromotionError("candidate metric does not strictly improve current champion")
             cursor = self.conn.execute(
                 """UPDATE champion_state SET snapshot_id=?, revision=revision+1

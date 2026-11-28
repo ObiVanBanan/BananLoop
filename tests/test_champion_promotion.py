@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -258,7 +260,7 @@ def test_equal_or_worse_metric_never_promotes(tmp_path, direction, baseline, can
         conn.close()
 
 
-def test_sqlite_failure_before_commit_rolls_back_pointer_and_metric(tmp_path):
+def test_sqlite_failure_before_promotion_commit_preserves_old_pointer_and_anchor(tmp_path):
     path = tmp_path / "crash.sqlite3"
     conn, service = _service(path)
     service.initialize(campaign_id=CAMPAIGN, source_snapshot_id=SOURCE)
@@ -267,12 +269,81 @@ def test_sqlite_failure_before_commit_rolls_back_pointer_and_metric(tmp_path):
     with pytest.raises(sqlite3.IntegrityError, match="simulated crash boundary"):
         _promote(service)
     assert service.current()["snapshot_id"] == SOURCE
-    assert conn.execute("SELECT COUNT(*) FROM champion_metric_state").fetchone()[0] == 0
+    assert conn.execute("SELECT snapshot_id,value FROM champion_metric_state").fetchone() == (SOURCE, 1.0)
     conn.close()
     reopened, restored = _service(path)
     try:
         assert restored.current()["snapshot_id"] == SOURCE
-        assert reopened.execute("SELECT COUNT(*) FROM champion_metric_state").fetchone()[0] == 0
+        assert reopened.execute("SELECT snapshot_id,value FROM champion_metric_state").fetchone() == (SOURCE, 1.0)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("crash_phase", "expected_snapshot", "expected_revision"),
+    [("before", SOURCE, 0), ("after", CANDIDATE, 1)],
+)
+def test_process_termination_around_commit_recovers_a_complete_champion(
+    tmp_path, crash_phase, expected_snapshot, expected_revision,
+):
+    path = tmp_path / f"kill-{crash_phase}.sqlite3"
+    conn, _service_instance = _service(path)
+    conn.close()
+    script = r'''
+import os, sqlite3, sys
+from types import SimpleNamespace
+from bananloop.champion_promotion import ChampionPromotionService
+
+db_path, phase = sys.argv[1:]
+class KillingConnection(sqlite3.Connection):
+    kill_phase = None
+    commit_count = 0
+    def commit(self):
+        self.commit_count += 1
+        if self.kill_phase == "before" and self.commit_count == 2:
+            os._exit(71)
+        super().commit()
+        if self.kill_phase == "after" and self.commit_count == 2:
+            os._exit(72)
+
+conn = sqlite3.connect(db_path, timeout=10, isolation_level=None,
+                        factory=KillingConnection)
+core_digest, = conn.execute(
+    "SELECT evidence_digest FROM evaluator_integration_evidence LIMIT 1"
+).fetchone()
+class Authority:
+    def require_integration_decision(self, receipt_digest, **_bindings):
+        return SimpleNamespace(core_evidence_digest=core_digest)
+service = ChampionPromotionService(conn, Authority())
+service.initialize(campaign_id="campaign-1", source_snapshot_id="1111111111111111111111111111111111111111")
+conn.commit_count = 0
+conn.kill_phase = phase
+service.promote(
+    campaign_id="campaign-1", expected_snapshot_id="1111111111111111111111111111111111111111",
+    expected_revision=0, candidate_snapshot_id="2222222222222222222222222222222222222222",
+    integration_receipt_digest="6" * 64, spec_hash="3" * 64,
+    source_snapshot_id="1111111111111111111111111111111111111111",
+    approval_digest="4" * 64, protocol_digest="5" * 64,
+)
+'''
+    env = dict(__import__("os").environ)
+    src_path = str(__import__("pathlib").Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = src_path + (__import__("os").pathsep + env["PYTHONPATH"]
+                                    if env.get("PYTHONPATH") else "")
+    completed = subprocess.run(
+        [sys.executable, "-c", script, str(path), crash_phase], env=env,
+        capture_output=True, text=True, timeout=15,
+    )
+    assert completed.returncode == (71 if crash_phase == "before" else 72), completed.stderr
+    reopened, recovered = _service(path)
+    try:
+        state = recovered.current()
+        assert (state["snapshot_id"], state["revision"]) == (expected_snapshot, expected_revision)
+        metric = reopened.execute(
+            "SELECT snapshot_id,value FROM champion_metric_state"
+        ).fetchone()
+        assert metric == ((SOURCE, 1.0) if crash_phase == "before" else (CANDIDATE, 2.0))
+        assert reopened.execute("SELECT COUNT(*) FROM champion_promotion_history").fetchone()[0] == expected_revision
     finally:
         reopened.close()
 

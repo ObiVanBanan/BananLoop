@@ -1286,8 +1286,35 @@ print(json.dumps({
             "JOIN evaluator_integration_receipts r ON r.core_evidence_digest=e.evidence_digest "
             "WHERE r.receipt_digest=?", (rejected["integration_receipt_digest"],),
         ).fetchone()
-        assert json.loads(core)["decision"] == "FAIL"
-        assert json.loads(core)["check_results"]["regression_policy"] is False
+        rejected_evidence = json.loads(core)
+        assert rejected_evidence["decision"] == "FAIL"
+        assert rejected_evidence["check_results"]["regression_policy"] is False
+        rejected_snapshot = regressing["candidate_snapshot_id"]
+        archived_repo = state_root / "s" / campaign_id / hashlib.sha256(
+            rejected_snapshot.encode("ascii"),
+        ).hexdigest()[:16]
+        assert subprocess.check_output(
+            ["git", "-C", str(archived_repo), "rev-parse", "--verify",
+             f"{rejected_snapshot}^{{commit}}"], text=True,
+        ).strip() == rejected_snapshot
+        archived_runs = graph.conn.execute(
+            "SELECT receipt_json FROM evaluator_run_receipts "
+            "WHERE campaign_id=? AND candidate_snapshot_id=? ORDER BY rowid",
+            (campaign_id, rejected_snapshot),
+        ).fetchall()
+        archived_receipts = [json.loads(row[0]) for row in archived_runs]
+        assert {item["tier"] for item in archived_receipts} >= {"dev", "validation"}
+        rejected_receipt = graph.conn.execute(
+            "SELECT candidate_snapshot_id,decision,core_evidence_digest "
+            "FROM evaluator_integration_receipts WHERE receipt_digest=?",
+            (rejected["integration_receipt_digest"],),
+        ).fetchone()
+        assert rejected_receipt[0] == rejected_snapshot
+        assert rejected_receipt[1] == "FAIL"
+        assert rejected_receipt[2] == rejected_evidence["evidence_digest"]
+        assert rejected_evidence["candidate_run_receipt_digest"] in {
+            row["receipt_digest"] for row in archived_receipts
+        }
         champion = graph.conn.execute(
             "SELECT snapshot_id, revision FROM champion_state",
         ).fetchone()
