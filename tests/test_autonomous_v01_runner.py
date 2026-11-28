@@ -28,6 +28,7 @@ from benchmarks.autonomous_v01.runner import (
     parse_codex_jsonl_usage,
     run_fake_series,
 )
+from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
 
 
@@ -202,6 +203,17 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
         assert authorize_benchmark_pivot(
             binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
         ) is False
+
+
+def test_live_e2e_exports_checked_out_agent_modules_to_harbor():
+    from pathlib import Path
+    import os
+
+    checkout = Path("/tmp/live-checkout")
+    result = checkout_pythonpath(checkout, os.pathsep.join(("/opt/extra", str(checkout))))
+    assert result.split(os.pathsep) == [
+        str(checkout.resolve() / "src"), str(checkout.resolve()), "/opt/extra",
+    ]
 
 
 def test_usage_ledger_is_observational_and_does_not_enforce_a_call_cap(tmp_path):

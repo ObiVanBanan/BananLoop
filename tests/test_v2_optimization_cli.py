@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from bananloop.trusted_evaluator import TrustedEvaluatorError, TrustedPublicEvaluatorFailure
 from bananloop.v2_optimization_cli import (
-    _aggregate_successful_request_usage, _initial_optimization_task_nodes,
+    _aggregate_successful_request_usage, _call_allowance_exhausted,
+    _initial_optimization_task_nodes,
     _attach_request_usage,
     _public_evaluator_failure_detail,
 )
@@ -169,3 +170,12 @@ def test_deadline_admission_reserves_time_without_resetting_outer_deadline():
     assert not _deadline_stop_requested(1241, 120, now=1000)
     assert _deadline_stop_requested(1240, 120, now=1000)
     assert _deadline_stop_requested(999, 120, now=1000)
+
+
+def test_time_only_finite_compatibility_ceiling_does_not_stop_provider_dispatch():
+    assert _call_allowance_exhausted(
+        benchmark_time_only=True, spent=1001, approved_calls=1000,
+    ) is False
+    assert _call_allowance_exhausted(
+        benchmark_time_only=False, spent=1000, approved_calls=1000,
+    ) is True
