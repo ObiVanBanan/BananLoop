@@ -173,7 +173,22 @@ def test_frozen_child_binding_checks_mode_cap_and_budget(tmp_path):
         conn.execute("UPDATE campaigns SET spec_json=?", (json.dumps(spec),))
     config.pop("max_candidate_iterations")
     config.update(benchmark_time_only=True, deadline_epoch=time.time() + 60)
+    spec["budget"].update({
+        "max_agent_calls": None, "max_evaluator_calls": None,
+        "max_experiments": None, "max_attempts": None,
+        "max_model_tokens": None, "max_evaluation_units": None,
+    })
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE campaigns SET spec_json=?", (json.dumps(spec),))
     assert require_frozen_optimization_child(config).max_candidate_iterations is None
+    spec["budget"]["max_agent_calls"] = 1001
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE campaigns SET spec_json=?", (json.dumps(spec),))
+    with pytest.raises(ValueError, match="technical ceilings"):
+        require_frozen_optimization_child(config)
+    spec["budget"]["max_agent_calls"] = None
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE campaigns SET spec_json=?", (json.dumps(spec),))
     config["max_candidate_iterations"] = 5
     with pytest.raises(ValueError, match="must not impose a candidate iteration cap"):
         require_frozen_optimization_child(config)
