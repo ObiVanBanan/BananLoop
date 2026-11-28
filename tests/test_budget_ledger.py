@@ -8,6 +8,28 @@ import pytest
 from bananloop.budget_ledger import BudgetExceeded, BudgetLedger, BudgetLedgerError
 
 
+def test_unlimited_resource_cap_tracks_usage_without_stopping(tmp_path):
+    ledger = BudgetLedger(tmp_path / "registry.sqlite3")
+    ledger.create_root("time-only", {"agent_calls": None})
+    for index in range(3):
+        reservation = ledger.reserve_action(
+            reservation_id=f"res-{index}", campaign_id="time-only",
+            action_id=f"agent-{index}", resource="agent_calls", amount=1,
+            idempotency_key=f"idem-{index}",
+        )
+        assert reservation["state"] == "RESERVED"
+        ledger.settle_action(
+            f"res-{index}", actual=1, quality="actual",
+            receipt_digest=("a" if index == 0 else "b" if index == 1 else "c") * 64,
+            fence=0,
+        )
+    snapshot = ledger.snapshot("time-only")["agent_calls"]
+    assert snapshot["cap"] is None
+    assert snapshot["spent"] == 3
+    assert snapshot["reserved"] == snapshot["unknown"] == 0
+    ledger.close()
+
+
 def _bind_child(ledger: BudgetLedger, *, allocation: str, parent: str, child: str,
                 caps: dict[str, int], spec_hash: str = "a" * 64) -> None:
     ledger.reserve_child(

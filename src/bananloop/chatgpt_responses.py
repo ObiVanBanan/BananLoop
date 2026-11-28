@@ -375,8 +375,8 @@ class ChatGPTPlanResearcher:
                  })):
         if not isinstance(approved_model, str) or not approved_model:
             raise SIWCError("a pinned model slug is required")
-        if not isinstance(timeout_seconds, int) or not 1 <= timeout_seconds <= 300:
-            raise SIWCError("model request timeout must be 1..300 seconds")
+        if not isinstance(timeout_seconds, int) or not 1 <= timeout_seconds <= 3600:
+            raise SIWCError("model request timeout must be 1..3600 seconds")
         self.auth = auth
         self.approved_model = approved_model
         self.timeout_seconds = timeout_seconds
@@ -397,13 +397,15 @@ class ChatGPTPlanResearcher:
 
     def __call__(self, public_input: dict[str, Any], *, provider: str,
                  model: str, model_version: str, prompt_digest: str,
-                 max_model_tokens: int, timeout_seconds: int | None = None) -> dict[str, Any]:
+                 max_model_tokens: int | None, timeout_seconds: int | None = None) -> dict[str, Any]:
         if provider != "openai" or model != self.approved_model:
             raise SIWCError("researcher provider/model does not match frozen SIWC selection")
         if (not isinstance(model_version, str) or not model_version
                 or not isinstance(prompt_digest, str) or len(prompt_digest) != 64
-                or isinstance(max_model_tokens, bool) or not isinstance(max_model_tokens, int)
-                or max_model_tokens < 1):
+                or (max_model_tokens is not None and (
+                    isinstance(max_model_tokens, bool) or not isinstance(max_model_tokens, int)
+                    or max_model_tokens < 1
+                ))):
             raise SIWCError("researcher provider configuration is incomplete")
         if not isinstance(public_input, dict) or public_input.get("protocol") != self.protocol:
             raise SIWCError("untrusted or unversioned pinned-role input")

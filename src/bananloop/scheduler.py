@@ -111,7 +111,7 @@ class HybridScheduler:
 
         candidates: list[ScheduledNode] = []
         blocked: list[tuple[str, tuple[str, ...]]] = []
-        remaining_budget: dict[str, int] = {}
+        remaining_budget: dict[str, int | None] = {}
         budget_blocked = False
         pending: list[dict[str, Any]] = []
         for node in snapshot["nodes"]:
@@ -133,10 +133,14 @@ class HybridScheduler:
                 budget_blocked = True
                 continue
             cap, spent, reserved, unknown = (account.get(key) for key in ("cap", "spent", "reserved", "unknown"))
-            values = (cap, spent, reserved, unknown)
-            if any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values):
+            values = (spent, reserved, unknown)
+            if (cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 0)) or any(
+                isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in values
+            ):
                 raise GraphStoreError(f"invalid {resource} budget snapshot")
-            remaining_budget.setdefault(resource, cap - spent - reserved - unknown)
+            remaining_budget.setdefault(
+                resource, None if cap is None else cap - spent - reserved - unknown,
+            )
             candidates.append(ScheduledNode(node_id=node["node_id"], phase=node["phase"], lane=lane,
                                             resource=resource, upper_bound=upper_bound, priority=priority,
                                             node_revision=int(node["revision"]), graph_revision=revision))
@@ -145,11 +149,12 @@ class HybridScheduler:
         selected: list[ScheduledNode] = []
         for candidate in candidates:
             available = remaining_budget[candidate.resource]
-            if candidate.upper_bound > available:
+            if available is not None and candidate.upper_bound > available:
                 budget_blocked = True
                 continue
             selected.append(candidate)
-            remaining_budget[candidate.resource] = available - candidate.upper_bound
+            if available is not None:
+                remaining_budget[candidate.resource] = available - candidate.upper_bound
         if max_candidates is not None:
             selected = selected[:max_candidates]
         candidates = selected

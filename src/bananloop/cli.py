@@ -1142,7 +1142,7 @@ def parser() -> argparse.ArgumentParser:
     v2_explore.add_argument("--benchmark-auto-pivot", action="store_true",
                             help="preauthorize one frozen in-scope Optimization pivot for a benchmark run")
     v2_explore.add_argument("--benchmark-time-only", action="store_true",
-                            help="use 1000-call/attempt/experiment technical ceilings without candidate-count cap")
+                            help="remove resource and candidate-count caps; use only the campaign deadline")
     v2_explore.add_argument("--evaluator-fixture",
                             help="owner-controlled evaluator bundle and tier inputs; pass the same fixture on every resume")
     v2_explore.add_argument("--boardgames-task-id",

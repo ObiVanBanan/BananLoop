@@ -279,12 +279,12 @@ def test_deadline_finalization_stops_before_dispatching_another_step():
         deadline_stop_requested=lambda: True,
     )
 
-    assert result["status"] == "DEADLINE_FINALIZED"
+    assert result["status"] == "DEADLINE_REACHED"
     assert result["campaign_id"] == "campaign-deadline"
     assert result["steps_this_call"] == 0
     assert result["steps"] == []
     assert result["graph_revision"] == 7
-    assert stopped == ["benchmark deadline finalization reserve"]
+    assert stopped == ["campaign deadline reached"]
 
 
 def test_optimizer_model_bridge_exposes_only_allowlisted_text_and_gateway_writes():

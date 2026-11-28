@@ -298,11 +298,14 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
 
 
 def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(tmp_path, monkeypatch):
+@pytest.mark.parametrize("worker_status", ["PROTOCOL_REJECTED", "READY_FOR_OWNER_APPROVAL"])
+def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(
+        tmp_path, monkeypatch, worker_status):
     checkout, mp, pp, manifest, sha = evidence(tmp_path)
     root = tmp_path / "arm"
 
     def worker_before_harbor(_command, *, arm_root, deadline, **_kwargs):
-        receipt = {"status": "PROTOCOL_REJECTED", "arm_id": "pair-4-bananloop_full",
+        receipt = {"status": worker_status, "arm_id": "pair-4-bananloop_full",
             "task_id": "task-4", "manifest_sha256": manifest["manifest_sha256"],
             "deadline_epoch": deadline.epoch, "usage": {"known": True},
             "final_artifact": {"status": "UNKNOWN", "files": []}}
@@ -316,7 +319,7 @@ def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(tmp_p
         expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4", candidate_source_sha=sha,
         arm_id="pair-4-bananloop_full", backend_config=config_for(root, checkout, sha), arm_root=root)
 
-    assert record["result"]["status"] == "PROTOCOL_REJECTED"
+    assert record["result"]["status"] == worker_status
     assert record["result"]["usage"] == {"known": True}
     assert record["cleanup_status"] == "CLEANED"
     assert record["harbor_inventory"]["projects"] == []

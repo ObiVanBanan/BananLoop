@@ -291,23 +291,28 @@ class DurableWorkerQueue:
                     or not re.fullmatch(r"^[a-z][a-z0-9_]{0,63}$", role_allocation["role_id"])
                     or isinstance(role_allocation["calls_limit"], bool)
                     or not isinstance(role_allocation["calls_limit"], int)
-                    or role_allocation["calls_limit"] < 1
+                    or role_allocation["calls_limit"] < 0
                     or isinstance(role_allocation["tokens_limit"], bool)
                     or not isinstance(role_allocation["tokens_limit"], int)
-                    or role_allocation["tokens_limit"] < 1
+                    or role_allocation["tokens_limit"] < 0
                     or isinstance(role_allocation["token_upper_bound"], bool)
                     or not isinstance(role_allocation["token_upper_bound"], int)
-                    or role_allocation["token_upper_bound"] < 1
-                    or role_allocation["token_upper_bound"] > role_allocation["tokens_limit"]):
+                    or role_allocation["token_upper_bound"] < 0
+                    or (role_allocation["tokens_limit"] != 0
+                        and role_allocation["token_upper_bound"] > role_allocation["tokens_limit"])):
                 raise WorkerQueueError("role_allocation contains invalid values")
             binding = request.get("role_binding")
             if not isinstance(binding, dict) or (
                     binding.get("team_manifest_digest") != role_allocation["manifest_digest"]
                     or binding.get("role_instance_id") != role_allocation["role_instance_id"]
                     or binding.get("role_id") != role_allocation["role_id"]
-                    or binding.get("allocated_agent_calls") != role_allocation["calls_limit"]
-                    or binding.get("allocated_model_tokens") != role_allocation["tokens_limit"]
-                    or binding.get("per_call_model_token_limit") != role_allocation["token_upper_bound"]):
+                    or (0 if binding.get("allocated_agent_calls") is None
+                        else binding.get("allocated_agent_calls")) != role_allocation["calls_limit"]
+                    or (0 if binding.get("allocated_model_tokens") is None
+                        else binding.get("allocated_model_tokens")) != role_allocation["tokens_limit"]
+                    or (1 if binding.get("per_call_model_token_limit") is None
+                        else binding.get("per_call_model_token_limit"))
+                    != role_allocation["token_upper_bound"]):
                 raise WorkerQueueError("immutable job request is not bound to its role allocation")
         if resource not in _RESOURCES:
             raise WorkerQueueError(f"unsupported resource: {resource}")
@@ -358,9 +363,10 @@ class DurableWorkerQueue:
                     )
                     if actual_allocation != wanted:
                         raise WorkerQueueError("replayed role-bound job has a different allocation")
+                    wanted_token_cost = max(1, role_allocation["token_upper_bound"] * upper_bound)
                     wanted_token = (campaign_id, role_allocation["manifest_digest"],
                                     role_allocation["role_instance_id"], role_allocation["role_id"],
-                                    role_allocation["token_upper_bound"] * upper_bound, request_hash)
+                                    wanted_token_cost, request_hash)
                     actual_token = None if token_allocation is None else (
                         token_allocation["campaign_id"], token_allocation["manifest_digest"],
                         token_allocation["role_instance_id"], token_allocation["role_id"],
@@ -381,7 +387,7 @@ class DurableWorkerQueue:
                     "SELECT COALESCE(SUM(upper_bound),0) FROM team_role_call_jobs WHERE campaign_id=? AND manifest_digest=? AND role_instance_id=? AND job_id NOT IN (SELECT job_id FROM team_role_allocation_releases)",
                     (campaign_id, role_allocation["manifest_digest"], role_allocation["role_instance_id"]),
                 ).fetchone()[0])
-                if used + upper_bound > int(pinned["calls_limit"]):
+                if int(pinned["calls_limit"]) != 0 and used + upper_bound > int(pinned["calls_limit"]):
                     raise WorkerBudgetError("role instance agent-call allocation exhausted")
                 pinned_tokens = self.conn.execute(
                     "SELECT tokens_limit FROM team_role_token_allocations WHERE campaign_id=? AND manifest_digest=? AND role_instance_id=? AND role_id=?",
@@ -394,8 +400,8 @@ class DurableWorkerQueue:
                     "SELECT COALESCE(SUM(upper_bound),0) FROM team_role_token_jobs WHERE campaign_id=? AND manifest_digest=? AND role_instance_id=? AND job_id NOT IN (SELECT job_id FROM team_role_allocation_releases)",
                     (campaign_id, role_allocation["manifest_digest"], role_allocation["role_instance_id"]),
                 ).fetchone()[0])
-                token_cost = role_allocation["token_upper_bound"] * upper_bound
-                if token_used + token_cost > int(pinned_tokens["tokens_limit"]):
+                token_cost = max(1, role_allocation["token_upper_bound"] * upper_bound)
+                if int(pinned_tokens["tokens_limit"]) != 0 and token_used + token_cost > int(pinned_tokens["tokens_limit"]):
                     raise WorkerBudgetError("role instance model-token allocation exhausted")
             self.conn.execute(
                 "INSERT INTO worker_jobs(job_id,enqueue_key,campaign_id,action_id,resource,upper_bound,request_hash,request_json,state,created_at,updated_at) "
@@ -416,7 +422,7 @@ class DurableWorkerQueue:
                     "INSERT INTO team_role_token_jobs(job_id,campaign_id,manifest_digest,role_instance_id,role_id,upper_bound,request_hash) VALUES(?,?,?,?,?,?,?)",
                     (job_id, campaign_id, role_allocation["manifest_digest"],
                      role_allocation["role_instance_id"], role_allocation["role_id"],
-                     role_allocation["token_upper_bound"] * upper_bound, request_hash),
+                     max(1, role_allocation["token_upper_bound"] * upper_bound), request_hash),
                 )
             self._event(job_id, "JOB_ENQUEUED", 0,
                         {"request_hash": request_hash, "resource_bounds": normalized_bounds})

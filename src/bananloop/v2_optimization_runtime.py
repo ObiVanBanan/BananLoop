@@ -607,7 +607,11 @@ class V2OptimizationCandidateAdapter:
                 "role_instance_id": member.instance_id, "role_id": "optimizer",
                 "calls_limit": member.role.calls_per_instance,
                 "tokens_limit": member.role.tokens_per_instance,
-                "token_upper_bound": max(1, member.role.tokens_per_instance // member.role.calls_per_instance),
+                "token_upper_bound": (
+                    max(1, member.role.tokens_per_instance // member.role.calls_per_instance)
+                    if member.role.tokens_per_instance is not None
+                    and member.role.calls_per_instance is not None else 0
+                ),
             },
         )
 
@@ -1142,8 +1146,8 @@ class V2OptimizationRuntime:
         required = {"agent_calls": 2, "evaluator_calls": evaluator_jobs, "experiments": 2}
         for resource, amount in required.items():
             account = remaining.get(resource)
-            if (account is None or account["cap"] - account["spent"]
-                    - account["reserved"] - account["unknown"] < amount):
+            if (account is None or (account["cap"] is not None and account["cap"] - account["spent"]
+                    - account["reserved"] - account["unknown"] < amount)):
                 return {"status": "BUDGET_EXHAUSTED", "resource": resource,
                         "required": amount}
 
@@ -1232,7 +1236,7 @@ class V2OptimizationRuntime:
         write_paths: list[str] | tuple[str, ...] | None = None,
         model_reply: OptimizerModelReply | None = None,
         integration_verifier_executor: Any | None = None,
-        max_steps: int = 20,
+        max_steps: int | None = 20,
         benchmark_time_only: bool = False,
         worker_id: str = "v2-optimization",
         deadline_stop_requested: Callable[[], bool] | None = None,
@@ -1245,12 +1249,25 @@ class V2OptimizationRuntime:
         """
         if not isinstance(benchmark_time_only, bool):
             raise V2OptimizationError("benchmark_time_only must be a boolean")
-        step_ceiling = 1000 if benchmark_time_only else 100
-        if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= step_ceiling:
-            raise V2OptimizationError(f"max_steps must be an integer from 1 to {step_ceiling}")
+        step_ceiling = 100 if not benchmark_time_only else None
+        if (max_steps is None and not benchmark_time_only) or (
+            max_steps is not None and (isinstance(max_steps, bool)
+                or not isinstance(max_steps, int) or max_steps < 1
+                or (step_ceiling is not None and max_steps > step_ceiling))
+        ):
+            raise V2OptimizationError("max_steps must be a positive integer outside Time Only")
         steps: list[dict[str, Any]] = []
-        for _ in range(max_steps):
+        while max_steps is None or len(steps) < max_steps:
             plan = self.plan()
+            if deadline_stop_requested is not None and deadline_stop_requested():
+                if not benchmark_time_only:
+                    raise V2OptimizationError("deadline stop is only supported in Time Only")
+                self.stop(reason="campaign deadline reached")
+                return self._finish_campaign_run({
+                    "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                    "steps_this_call": len(steps), "steps": steps,
+                    "graph_revision": plan.graph_revision,
+                })
             if not plan.candidates:
                 if plan.reason in {"ALL_NODES_COMPLETE", "CANDIDATE_ITERATION_LIMIT"}:
                     result = {
@@ -1262,16 +1279,6 @@ class V2OptimizationRuntime:
                     return self._finish_campaign_run(result)
                 return self._finish_campaign_run({
                     "status": plan.reason, "campaign_id": self.campaign_id,
-                    "steps_this_call": len(steps), "steps": steps,
-                    "graph_revision": plan.graph_revision,
-                })
-            if deadline_stop_requested is not None and deadline_stop_requested():
-                spec = self.graph.campaign_spec()
-                if not benchmark_time_only or spec.benchmark_integration_tier != "dev":
-                    raise V2OptimizationError("deadline finalization requires time-only public DEV")
-                self.stop(reason="benchmark deadline finalization reserve")
-                return self._finish_campaign_run({
-                    "status": "DEADLINE_FINALIZED", "campaign_id": self.campaign_id,
                     "steps_this_call": len(steps), "steps": steps,
                     "graph_revision": plan.graph_revision,
                 })

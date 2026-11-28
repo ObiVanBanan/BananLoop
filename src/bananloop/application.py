@@ -434,11 +434,14 @@ class CampaignApplication:
                     if rows and len(rows) <= 50:
                         dimensions = {}
                         for row in rows:
-                            remaining = int(row["cap"]) - int(row["spent"]) - int(row["reserved"]) - int(row["unknown"])
+                            cap = int(row["cap"])
+                            remaining = (None if cap == 0 else max(
+                                0, cap - int(row["spent"]) - int(row["reserved"]) - int(row["unknown"]),
+                            ))
                             dimensions[row["resource"]] = {
-                                "cap": int(row["cap"]), "spent": int(row["spent"]),
+                                "cap": None if cap == 0 else cap, "spent": int(row["spent"]),
                                 "reserved": int(row["reserved"]), "unknown": int(row["unknown"]),
-                                "available": max(0, remaining), "revision": int(row["revision"]),
+                                "available": remaining, "revision": int(row["revision"]),
                             }
                         budget_result.update({"available": True, "dimensions": dimensions})
             finally:

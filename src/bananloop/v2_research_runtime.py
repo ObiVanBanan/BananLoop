@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .budget_ledger import BudgetLedger
 from .contracts import ExplorationCampaignSpecV2, utc_now
+from .deadlines import deadline_reached, remaining_seconds as deadline_remaining_seconds
 from .exploration import EvidenceAdapterError, EvidenceOnlyAttemptAdapter, EvidenceOnlyOutputV2
 from .experiment_intent import same_experiment_intent
 from .evaluator_verification import EvaluatorProtocolDraftV1, EvaluatorProtocolIntentV1
@@ -157,11 +158,14 @@ def make_researcher_invoke(
 
     def invoke(request: dict[str, Any], gateway: Any, *, adapter: str, provider: str,
                model: str, model_version: str, prompt_digest: str,
-               max_model_tokens: int) -> dict[str, Any]:
+               max_model_tokens: int | None) -> dict[str, Any]:
         nonlocal protocol_intent_bound
         if adapter != "codex" or provider != "openai":
             raise V2RuntimeError("this bridge only accepts the pinned OpenAI Codex researcher")
-        if type(max_model_tokens) is not int or max_model_tokens < 1:
+        if max_model_tokens is not None and (
+            isinstance(max_model_tokens, bool) or not isinstance(max_model_tokens, int)
+            or max_model_tokens < 1
+        ):
             raise V2RuntimeError("invalid pinned per-call model-token ceiling")
         role_binding = request.get("role_binding")
         if (not isinstance(role_binding, dict)
@@ -286,13 +290,13 @@ def make_researcher_invoke(
             if (isinstance(deadline_epoch, bool)
                     or not isinstance(deadline_epoch, (int, float))):
                 raise V2RuntimeError("persisted campaign deadline is invalid")
-            remaining_seconds = int(deadline_epoch - time.time())
+            remaining_seconds = deadline_remaining_seconds(deadline_epoch)
             if remaining_seconds < 1:
                 raise V2RuntimeError("campaign deadline expired before model dispatch")
             configured_timeout = getattr(model_reply, "timeout_seconds", 300)
             if (isinstance(configured_timeout, bool)
                     or not isinstance(configured_timeout, int)
-                    or not 1 <= configured_timeout <= 300):
+                    or not 1 <= configured_timeout <= 3600):
                 raise V2RuntimeError("configured model timeout is invalid")
             call_kwargs["timeout_seconds"] = min(configured_timeout, remaining_seconds)
         raw = model_reply(public_input, **call_kwargs)
@@ -816,7 +820,7 @@ class V2ResearchRuntime:
 
     def run_campaign(
         self, *, visible_paths: list[str] | tuple[str, ...],
-        invoke: Callable[..., dict[str, Any]], max_iterations: int = 10,
+        invoke: Callable[..., dict[str, Any]], max_iterations: int | None = 10,
         worker_id: str = "v2-research", lease_seconds: int = 300,
     ) -> dict[str, Any]:
         """Advance a bounded sequence of Exploration nodes and persist each next step.
@@ -825,8 +829,8 @@ class V2ResearchRuntime:
         linked to its predecessor, and recovered idempotently after restart.
         Existing budget reservations remain the authority for stopping work.
         """
-        if (isinstance(max_iterations, bool) or not isinstance(max_iterations, int)
-                or not 1 <= max_iterations <= 1000):
+        if (max_iterations is not None and (isinstance(max_iterations, bool)
+                or not isinstance(max_iterations, int) or not 1 <= max_iterations <= 1000)):
             raise V2RuntimeError("max_iterations must be an integer from 1 to 1000")
         self.plan()  # Validate the persisted Full spec and pinned roles before any graph mutation.
         completed: list[dict[str, Any]] = []
@@ -839,9 +843,9 @@ class V2ResearchRuntime:
                 "CONVERGED_REPEATED_EXPERIMENT", completed,
                 convergence_reason=self._convergence_reason,
             )
-        while len(completed) < max_iterations:
+        while max_iterations is None or len(completed) < max_iterations:
             deadline = self.adapter.campaign_deadline_epoch
-            if deadline is not None and time.time() >= deadline:
+            if deadline is not None and deadline_reached(deadline):
                 return self._finish_campaign_run("DEADLINE_EXCEEDED", completed)
             plan = self.plan()
             selected = next((item for item in plan.candidates
