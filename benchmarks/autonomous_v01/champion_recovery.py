@@ -17,6 +17,44 @@ class ChampionRecoveryError(ValueError):
     """The durable Champion cannot be proven safe to return."""
 
 
+def locate_campaign(child_state_root: Path) -> tuple[Path, str]:
+    """Find the single child campaign DB owned by this external Full arm."""
+    state_root = child_state_root.absolute()
+    if state_root.is_symlink() or not state_root.is_dir():
+        raise ChampionRecoveryError("arm campaign state root is missing or unsafe")
+    campaigns = state_root / "campaigns"
+    if campaigns.is_symlink() or not campaigns.is_dir():
+        raise ChampionRecoveryError("arm campaign registry is missing or unsafe")
+    matches: list[tuple[Path, str]] = []
+    for campaign_root in sorted(campaigns.iterdir()):
+        if campaign_root.is_symlink() or not campaign_root.is_dir():
+            continue
+        database = campaign_root / "campaign.sqlite3"
+        if database.is_symlink() or not database.is_file():
+            continue
+        try:
+            with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True,
+                                         timeout=1)) as conn:
+                tables = {r[0] for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                if not {"champion_state", "graph_campaign_identity"} <= tables:
+                    continue
+                row = conn.execute(
+                    "SELECT campaign_id FROM graph_campaign_identity WHERE id=1").fetchone()
+                if row is None or row[0] != campaign_root.name:
+                    raise ChampionRecoveryError("campaign folder and SQLite identity differ")
+                matches.append((campaign_root, str(row[0])))
+        except ChampionRecoveryError:
+            raise
+        except sqlite3.Error as exc:
+            raise ChampionRecoveryError("campaign registry contains an unreadable database") from exc
+    if len(matches) != 1:
+        raise ChampionRecoveryError(
+            "arm state must contain exactly one Champion campaign database"
+        )
+    return matches[0]
+
+
 def resolve_champion(child_root: Path, campaign_id: str, *,
                      diagnostics: dict[str, Any] | None = None) -> tuple[str, str]:
     """Read the current pointer in SQLite and prove it is a promotion or baseline."""

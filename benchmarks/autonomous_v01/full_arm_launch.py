@@ -165,13 +165,52 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
             raise ValueError("worker receipt identity differs from launch")
     except ValueError:
         receipt = {}
-    # The worker owns artifact capture.  Re-copying its source into the same
-    # exclusive destination can turn a valid CAPTURED receipt into UNKNOWN.
-    worker_artifact = receipt.get("final_artifact") if receipt else None
-    if isinstance(worker_artifact, dict) and worker_artifact.get("status") == "CAPTURED":
-        partial = worker_artifact
+    timeout_recovery: dict[str, Any] | None = None
+    timeout_recovery_attempted = worker.get("status") in {"TIMED_OUT", "TIMED_OUT_BEFORE_START"}
+    if timeout_recovery_attempted:
+        from .champion_recovery import (
+            ChampionRecoveryError, locate_campaign, materialize_snapshot, resolve_champion,
+        )
+
+        try:
+            configured_state_root = Path(kwargs["state_root"]).expanduser().absolute()
+            if configured_state_root.is_symlink() or Path(arm_id).name != arm_id:
+                raise ChampionRecoveryError("arm campaign state root or ID is unsafe")
+            child_root, campaign_id = locate_campaign(configured_state_root / arm_id)
+            diagnostics: dict[str, Any] = {}
+            snapshot_id, outcome = resolve_champion(
+                child_root, campaign_id, diagnostics=diagnostics,
+            )
+            recovered_project = materialize_snapshot(
+                child_root, campaign_id, snapshot_id, root / "recovered-project",
+            )
+            from .runner import CodexDirectBackend
+
+            recovered_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                task=task, repo=recovered_project, arm_root=root,
+            )
+            timeout_recovery = {
+                **diagnostics, "status": outcome, "campaign_id": campaign_id,
+                "materialized_path": str(recovered_project),
+                "final_artifact_status": recovered_artifact.get("status", "UNKNOWN"),
+            }
+            partial = recovered_artifact
+        except (ChampionRecoveryError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            timeout_recovery = {
+                "status": "RECOVERY_FAILED", "error_type": type(exc).__name__,
+                "error": str(exc) if isinstance(exc, ChampionRecoveryError) else None,
+            }
+            # A hard timeout never returns an unverified worker candidate as a
+            # substitute for a missing/corrupt durable Champion.
+            partial = {"status": "UNKNOWN", "files": []}
     else:
-        partial = _preserve_candidate(root, candidate_path)
+        # The worker owns artifact capture. Re-copying its source into the same
+        # exclusive destination can turn a valid CAPTURED receipt into UNKNOWN.
+        worker_artifact = receipt.get("final_artifact") if receipt else None
+        if isinstance(worker_artifact, dict) and worker_artifact.get("status") == "CAPTURED":
+            partial = worker_artifact
+        else:
+            partial = _preserve_candidate(root, candidate_path)
     if worker.get("status") != "COMPLETED" or not receipt:
         result = {"status": "INTERRUPTED_UNKNOWN", "usage_unknown": True,
                   "failure_reason": worker.get("status", "worker receipt missing"),
@@ -181,6 +220,11 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
         if not (isinstance(result.get("final_artifact"), dict)
                 and result["final_artifact"].get("status") == "CAPTURED"):
             result["final_artifact"] = partial if candidate_path else result.get("final_artifact", {"status": "UNKNOWN", "files": []})
+    if timeout_recovery is not None:
+        result["champion_recovery"] = timeout_recovery
+        result["result_status"] = (timeout_recovery["status"]
+                                    if timeout_recovery["status"] in {"CHAMPION_RECOVERED", "NO_IMPROVEMENT"}
+                                    else "RECOVERY_FAILED")
 
     # Cleanup only after worker process-group exit. UNKNOWN project derivation
     # authorizes no Docker calls; partial cleanup receipts remain visible.
@@ -240,6 +284,8 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
     record = {**identity, "gate": gate, "worker": worker, "result": result,
               "harbor_inventory": inventory, "cleanup": cleanup,
               "cleanup_status": "CLEANED" if cleanup_ok else "UNKNOWN"}
+    if timeout_recovery_attempted:
+        record["champion_recovery"] = timeout_recovery
     _atomic_json(root / "result.json", record)
     if pending_base_exception is not None:
         raise pending_base_exception

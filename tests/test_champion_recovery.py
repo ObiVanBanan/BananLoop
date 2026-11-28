@@ -31,9 +31,9 @@ def _commit(repo: Path, name: str, body: str) -> str:
     return _git(repo, "rev-parse", "HEAD")
 
 
-def _snapshot(child_root: Path, sha: str, source: Path) -> Path:
+def _snapshot(child_root: Path, sha: str, source: Path, campaign_id: str = CAMPAIGN) -> Path:
     key = hashlib.sha256(sha.encode("ascii")).hexdigest()[:16]
-    destination = child_root / "s" / CAMPAIGN / key
+    destination = child_root / "s" / campaign_id / key
     destination.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "clone", "--quiet", str(source), str(destination)], check=True,
                    capture_output=True)
@@ -42,7 +42,8 @@ def _snapshot(child_root: Path, sha: str, source: Path) -> Path:
 
 
 def _database(child_root: Path, baseline: str, champion: str | None = None,
-              *, revision: int = 0, receipt_decision: str = "PASS") -> Path:
+              *, revision: int = 0, receipt_decision: str = "PASS",
+              campaign_id: str = CAMPAIGN) -> Path:
     from bananloop.evaluator_verification import _INTEGRATION_CHECK_NAMES, _digest
 
     path = child_root / "campaign.sqlite3"
@@ -64,17 +65,17 @@ def _database(child_root: Path, baseline: str, champion: str | None = None,
                 core_evidence_digest TEXT);
             CREATE TABLE evaluator_integration_evidence(evidence_digest TEXT, evidence_json TEXT);
         """)
-        conn.execute("INSERT INTO graph_campaign_identity VALUES(1,?)", (CAMPAIGN,))
+        conn.execute("INSERT INTO graph_campaign_identity VALUES(1,?)", (campaign_id,))
         conn.execute("INSERT INTO evaluator_protocol_proposals VALUES('proposal',?,?)",
-                     (CAMPAIGN, baseline))
+                     (campaign_id, baseline))
         conn.execute("INSERT INTO evaluator_verifier_receipts VALUES('proposal',?,'APPROVE','approval')",
-                     (CAMPAIGN,))
+                     (campaign_id,))
         active = champion or baseline
         conn.execute("INSERT INTO champion_state VALUES(1,?,?,?)",
-                     (CAMPAIGN, active, revision))
+                     (campaign_id, active, revision))
         if revision:
             evidence = {
-                "campaign_id": CAMPAIGN, "spec_hash": "a" * 64,
+                "campaign_id": campaign_id, "spec_hash": "a" * 64,
                 "source_snapshot_id": baseline, "approval_digest": "b" * 64,
                 "protocol_digest": "c" * 64, "candidate_snapshot_id": active,
                 "metric_field": "score", "direction": "MAXIMIZE", "baseline_metric": 0.1,
@@ -87,7 +88,7 @@ def _database(child_root: Path, baseline: str, champion: str | None = None,
             }
             evidence["evidence_digest"] = _digest(evidence)
             receipt = {
-                "campaign_id": CAMPAIGN, "spec_hash": "a" * 64,
+                "campaign_id": campaign_id, "spec_hash": "a" * 64,
                 "source_snapshot_id": baseline, "approval_digest": "b" * 64,
                 "protocol_digest": "c" * 64, "candidate_snapshot_id": active,
                 "core_evidence_digest": evidence["evidence_digest"],
@@ -100,9 +101,9 @@ def _database(child_root: Path, baseline: str, champion: str | None = None,
             conn.execute("INSERT INTO evaluator_integration_evidence VALUES(?,?)",
                          (evidence["evidence_digest"], json.dumps(evidence)))
             conn.execute("INSERT INTO champion_promotion_history VALUES(?,?,?,?)",
-                         (revision, CAMPAIGN, active, receipt["receipt_digest"]))
+                         (revision, campaign_id, active, receipt["receipt_digest"]))
             conn.execute("INSERT INTO evaluator_integration_receipts VALUES(?,?,?,?,?,?)",
-                         (receipt["receipt_digest"], CAMPAIGN, active, receipt_decision, json.dumps(receipt),
+                         (receipt["receipt_digest"], campaign_id, active, receipt_decision, json.dumps(receipt),
                           evidence["evidence_digest"]))
     return path
 

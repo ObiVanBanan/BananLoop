@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -10,6 +13,7 @@ import pytest
 
 from benchmarks.autonomous_v01 import runner
 from benchmarks.autonomous_v01 import full_arm_launch as launch
+from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline
 
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="whole-arm supervision requires POSIX")
@@ -47,6 +51,10 @@ def config_for(jobs_root, checkout, sha):
     return {"backend_kwargs": {"initial_repo": str(checkout), "base_sha": sha, "model": "fixture-model",
         "runtime_root": "/tmp/runtime", "state_root": "/tmp/state", "jobs_root": str(jobs_root),
         "manifest_sha256": "b" * 64}}
+
+
+def _git(repo, *args):
+    return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
 
 def test_gate_rejects_bad_manifest_before_creating_arm(tmp_path):
@@ -164,8 +172,129 @@ def test_unclear_trial_inventory_marks_unknown_and_does_not_cleanup(tmp_path, mo
         arm_id="pair-4-bananloop_full", backend_config=config_for(root, checkout, sha), arm_root=root, candidate_path=candidate)
     assert record["result"]["status"] == "INTERRUPTED_UNKNOWN"
     assert record["result"]["usage_unknown"] is True
-    assert record["result"]["final_artifact"]["status"] == "CAPTURED"
+    assert record["result"]["result_status"] == "RECOVERY_FAILED"
+    assert record["result"]["final_artifact"]["status"] == "UNKNOWN"
     assert record["cleanup_status"] == "UNKNOWN"
+
+
+def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provider_calls(
+        tmp_path, monkeypatch):
+    from tests.test_champion_recovery import _database, _snapshot
+    from benchmarks.autonomous_v01.champion_recovery import (
+        locate_campaign, materialize_snapshot, resolve_champion,
+    )
+
+    checkout, mp, pp, manifest, sha = evidence(tmp_path)
+    pair = next(item for item in manifest["tasks"] if item["task"]["task_id"] == "task-4")
+    task = pair["task"]
+    candidate = checkout / "output" / "answer.py"
+    candidate.parent.mkdir()
+    candidate.write_text("verified baseline\n")
+    subprocess.run(["git", "-C", str(checkout), "add", "output/answer.py"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "-c", "user.email=t@e.test", "-c",
+                    "user.name=Test", "commit", "-m", "baseline output"], check=True,
+                   capture_output=True)
+    baseline = _git(checkout, "rev-parse", "HEAD")
+    candidate.write_text("verified Champion\n")
+    subprocess.run(["git", "-C", str(checkout), "add", "output/answer.py"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "-c", "user.email=t@e.test", "-c",
+                    "user.name=Test", "commit", "-m", "champion output"], check=True,
+                   capture_output=True)
+    champion = _git(checkout, "rev-parse", "HEAD")
+    sha = champion
+    manifest["candidate_source_sha"] = sha
+    task.update({
+        "task_sha256": "a" * 64, "instruction_sha256": "b" * 64,
+        "public_dev_image_id": "sha256:" + "c" * 64,
+        "adapter": {"adapter_id": "fixture-adapter", "candidate_path": "output/answer.py"},
+    })
+    manifest["manifest_sha256"] = runner.canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"})
+    mp.write_text(json.dumps(manifest))
+    pp.write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-preflight-v1",
+        "status": "READY_NON_RPDI_DIAGNOSTIC", "blockers": [],
+        "manifest_sha256": manifest["manifest_sha256"], "candidate_source_sha": sha,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }))
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    (runtime_root / "task-4.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": "task-4",
+        "adapter_id": "fixture-adapter", "candidate_path": "output/answer.py",
+        "task_sha256": task["task_sha256"], "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": task["public_dev_image_id"],
+    }))
+    root = tmp_path / "arm"
+    state_root = tmp_path / "state"
+    config = {"backend_kwargs": {
+        "initial_repo": str(checkout), "base_sha": sha, "model": "fixture-model",
+        "runtime_root": str(runtime_root), "state_root": str(state_root),
+        "jobs_root": str(root / "harbor-jobs"),
+        "harbor_binary": "/bin/false", "manifest_sha256": manifest["manifest_sha256"],
+    }}
+    arm_id = "pair-4-bananloop_full"
+    campaign_id = "campaign-launch-recovery"
+    marker = tmp_path / "clone-blocked"
+    real_git = shutil.which("git")
+    assert real_git
+    wrapper_dir = tmp_path / "path-wrapper"
+    wrapper_dir.mkdir()
+    wrapper = wrapper_dir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "clone" ]; then\n'
+        f'  case "$*" in *"/.workspaces/{arm_id}"*) touch "{marker}"; sleep 30;; esac\n'
+        "fi\n"
+        f'exec "{real_git}" "$@"\n', encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", str(wrapper_dir) + os.pathsep + os.environ["PATH"])
+    thread_errors: list[BaseException] = []
+
+    def publish_champion_once_worker_has_initialized_state():
+        try:
+            until = time.monotonic() + 6
+            arm_state = state_root / arm_id
+            while time.monotonic() < until and not marker.exists():
+                time.sleep(0.01)
+            assert marker.exists(), "worker did not reach the controlled clone barrier"
+            campaign_root = arm_state / "campaigns" / campaign_id
+            campaign_root.mkdir(parents=True)
+            _snapshot(campaign_root, champion, checkout, campaign_id)
+            _database(campaign_root, baseline, champion, revision=1, campaign_id=campaign_id)
+        except BaseException as exc:
+            thread_errors.append(exc)
+
+    publisher = threading.Thread(target=publish_champion_once_worker_has_initialized_state)
+    publisher.start()
+    unverified_candidate = tmp_path / "candidate.py"
+    unverified_candidate.write_text("unverified output must not be returned\n")
+    record = launch.launch_full_arm(
+        manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
+        expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4",
+        candidate_source_sha=sha, arm_id=arm_id, backend_config=config,
+        arm_root=root, candidate_path=unverified_candidate, deadline=ArmDeadline.start(8),
+    )
+    publisher.join(timeout=2)
+
+    assert not thread_errors
+    assert marker.exists()
+    assert record["worker"]["status"] == "TIMED_OUT"
+    assert not (root / "worker-result.json").exists()
+    assert not (root / "harbor-jobs").exists()
+    assert record["result"]["result_status"] == "CHAMPION_RECOVERED"
+    recovery = record["champion_recovery"]
+    assert recovery["snapshot_id"] == champion
+    recovered = Path(recovery["materialized_path"])
+    assert _git(recovered, "rev-parse", "HEAD") == champion
+    assert (recovered / "output" / "answer.py").read_text() == "verified Champion\n"
+    assert (root / "final-artifacts" / "answer.py").read_text() == "verified Champion\n"
+    assert not (root / "final-artifacts" / "candidate.py").exists()
+    assert record["result"]["final_artifact"]["status"] == "CAPTURED"
+    discovered_root, discovered_id = locate_campaign(state_root / arm_id)
+    assert discovered_id == campaign_id
+    assert resolve_champion(discovered_root, discovered_id)[0] == champion
 
 
 def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(tmp_path, monkeypatch):
