@@ -263,14 +263,19 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
     now = time.time() if now_epoch is None else now_epoch
     if not isinstance(binding, dict) or not isinstance(pivot, dict):
         return False
+    def within_benchmark_ceiling(value: Any) -> bool:
+        # Time Only deliberately inherits no call quota; the immutable arm
+        # deadline remains the stopping boundary. Finite caps stay bounded.
+        return value is None or (type(value) is int and 0 <= value <= 1000)
+
     if (pivot.get("status") != "BENCHMARK_AUTO_CHILD_CREATED"
             or pivot.get("benchmark_binding") != binding
             or pivot.get("benchmark_binding_sha256") != canonical_sha(binding)
             or pivot.get("inherited_deadline_epoch") != arm_deadline_epoch
             or now >= arm_deadline_epoch
             or pivot.get("child_candidate_iteration_cap") is not None
-            or pivot.get("child_agent_call_ceiling", 0) > 1000
-            or pivot.get("child_evaluator_call_ceiling", 0) > 1000
+            or not within_benchmark_ceiling(pivot.get("child_agent_call_ceiling", 0))
+            or not within_benchmark_ceiling(pivot.get("child_evaluator_call_ceiling", 0))
             or pivot.get("changed_paths") != [binding.get("candidate_path")]
             or not pivot.get("child_campaign_id")
             or pivot.get("pivot_authorization") != "FROZEN_BENCHMARK_FULL_AUTO_SCOPE"):

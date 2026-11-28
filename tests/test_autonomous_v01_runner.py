@@ -172,6 +172,11 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
     assert authorize_benchmark_pivot(
         binding=binding, pivot=pivot, arm_deadline_epoch=deadline, now_epoch=4999,
     ) is True
+    unlimited = {**pivot, "child_agent_call_ceiling": None,
+                 "child_evaluator_call_ceiling": None}
+    assert authorize_benchmark_pivot(
+        binding=binding, pivot=unlimited, arm_deadline_epoch=deadline, now_epoch=4999,
+    ) is True
     changed = {**pivot, "changed_paths": ["src/other.py"]}
     assert authorize_benchmark_pivot(
         binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
@@ -179,6 +184,13 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
     assert authorize_benchmark_pivot(
         binding=binding, pivot=pivot, arm_deadline_epoch=deadline, now_epoch=deadline,
     ) is False
+    for key, invalid in (("child_agent_call_ceiling", 1001),
+                         ("child_evaluator_call_ceiling", -1),
+                         ("child_agent_call_ceiling", "unlimited")):
+        changed = {**pivot, key: invalid}
+        assert authorize_benchmark_pivot(
+            binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
+        ) is False
     for key, replacement in (
         ("task_id", "different-task"),
         ("evaluator_bundle_sha256", "c" * 64),
