@@ -416,12 +416,15 @@ class EvidenceOnlyAttemptAdapter:
                 "manifest_digest": team_manifest.manifest_digest,
                 "role_instance_id": researcher.instance_id,
                 "role_id": researcher.role.role_id,
-                "calls_limit": researcher.role.calls_per_instance,
-                "tokens_limit": researcher.role.tokens_per_instance,
+                # Durable queue allocations use 0 as the explicit unlimited
+                # sentinel; keep None in role context/manifest where it means
+                # unbounded, and translate only at this storage boundary.
+                "calls_limit": researcher.role.calls_per_instance or 0,
+                "tokens_limit": researcher.role.tokens_per_instance or 0,
                 "token_upper_bound": (
                     researcher.role.tokens_per_instance // researcher.role.calls_per_instance
                     if researcher.role.tokens_per_instance is not None
-                    and researcher.role.calls_per_instance is not None else 0
+                    and researcher.role.calls_per_instance is not None else 1
                 ),
             },
         )
