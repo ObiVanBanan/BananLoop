@@ -17,6 +17,7 @@ from contextlib import contextmanager
 
 from .budget_ledger import BudgetLedger, BudgetLedgerError
 from .contracts import utc_now
+from .process_cgroup import ProcessScopeError, create_process_scope, kill_process_scope
 
 
 _WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
@@ -90,6 +91,13 @@ class DurableWorkerQueue:
           receipt_digest TEXT NOT NULL,
           response_json TEXT NOT NULL,
           created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS worker_process_scopes (
+          job_id TEXT NOT NULL REFERENCES worker_jobs(job_id),
+          fence INTEGER NOT NULL CHECK(fence>0),
+          scope_path TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY(job_id,fence)
         );
         CREATE TABLE IF NOT EXISTS worker_campaign_controls (
           campaign_id TEXT PRIMARY KEY,
@@ -186,7 +194,21 @@ class DurableWorkerQueue:
         waits. It cannot interrupt arbitrary Python/provider I/O; callers must
         still classify a dispatched call as UNKNOWN if no receipt is returned.
         """
-        from .process import process_control
+        from .process import ProcessCancelled, process_control
+
+        scope_path = create_process_scope(job_id, fence)
+        if scope_path is not None:
+            try:
+                with self._transaction():
+                    self._owned_job(job_id, worker_id, fence,
+                                    states={"LEASED", "DISPATCHED"}, now=time.time())
+                    self.conn.execute(
+                        "INSERT INTO worker_process_scopes(job_id,fence,scope_path,created_at) VALUES(?,?,?,?)",
+                        (job_id, fence, str(scope_path), utc_now()),
+                    )
+            except Exception:
+                kill_process_scope(scope_path)
+                raise
 
         def check() -> str | None:
             row = self.conn.execute(
@@ -199,8 +221,52 @@ class DurableWorkerQueue:
                 return "worker lease expired or lost"
             return None
 
-        with process_control(check):
-            yield
+        try:
+            with process_control(check, process_scope=str(scope_path) if scope_path else None,
+                                 require_process_scope=True):
+                reason = check()
+                if reason is not None:
+                    raise ProcessCancelled(reason)
+                yield
+        finally:
+            if scope_path is not None:
+                self._remove_process_scope(job_id, fence, scope_path)
+
+    def _remove_process_scope(self, job_id: str, fence: int, scope_path: str | Path) -> None:
+        """Kill and forget one registered scope atomically with reaping."""
+        with self._transaction():
+            row = self.conn.execute(
+                "SELECT scope_path FROM worker_process_scopes WHERE job_id=? AND fence=?",
+                (job_id, fence),
+            ).fetchone()
+            if row is None:
+                # A concurrent expiry/cancel reaper already killed and removed it.
+                return
+            if row["scope_path"] != str(scope_path):
+                raise WorkerQueueError("worker process scope changed under its fence")
+            try:
+                kill_process_scope(row["scope_path"])
+            except ProcessScopeError as exc:
+                raise WorkerQueueError(f"cannot confirm worker process shutdown: {exc}") from exc
+            self.conn.execute(
+                "DELETE FROM worker_process_scopes WHERE job_id=? AND fence=?",
+                (job_id, fence),
+            )
+
+    def _remove_process_scopes_for_job(self, job: sqlite3.Row) -> None:
+        rows = self.conn.execute(
+            "SELECT scope_path FROM worker_process_scopes WHERE job_id=? AND fence=?",
+            (job["job_id"], int(job["fence"])),
+        ).fetchall()
+        try:
+            for row in rows:
+                kill_process_scope(row["scope_path"])
+        except ProcessScopeError as exc:
+            raise WorkerQueueError(f"cannot confirm worker process shutdown: {exc}") from exc
+        self.conn.execute(
+            "DELETE FROM worker_process_scopes WHERE job_id=? AND fence=?",
+            (job["job_id"], int(job["fence"])),
+        )
 
     def campaign_control(self, campaign_id: str) -> dict[str, Any]:
         if not isinstance(campaign_id, str) or not campaign_id:
@@ -682,6 +748,7 @@ class DurableWorkerQueue:
                     raise WorkerBudgetError(str(exc)) from exc
                 state = "CANCELLED"
             elif job["state"] == "DISPATCHED":
+                self._remove_process_scopes_for_job(job)
                 state = "UNKNOWN"
                 self._mark_unknown(job)
             else:
@@ -720,6 +787,7 @@ class DurableWorkerQueue:
                     self._event(job["job_id"], "LEASE_EXPIRED_PRE_DISPATCH", int(job["fence"]), {})
                     released += 1
                 else:
+                    self._remove_process_scopes_for_job(job)
                     self._mark_unknown(job)
                     self.conn.execute("UPDATE worker_jobs SET state='UNKNOWN',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE job_id=? AND fence=?",
                                       (utc_now(), job["job_id"], job["fence"]))

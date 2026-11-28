@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import base64
 import json
 import os
 import signal
+import socket
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -34,14 +37,21 @@ class ProcessCancelled(RuntimeError):
 
 
 _control: ContextVar[Callable[[], str | None] | None] = ContextVar("process_control", default=None)
+_process_scope: ContextVar[str | None] = ContextVar("process_scope", default=None)
+_require_process_scope: ContextVar[bool] = ContextVar("require_process_scope", default=False)
 
 
 @contextmanager
-def process_control(check: Callable[[], str | None]):
+def process_control(check: Callable[[], str | None], *, process_scope: str | None = None,
+                    require_process_scope: bool = False):
     token = _control.set(check)
+    scope_token = _process_scope.set(process_scope)
+    required_token = _require_process_scope.set(require_process_scope)
     try:
         yield
     finally:
+        _require_process_scope.reset(required_token)
+        _process_scope.reset(scope_token)
         _control.reset(token)
 
 
@@ -50,6 +60,63 @@ def check_process_control() -> None:
     reason = check() if check else None
     if reason:
         raise ProcessCancelled(reason)
+
+
+_GATED_EXEC = """
+import base64, json, os, socket, sys
+control = socket.socket(fileno=int(sys.argv[1]))
+if control.recv(1) != b'G':
+    raise SystemExit(125)
+control.close()
+payload = json.loads(base64.urlsafe_b64decode(sys.argv[2].encode('ascii')))
+env = os.environ if payload['env'] is None else payload['env']
+os.execvpe(payload['argv'][0], payload['argv'], env)
+"""
+
+
+def start_managed_process(argv: list[str], **kwargs) -> subprocess.Popen:
+    """Start a child, durably attach it, then release it to execute its command."""
+    check_process_control()
+    scope = _process_scope.get()
+    if scope is None:
+        if _require_process_scope.get():
+            raise ProcessError("lease worker has no crash-survivable cgroup v2 process scope")
+        return subprocess.Popen(argv, **kwargs)
+
+    from .process_cgroup import attach_process
+
+    parent_socket, child_socket = socket.socketpair()
+    child_socket.set_inheritable(True)
+    env = kwargs.get("env")
+    payload = json.dumps({"argv": argv, "env": env}, separators=(",", ":")).encode("utf-8")
+    encoded = base64.urlsafe_b64encode(payload).decode("ascii")
+    pass_fds = tuple(kwargs.pop("pass_fds", ())) + (child_socket.fileno(),)
+    try:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _GATED_EXEC, str(child_socket.fileno()), encoded],
+            pass_fds=pass_fds, **kwargs,
+        )
+    except Exception:
+        parent_socket.close()
+        child_socket.close()
+        raise
+    child_socket.close()
+    try:
+        attach_process(scope, proc.pid)
+        check_process_control()
+        parent_socket.sendall(b"G")
+    except Exception as exc:
+        parent_socket.close()
+        terminate_process_tree(proc)
+        if isinstance(exc, ProcessCancelled):
+            raise
+        raise ProcessError(f"cannot release gated worker process: {exc}") from exc
+    finally:
+        try:
+            parent_socket.close()
+        except OSError:
+            pass
+    return proc
 
 
 def process_group_options() -> dict[str, Any]:
@@ -152,7 +219,7 @@ def run_process(
         raise ValueError("input_text cannot be used with binary=True")
     check_process_control()
     try:
-        proc = subprocess.Popen(
+        proc = start_managed_process(
             argv,
             cwd=cwd,
             stdin=subprocess.PIPE if input_text is not None or input_bytes is not None else subprocess.DEVNULL,

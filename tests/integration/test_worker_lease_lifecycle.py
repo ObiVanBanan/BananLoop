@@ -10,8 +10,10 @@ import time
 import pytest
 
 from bananloop.budget_ledger import BudgetLedger
-from bananloop.process import ProcessCancelled, run_process
+from bananloop.process import ProcessCancelled, ProcessError, run_process
+from bananloop.process_cgroup import ProcessScopeError, current_cgroup_v2_path
 from bananloop.worker_queue import DurableWorkerQueue, WorkerQueueError
+import bananloop.worker_queue as worker_queue_module
 
 
 def _queue(tmp_path, job_id: str):
@@ -33,7 +35,8 @@ def _digest(value: bytes) -> str:
 def _pid_is_running(pid: int) -> bool:
     if sys.platform.startswith("linux"):
         try:
-            stat = open(f"/proc/{pid}/stat", encoding="ascii").read()
+            with open(f"/proc/{pid}/stat", encoding="ascii") as stream:
+                stat = stream.read()
         except FileNotFoundError:
             return False
         return stat[stat.rfind(")") + 2:].split()[0] != "Z"
@@ -46,6 +49,8 @@ def _pid_is_running(pid: int) -> bool:
 
 @pytest.mark.skipif(os.name == "nt", reason="real process-group assertion is POSIX-specific")
 def test_expiry_stops_real_child_tree_and_classifies_unknown(tmp_path):
+    if current_cgroup_v2_path() is None:
+        pytest.skip("a writable delegated cgroup v2 scope is required for process-tree proof")
     _, queue = _queue(tmp_path, "expiry-process")
     marker = tmp_path / "ticks"
     pidfile = tmp_path / "child.pid"
@@ -141,21 +146,56 @@ def test_completion_and_expiry_race_has_one_terminal_classification(tmp_path):
 
 
 def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tmp_path):
+    if current_cgroup_v2_path() is None:
+        pytest.skip("a writable delegated cgroup v2 scope is required for process-tree proof")
     path, queue = _queue(tmp_path, "crash")
     source_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+    marker = tmp_path / "crash-ticks"
+    pidfile = tmp_path / "crash-child.pid"
+    workload = (
+        "import pathlib,os,time; p=pathlib.Path(%r); open(%r,'w').write(str(os.getpid()));\n"
+        "while True: p.open('a').write('x'); time.sleep(.03)"
+    ) % (str(marker), str(pidfile))
     worker = (
-        "import os,sys; sys.path.insert(0, %r); "
-        "from bananloop.worker_queue import DurableWorkerQueue; "
-        "q=DurableWorkerQueue(%r); "
-        "lease=q.claim('crash','worker-crash',lease_seconds=1); "
-        "q.mark_dispatched('crash','worker-crash',lease['fence']); os._exit(71)"
-    ) % (source_root, str(path))
-    crashed = subprocess.run([sys.executable, "-c", worker], cwd=tmp_path, timeout=10,
-                             check=False, capture_output=True)
-    assert crashed.returncode == 71
-    # The child died after the durable dispatch boundary and before writing a receipt.
-    time.sleep(1.05)
+        "import sys\n"
+        "sys.path.insert(0, %r)\n"
+        "from bananloop.worker_queue import DurableWorkerQueue\n"
+        "from bananloop.process import run_process\n"
+        "q=DurableWorkerQueue(%r)\n"
+        "lease=q.claim('crash','worker-crash',lease_seconds=1)\n"
+        "q.mark_dispatched('crash','worker-crash',lease['fence'])\n"
+        "with q.process_guard('crash','worker-crash',lease['fence']):\n"
+        "    run_process([sys.executable,'-c',%r],cwd=%r,timeout=30)\n"
+    ) % (source_root, str(path), workload, str(tmp_path))
+    worker_proc = subprocess.Popen([sys.executable, "-c", worker], cwd=tmp_path,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not pidfile.exists():
+        if worker_proc.poll() is not None:
+            stdout, stderr = worker_proc.communicate()
+            pytest.fail(f"worker exited before child launched: {stdout!r} {stderr!r}")
+        time.sleep(0.02)
+    assert pidfile.exists(), "worker did not start its managed child"
+    child_pid = int(pidfile.read_text())
+    before = len(marker.read_text())
+    os.kill(worker_proc.pid, 9)
+    assert worker_proc.wait(timeout=5) == -9
+    lease_until = float(queue.get_job("crash")["lease_until"])
+    time.sleep(max(0, lease_until - time.time()) + 0.05)
+    before_reap = len(marker.read_text())
+    assert before_reap > before, "child should remain live after SIGKILL until the external reaper acts"
+    assert queue.conn.execute(
+        "SELECT COUNT(*) FROM worker_process_scopes WHERE job_id='crash'",
+    ).fetchone()[0] == 1
     assert queue.expire() == {"released": 0, "unknown": 1}
+    after_expiry = len(marker.read_text())
+    time.sleep(0.15)
+    assert len(marker.read_text()) == after_expiry
+    assert after_expiry == before_reap
+    assert not _pid_is_running(child_pid)
+    assert queue.conn.execute(
+        "SELECT COUNT(*) FROM worker_process_scopes WHERE job_id='crash'",
+    ).fetchone()[0] == 0
     assert queue.get_job("crash")["state"] == "UNKNOWN"
     with pytest.raises(WorkerQueueError, match="not READY"):
         queue.claim("crash", "worker-retry", lease_seconds=10)
@@ -165,4 +205,47 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
         assert ledger.snapshot("campaign")["agent_calls"]["unknown"] == 3
     finally:
         ledger.close()
+    queue.close()
+
+
+def test_managed_command_fails_closed_without_cgroup_supervisor(tmp_path, monkeypatch):
+    _, queue = _queue(tmp_path, "no-supervisor")
+    lease = queue.claim("no-supervisor", "worker-no-scope", lease_seconds=30)
+    queue.mark_dispatched("no-supervisor", "worker-no-scope", lease["fence"])
+    marker = tmp_path / "must-not-run"
+    monkeypatch.setattr("bananloop.worker_queue.create_process_scope", lambda *_args: None)
+    command = [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('ran')"]
+    with pytest.raises(ProcessError, match="no crash-survivable cgroup"):
+        with queue.process_guard("no-supervisor", "worker-no-scope", lease["fence"]):
+            run_process(command, cwd=tmp_path, timeout=5)
+    assert not marker.exists()
+    assert queue.cancel("no-supervisor", reason="no process supervisor available") == "UNKNOWN"
+    assert queue.get_job("no-supervisor")["state"] == "UNKNOWN"
+    queue.close()
+
+
+def test_reaper_does_not_classify_unknown_until_cgroup_is_confirmed_empty(tmp_path, monkeypatch):
+    if current_cgroup_v2_path() is None:
+        pytest.skip("a writable delegated cgroup v2 scope is required for process-tree proof")
+    _, queue = _queue(tmp_path, "cleanup-failure")
+    lease = queue.claim("cleanup-failure", "worker-cleanup", lease_seconds=1)
+    queue.mark_dispatched("cleanup-failure", "worker-cleanup", lease["fence"])
+
+    def fail_cleanup(_scope):
+        raise ProcessScopeError("injected cgroup kill failure")
+
+    with monkeypatch.context() as scoped_patch:
+        scoped_patch.setattr(worker_queue_module, "kill_process_scope", fail_cleanup)
+        with pytest.raises(WorkerQueueError, match="cannot confirm worker process shutdown"):
+            with queue.process_guard("cleanup-failure", "worker-cleanup", lease["fence"]):
+                pass
+        with pytest.raises(WorkerQueueError, match="cannot confirm worker process shutdown"):
+            queue.expire(now=time.time() + 2)
+        assert queue.get_job("cleanup-failure")["state"] == "DISPATCHED"
+        snapshot = queue.ledger.snapshot("campaign")["agent_calls"]
+        assert snapshot["reserved"] == 3
+        assert snapshot["unknown"] == 0
+
+    assert queue.expire(now=time.time() + 2) == {"released": 0, "unknown": 1}
+    assert queue.get_job("cleanup-failure")["state"] == "UNKNOWN"
     queue.close()
