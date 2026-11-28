@@ -845,16 +845,17 @@ class BudgetSpecV2(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    max_experiments: int = Field(default=5, ge=1)
-    max_attempts: int = Field(default=8, ge=1)
-    max_agent_calls: int = Field(default=20, ge=1)
-    max_evaluator_calls: int = Field(default=10, ge=1)
+    # None means unbounded; counters are still recorded by the ledger.
+    max_experiments: int | None = Field(default=5, ge=1)
+    max_attempts: int | None = Field(default=8, ge=1)
+    max_agent_calls: int | None = Field(default=20, ge=1)
+    max_evaluator_calls: int | None = Field(default=10, ge=1)
     deadline_seconds: int = Field(default=3600, ge=1)
-    plateau_experiments: int = Field(default=3, ge=1)
+    plateau_experiments: int | None = Field(default=3, ge=1)
     max_evaluation_units: int | None = Field(default=None, ge=1)
     evaluation_units_per_call: int | None = Field(default=None, ge=1)
     max_model_tokens: int | None = Field(default=None, ge=1)
-    model_token_reserve: int = Field(default=300000, ge=1)
+    model_token_reserve: int | None = Field(default=300000, ge=1)
     model_token_stage_reserves: tuple[TokenStageReserveV2, ...] = ()
 
     @model_validator(mode="after")
@@ -945,12 +946,30 @@ class _CampaignSpecV2Base(BaseModel):
     base_commit: str = Field(min_length=1, max_length=200)
     autonomy: AutonomySpecV2
     budget: BudgetSpecV2
+    time_only: bool = False
     role_registry_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     # Optional owner-provided fixture digest. Omitted from legacy hashes when absent.
     evaluator_fixture_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     feature_flags: FeatureFlagsV2 = Field(default_factory=FeatureFlagsV2)
     parent: ParentCampaignRefV2 | None = None
     max_candidate_iterations: int | None = Field(default=None, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def validate_time_only_policy(self):
+        if self.time_only:
+            if self.budget.deadline_seconds < 1:
+                raise ValueError("Time Only requires a positive deadline")
+            if any(getattr(self.budget, name) is not None for name in (
+                "max_experiments", "max_attempts", "max_agent_calls",
+                "max_evaluator_calls", "max_model_tokens", "max_evaluation_units",
+                "plateau_experiments", "model_token_reserve",
+            )):
+                raise ValueError("Time Only cannot declare resource caps")
+            if self.budget.model_token_stage_reserves:
+                raise ValueError("Time Only cannot declare role token reserves")
+            if self.max_candidate_iterations is not None:
+                raise ValueError("Time Only cannot declare a candidate iteration cap")
+        return self
 
     @model_serializer(mode="wrap")
     def serialize_v2_compatibly(self, handler):
@@ -959,6 +978,8 @@ class _CampaignSpecV2Base(BaseModel):
             data.pop("evaluator_fixture_digest", None)
         if data.get("max_candidate_iterations") is None:
             data.pop("max_candidate_iterations", None)
+        if data.get("time_only") is False:
+            data.pop("time_only", None)
         if data.get("benchmark_integration_tier") is None:
             data.pop("benchmark_integration_tier", None)
         return data

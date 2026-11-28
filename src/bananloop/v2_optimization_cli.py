@@ -16,6 +16,7 @@ from .chatgpt_plan import ChatGPTPlanAuth, SIWCError
 from .chatgpt_responses import ChatGPTPlanIntegrationVerifier, ChatGPTPlanOptimizer
 from .budget_ledger import BudgetLedger
 from .contracts import OptimizationCampaignSpecV2, RuntimePaths, utc_now
+from .deadlines import deadline_reached, remaining_seconds as deadline_remaining_seconds
 from .evaluator_verification import (
     EvaluatorVerificationError, EvaluatorProtocolAuthority,
     IntegrationVerificationAdapter,
@@ -207,13 +208,17 @@ def _deadline_stop_requested(deadline_epoch: float | None, model_timeout: int,
     return deadline_epoch - current <= DEADLINE_FINALIZATION_RESERVE_SECONDS + model_timeout
 
 
+def _campaign_deadline_reached(deadline_epoch: float | None) -> bool:
+    return deadline_epoch is not None and deadline_reached(float(deadline_epoch))
+
+
 def _task_request_timeout(deadline_epoch: float | None, ceiling: int,
                           *, now: float | None = None) -> int:
     """Bound each model request by the durable outer task deadline."""
     if deadline_epoch is None:
         return ceiling
-    current = time.time() if now is None else now
-    remaining = int(float(deadline_epoch) - current)
+    remaining = (int(float(deadline_epoch) - (time.time() if now is None else now))
+                 if now is not None else deadline_remaining_seconds(float(deadline_epoch)))
     if remaining < 1:
         raise V2OptimizationCLIError("AutoResearchExam task deadline expired before model dispatch")
     return min(ceiling, remaining)
@@ -660,11 +665,11 @@ def run_v2_optimize(args: Namespace, *,
     benchmark_time_only = getattr(args, "benchmark_time_only", False)
     if not isinstance(benchmark_time_only, bool):
         raise V2OptimizationCLIError("benchmark_time_only must be a boolean")
-    execution_ceiling = 1000 if benchmark_time_only else 100
-    if (isinstance(args.approve_up_to_calls, bool)
-            or not 0 <= args.approve_up_to_calls <= execution_ceiling
-            or isinstance(args.max_steps, bool) or not 1 <= args.max_steps <= execution_ceiling
-            or isinstance(args.timeout_seconds, bool) or not 1 <= args.timeout_seconds <= 300):
+    if ((not benchmark_time_only and (isinstance(args.approve_up_to_calls, bool)
+            or not 0 <= args.approve_up_to_calls <= 100
+            or isinstance(args.max_steps, bool) or not 1 <= args.max_steps <= 100))
+            or isinstance(args.timeout_seconds, bool)
+            or not 1 <= args.timeout_seconds <= (3600 if benchmark_time_only else 300)):
         raise V2OptimizationCLIError("call, step, or timeout bounds are invalid")
     task_deadline_epoch = getattr(args, "task_deadline_epoch", None)
     if task_deadline_epoch is not None and (
@@ -706,13 +711,11 @@ def run_v2_optimize(args: Namespace, *,
         if not isinstance(spec, OptimizationCampaignSpecV2):
             raise V2OptimizationCLIError("campaign is not an approved v2 Optimization child")
         if benchmark_time_only and (
-                spec.autonomy.mode != "FULL_AUTO"
-                or spec.max_candidate_iterations is not None
-                or spec.budget.max_agent_calls > 1000
-                or spec.budget.max_evaluator_calls > 1000):
+                not spec.time_only or spec.autonomy.mode != "FULL_AUTO"
+                or spec.max_candidate_iterations is not None):
             raise V2OptimizationCLIError(
                 "time-only execution requires a benchmark Full Auto child without an iteration cap "
-                "and with disclosed technical budgets at or below 1000"
+                "with unbounded resource budgets"
             )
         if spec.source_repo != str(repo):
             raise V2OptimizationCLIError("campaign source repository does not match --repo")
@@ -767,7 +770,7 @@ def run_v2_optimize(args: Namespace, *,
             trusted_evaluator=trusted, integration_verifier=integration,
         )
         plan = runtime.plan()
-        if args.approve_up_to_calls == 0:
+        if not benchmark_time_only and args.approve_up_to_calls == 0:
             saved_report = _saved_completed_run_report(state_root, args.campaign_id)
             if plan.reason == "ALL_NODES_COMPLETE" and saved_report is not None:
                 # A completed graph with durable verification/HOLDOUT evidence
@@ -884,7 +887,7 @@ def run_v2_optimize(args: Namespace, *,
 
         def consume_approval() -> None:
             nonlocal spent
-            if spent >= args.approve_up_to_calls:
+            if not benchmark_time_only and spent >= args.approve_up_to_calls:
                 raise _CallAllowanceReached(
                     "owner-approved model-call allowance is exhausted; resume with a new explicit allowance",
                 )
@@ -925,21 +928,16 @@ def run_v2_optimize(args: Namespace, *,
                 visible_paths=visible_paths, write_paths=write_paths,
                 model_reply=bounded_optimizer,
                 integration_verifier_executor=verifier_executor,
-                max_steps=args.max_steps, benchmark_time_only=benchmark_time_only,
+                max_steps=None if benchmark_time_only else args.max_steps,
+                benchmark_time_only=benchmark_time_only,
                 worker_id="v2-optimization-cli",
                 deadline_stop_requested=(
-                    lambda: _deadline_stop_requested(task_deadline_epoch, args.timeout_seconds)
-                ) if benchmark_time_only and spec.benchmark_integration_tier == "dev"
-                    and task_deadline_epoch is not None else None,
+                    lambda: _campaign_deadline_reached(task_deadline_epoch)
+                ) if benchmark_time_only and task_deadline_epoch is not None else None,
             )
-            if benchmark_time_only and (
-                result.get("status") in {"STEP_LIMIT", "BUDGET_EXHAUSTED"}
-                or spent >= execution_ceiling
-            ):
+            if benchmark_time_only and result.get("status") == "BUDGET_EXHAUSTED":
                 result["technical_limit_status"] = result.get("status")
-                result["status"] = "LIMIT_EXHAUSTED"
-                result["technical_call_ceiling"] = execution_ceiling
-                result["technical_step_ceiling"] = args.max_steps
+                result["status"] = "RESOURCE_GATE_BLOCKED"
             result.update({
                 "mode": "OPTIMIZATION", "profile": "FULL",
                 "role_registry_digest": role_registry.digest(),
@@ -959,11 +957,10 @@ def run_v2_optimize(args: Namespace, *,
             return result
         except _CallAllowanceReached as exc:
             report = {
-                "status": "LIMIT_EXHAUSTED" if benchmark_time_only else "OWNER_APPROVAL_REQUIRED",
+                "status": "TIME_ONLY_UNEXPECTED_ALLOWANCE_STOP" if benchmark_time_only else "OWNER_APPROVAL_REQUIRED",
                 "mode": "OPTIMIZATION",
                 "campaign_id": args.campaign_id, "provider_call_attempts": spent,
                 "failure_type": type(exc).__name__, "usage": "UNKNOWN",
-                "technical_call_ceiling": 1000 if benchmark_time_only else None,
                 "automatic_replay": False,
                 "request_history": {
                     name: list(getattr(provider, "request_history", []))

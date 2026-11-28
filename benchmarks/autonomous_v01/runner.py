@@ -1528,11 +1528,9 @@ class BananLoopFullBackend:
             "--optimization-write-path", candidate_path,
             "--benchmark-auto-pivot", "--benchmark-time-only",
             "--evaluator-fixture", str(fixture_path), "--model", self.model,
-            "--max-agent-calls", "1000", "--max-evaluator-calls", "1000",
-            "--max-model-tokens", "100000", "--max-iterations", "1000",
             "--deadline-seconds", str(remaining_seconds),
             "--task-deadline-epoch", str(deadline_epoch),
-            "--approve-up-to-calls", "1000", "--timeout-seconds", "120",
+            "--timeout-seconds", "3600",
         ]
         if attestation is not None:
             explore_command.extend(["--protocol-review-attestation", local_attestation])

@@ -222,8 +222,10 @@ class EvidenceOnlyAttemptAdapter:
         finally:
             budget_ledger.close()
         budget_remaining = {
-            name: max(0, int(item["cap"]) - int(item["spent"])
-                      - int(item["reserved"]) - int(item["unknown"]))
+            name: (None if item["cap"] is None else max(
+                0, int(item["cap"]) - int(item["spent"])
+                - int(item["reserved"]) - int(item["unknown"]),
+            ))
             for name, item in budget_snapshot.items()
         }
         model_token_cap = spec.budget.max_model_tokens
@@ -416,7 +418,11 @@ class EvidenceOnlyAttemptAdapter:
                 "role_id": researcher.role.role_id,
                 "calls_limit": researcher.role.calls_per_instance,
                 "tokens_limit": researcher.role.tokens_per_instance,
-                "token_upper_bound": researcher.role.tokens_per_instance // researcher.role.calls_per_instance,
+                "token_upper_bound": (
+                    researcher.role.tokens_per_instance // researcher.role.calls_per_instance
+                    if researcher.role.tokens_per_instance is not None
+                    and researcher.role.calls_per_instance is not None else 0
+                ),
             },
         )
 

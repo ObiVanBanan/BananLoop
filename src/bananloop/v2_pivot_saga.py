@@ -77,6 +77,11 @@ def _parse_v2_spec(value: dict[str, Any] | str):
 
 def _budget_caps(spec: Any) -> dict[str, int]:
     budget = spec.budget
+    if getattr(spec, "time_only", False):
+        return {resource: 0 for resource in (
+            "agent_calls", "evaluator_calls", "model_tokens", "evaluation_units",
+            "experiments", "attempts",
+        )}
     caps = {
         "agent_calls": budget.max_agent_calls,
         "evaluator_calls": budget.max_evaluator_calls,

@@ -489,7 +489,7 @@ def test_benchmark_auto_pivot_rejects_missing_or_protected_write_scope(tmp_path)
                     optimization_write_paths=("validation/data.py",), **args)
 
 
-def test_benchmark_time_only_spec_has_no_candidate_cap_and_uses_only_disclosed_ceiling(tmp_path):
+def test_benchmark_time_only_spec_has_no_resource_or_iteration_caps(tmp_path):
     from bananloop.v2_campaign_cli import _build_spec
 
     repo = _repo(tmp_path)
@@ -505,11 +505,16 @@ def test_benchmark_time_only_spec_has_no_candidate_cap_and_uses_only_disclosed_c
 
     assert spec.max_candidate_iterations is None
     assert spec.budget.deadline_seconds == 3600
-    assert spec.budget.max_experiments == spec.budget.max_attempts == 1000
-    assert spec.budget.max_agent_calls == spec.budget.max_evaluator_calls == 1000
-    assert roles.role("researcher").calls_per_instance > 1
-    assert roles.role("optimizer").calls_per_instance > 1
-    assert roles.role("integration_verifier").calls_per_instance > 1
+    assert spec.time_only is True
+    assert spec.budget.max_experiments is None
+    assert spec.budget.max_attempts is None
+    assert spec.budget.max_agent_calls is None
+    assert spec.budget.max_evaluator_calls is None
+    assert spec.budget.max_model_tokens is None
+    assert roles.role("researcher").calls_per_instance is None
+    assert roles.role("researcher").tokens_per_instance is None
+    assert roles.role("optimizer").calls_per_instance is None
+    assert roles.role("integration_verifier").calls_per_instance is None
 
 
 def test_time_only_mode_rejects_supervised_or_capped_campaign(tmp_path):
@@ -1422,10 +1427,10 @@ def test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection(t
                    permissions={'read': ['candidate.py'], 'write': ['candidate.py']},
                    candidate_path='candidate.py', adapter_id='sketched-newton-public-v1',
                    metric_field='task_score', metric_direction='MAXIMIZE', model='fake')
-    spec = SimpleNamespace(autonomy=SimpleNamespace(mode='FULL_AUTO',
+    spec = SimpleNamespace(time_only=True, autonomy=SimpleNamespace(mode='FULL_AUTO',
         capability_policy=SimpleNamespace(network_access=False, read_paths=('candidate.py',)),
         scope=SimpleNamespace(allowed_paths=('candidate.py',), max_child_depth=1, max_child_campaigns=1)),
-        max_candidate_iterations=None, budget=SimpleNamespace(max_experiments=1000, max_attempts=1000,
+        max_candidate_iterations=None, budget=SimpleNamespace(max_experiments=None, max_attempts=None,
         deadline_seconds=3600), goal='fake', evaluator_fixture_digest=fixture.content_digest())
     protocol = SimpleNamespace(evaluator_bundle_sha256=binding['evaluator_bundle_sha256'],
                                metric_field='task_score', direction='MAXIMIZE')
