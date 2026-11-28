@@ -185,7 +185,7 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
     # Cleanup only after worker process-group exit. UNKNOWN project derivation
     # authorizes no Docker calls; partial cleanup receipts remain visible.
     from .harbor_trial_projects import identify_trial_compose_projects
-    from .harbor_cleanup import cleanup_compose_project
+    from .harbor_cleanup import cleanup_arm_resources
     # A worker receipt with one of these backend terminal states proves it
     # returned before the Harbor run invocation. With its isolated jobs_root
     # absent, there are no Harbor side effects to clean and its outcome remains
@@ -217,20 +217,15 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
                      "inventory_complete": True, "error": None}
     else:
         inventory = identify_trial_compose_projects(jobs_root)
-    cleanup: list[dict[str, Any]] = []
+    cleanup: dict[str, Any]
     if no_harbor_started:
-        cleanup = []
-    elif inventory.get("status") == "KNOWN" and inventory.get("projects") and inventory.get("configs_seen", 0) > 0:
-        cleanup = [{"project": project, **cleanup_compose_project(project)}
-                   for project in inventory["projects"]]
+        cleanup = {"status": "CLEANED", "arm_id": arm_id, "found": [],
+                   "stopped": [], "removed": [], "not_needed": True}
     else:
-        cleanup = [{"status": "UNKNOWN", "error": inventory.get("error", "trial project inventory incomplete")}]
-    # A known config inventory authorizes cleanup of those exact projects;
-    # it does not establish a whole-host Docker inventory.
-    cleanup_ok = (no_harbor_started or (inventory.get("status") == "KNOWN"
-                  and inventory.get("inventory_complete") is True
-                  and inventory.get("projects") and len(cleanup) == len(inventory["projects"])
-                  and all(item.get("status") == "CLEANED" for item in cleanup)))
+        # The Docker Compose project label is arm-scoped at task creation, so
+        # cleanup works even when Harbor did not persist its final artifacts.
+        cleanup = cleanup_arm_resources(arm_id)
+    cleanup_ok = cleanup.get("status") == "CLEANED"
     if not cleanup_ok:
         if receipt:
             result["worker_status"] = receipt["status"]

@@ -344,7 +344,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
             "bl=out/'bananloop.json'; harbor=out/'harbor.json'\n"
             "bl.write_text(json.dumps({'repo':repo,'state_dir':state,'candidate_path':candidate,'deadline_epoch':float(deadline)}))\n"
             "job='job-'+task\n"
-            "harbor.write_text(json.dumps({'jobs_dir':str(jobs),'job_name':job,'task_id':task,'overlay_path':sys.argv[8],'candidate_path':candidate,'repo':repo,'bananloop_config':str(bl),'agents':[{}]}))\n"
+            "harbor.write_text(json.dumps({'jobs_dir':str(jobs),'job_name':job,'task_id':task,'overlay_path':sys.argv[8],'tasks':[{'path':sys.argv[8]}],'candidate_path':candidate,'repo':repo,'bananloop_config':str(bl),'agents':[{}]}))\n"
             "print(json.dumps({'bananloop_config':str(bl),'harbor_config':str(harbor)}))\n",
             encoding="utf-8",
         )
@@ -353,7 +353,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
             "source_task_root": str(source), "overlay_path": str(overlay),
             "config_builder_command": [sys.executable, str(config_builder), "{output_dir}",
                                        "{jobs_dir}", task_id, "{candidate_path}", "{repo}",
-                                       "{state_dir}", "{deadline_epoch}", str(overlay)],
+                                           "{state_dir}", "{deadline_epoch}", "{overlay}"],
         }
         adapter = task["adapter"]
         descriptor = {
@@ -384,7 +384,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
         " opts=dict(zip(args[2::2],args[3::2])); task=pathlib.Path(opts['--source-task']).name\n"
         " assert opts['--adapter-id'].endswith('-public-v1')\n"
         " import runpy\n"
-        " builder=pathlib.Path(opts['--overlay']).parent.parent/('builder-'+task+'.py')\n"
+            " builder=pathlib.Path(__file__).parent/('builder-'+task+'.py')\n"
         " sys.argv=[str(builder),opts['--output-dir'],opts['--jobs-dir'],task,"
         + repr({task["task_id"]: task["adapter"]["candidate_path"] for task in tasks})
         + "[task],opts['--repo'],opts['--state-dir'],opts['--deadline-epoch'],opts['--overlay']]\n"

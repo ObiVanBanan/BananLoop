@@ -250,6 +250,8 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
                 if (not isinstance(builder, list) or not builder
                         or any(not isinstance(item, str) or not item for item in builder)):
                     raise ValueError("task-specific Harbor child config builder is missing")
+                if not any("{overlay}" in item for item in builder):
+                    raise ValueError("task-specific Harbor config builder must consume the arm-scoped overlay")
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             blockers.append(f"{task_id}: invalid task runtime descriptor: {exc}")
     return blockers
@@ -1177,6 +1179,30 @@ def _verified_champion_from_state(child_root: Path, child_id: str,
     return row[0] if row else None
 
 
+def _copy_arm_scoped_harbor_task(overlay: Path, arm_root: Path, arm_id: str,
+                                 expected_task_sha256: str) -> Path:
+    """Copy the pinned Harbor task under a basename that scopes Compose labels."""
+    from benchmarks.autonomous_v01.harbor_cleanup import arm_project_prefix
+
+    if overlay.is_symlink() or not overlay.is_dir():
+        raise ValueError("Harbor task overlay must be a real directory")
+    source_task = overlay / "task.toml"
+    if (source_task.is_symlink() or not source_task.is_file()
+            or hashlib.sha256(source_task.read_bytes()).hexdigest() != expected_task_sha256):
+        raise ValueError("Harbor task overlay does not match its frozen digest")
+    destination = arm_root / "harbor-task" / arm_project_prefix(arm_id)
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("arm-scoped Harbor task directory already exists")
+    destination.parent.mkdir(mode=0o700)
+    shutil.copytree(overlay, destination, symlinks=True)
+    copied_task = destination / "task.toml"
+    if (destination.is_symlink() or not destination.is_dir()
+            or copied_task.is_symlink() or not copied_task.is_file()
+            or hashlib.sha256(copied_task.read_bytes()).hexdigest() != expected_task_sha256):
+        raise ValueError("arm-scoped Harbor task copy failed integrity verification")
+    return destination
+
+
 class BananLoopFullBackend:
     """Run the native v2 Exploration -> auto-pivot -> Harbor Optimization path.
 
@@ -1384,6 +1410,17 @@ class BananLoopFullBackend:
                 or runtime.get("overlay_task_sha256") != hashlib.sha256(
                     (overlay_path / "task.toml").read_bytes()).hexdigest()):
             return terminal("FAILED_SAFE_OVERLAY_PIN")
+        # Harbor's DockerEnvironment names Compose projects from the task
+        # directory. Give each arm a distinct task basename so Compose applies
+        # an arm-scoped project label at resource creation (including when
+        # Harbor is killed before it writes a trial config or final report).
+        try:
+            scoped_overlay = _copy_arm_scoped_harbor_task(
+                overlay_path, arm_root, arm_id, runtime["overlay_task_sha256"],
+            )
+        except (OSError, ValueError, shutil.Error):
+            return terminal("FAILED_SAFE_OVERLAY_PIN")
+        overlay_path = scoped_overlay
         local_instruction = ".benchmark-task-instruction.md"
         local_attestation = ".benchmark-protocol-review-attestation.json"
         overlay_files = [local_instruction]
@@ -1605,6 +1642,9 @@ class BananLoopFullBackend:
                 if (not isinstance(template, list) or not template
                         or any(not isinstance(item, str) for item in template)):
                     raise ValueError("task runtime has no frozen child configuration builder")
+                if not any("{overlay}" in item for item in template):
+                    return terminal("CHILD_CONFIGURATION_FAILED",
+                                    error_type="ArmScopedHarborOverlayUnavailable")
                 replacements = {
                     "python": self.python_binary, "repo": str(repo),
                     "state_dir": str(state_dir), "campaign_id": pivot["child_campaign_id"],
@@ -1643,6 +1683,11 @@ class BananLoopFullBackend:
                 raise ValueError("child configuration escaped the preparation directory")
             bl_config = read_json(bl_config_path)
             harbor_config = read_json(harbor_config_path)
+            harbor_tasks = harbor_config.get("tasks")
+            if (not isinstance(harbor_tasks, list)
+                    or not any(isinstance(item, dict) and item.get("path") == str(overlay_path)
+                               for item in harbor_tasks)):
+                raise ValueError("Harbor job does not consume the arm-scoped task overlay")
             bl_config["deadline_epoch"] = deadline_epoch
             bl_config["time_limit_seconds"] = max(1, min(3600, int(remaining)))
             bl_config["repo"] = str(repo)

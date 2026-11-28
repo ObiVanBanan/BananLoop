@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import subprocess
 
-from benchmarks.autonomous_v01.harbor_cleanup import cleanup_compose_project
+import json
+
+from benchmarks.autonomous_v01.harbor_cleanup import (
+    arm_project_prefix,
+    cleanup_arm_resources,
+    cleanup_compose_project,
+)
 
 PROJECT = "trial-a17"
 CID = "a" * 64
@@ -143,3 +149,124 @@ def test_new_container_after_initial_list_makes_result_unknown():
     assert result["status"] == "UNKNOWN"
     assert result["removed"] == [CID]
     assert docker.removed == [CID]
+
+
+class ArmDockerMock:
+    def __init__(self, arm_id, *, late_container=False):
+        prefix = arm_project_prefix(arm_id)
+        self.objects = {
+            "container": {CID: {"project": prefix + "__trial__agent", "running": True},
+                          CID_2: {"project": "unrelated__trial__agent", "running": True}},
+            "network": {"owned-net": {"project": prefix + "__trial__agent"},
+                        "other-net": {"project": "unrelated__trial__agent"}},
+            "volume": {"owned-vol": {"project": prefix + "__trial__agent"},
+                       "other-vol": {"project": "unrelated__trial__agent"}},
+        }
+        self.calls = []
+        self.hide_container_once = late_container
+        self.volume_busy_once = late_container
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append((argv, kwargs))
+        args = argv[1:]
+        if args[0:2] == ["ps", "-aq"]:
+            if self.hide_container_once:
+                self.hide_container_once = False
+                return self.result("")
+            return self.result("\n".join(self.objects["container"]))
+        if args[0:3] == ["network", "ls", "-q"]:
+            return self.result("\n".join(self.objects["network"]))
+        if args[0:3] == ["volume", "ls", "-q"]:
+            return self.result("\n".join(self.objects["volume"]))
+        if args[0] == "inspect" and "--format" in args:
+            index = args.index("--format")
+            template, object_ids = args[index + 1], args[index + 2:]
+            rows = []
+            for object_id in object_ids:
+                match = next(((kind, items[object_id]) for kind, items in self.objects.items()
+                              if object_id in items), None)
+                if match is None:
+                    return self.result("", 1, "No such object")
+                kind, obj = match
+                labels = {LABEL: obj["project"]}
+                if kind == "container" and "Config.Labels" in template:
+                    rows.append(json.dumps(labels) + "|" + str(obj["running"]).lower())
+                elif kind == "container":
+                    rows.append(str(obj["running"]).lower())
+                else:
+                    rows.append(json.dumps(labels))
+            return self.result("\n".join(rows))
+        if args[0] == "stop":
+            self.objects["container"][args[-1]]["running"] = False
+            return self.result(args[-1])
+        if args[0] == "rm":
+            self.objects["container"].pop(args[-1])
+            return self.result(args[-1])
+        if args[0] in {"network", "volume"} and args[1] == "rm":
+            if args[0] == "volume" and self.volume_busy_once:
+                self.volume_busy_once = False
+                return self.result("", 1, "volume is in use")
+            self.objects[args[0]].pop(args[2])
+            return self.result(args[2])
+        raise AssertionError(f"unexpected Docker command: {argv}")
+
+    @staticmethod
+    def result(stdout="", returncode=0, stderr=""):
+        return subprocess.CompletedProcess([], returncode, stdout, stderr)
+
+
+def test_arm_cleanup_stops_and_removes_only_exact_arm_scoped_compose_resources():
+    arm_id = "pair-88-bananloop_full"
+    docker = ArmDockerMock(arm_id)
+
+    result = cleanup_arm_resources(arm_id, run=docker)
+
+    assert result["status"] == "CLEANED"
+    assert result["stopped"] == [CID]
+    assert {(item["kind"], item["id"]) for item in result["removed"]} == {
+        ("container", CID), ("network", "owned-net"), ("volume", "owned-vol"),
+    }
+    assert docker.objects["container"] == {CID_2: {"project": "unrelated__trial__agent", "running": True}}
+    assert "other-net" in docker.objects["network"]
+    assert "other-vol" in docker.objects["volume"]
+    stop_calls = [kwargs["timeout"] for argv, kwargs in docker.calls if argv[1] == "stop"]
+    assert stop_calls and all(0 < timeout <= 5 for timeout in stop_calls)
+    assert all(kwargs["timeout"] <= 15 for _, kwargs in docker.calls)
+
+
+def test_arm_cleanup_rejects_invalid_arm_before_touching_docker():
+    docker = ArmDockerMock("pair-1-bananloop_full")
+
+    result = cleanup_arm_resources("../foreign-arm", run=docker)
+
+    assert result["status"] == "UNKNOWN"
+    assert docker.calls == []
+
+
+def test_arm_cleanup_returns_unknown_on_daemon_failure_with_timeout():
+    def unavailable(argv, **kwargs):
+        assert kwargs["timeout"] <= 15
+        return subprocess.CompletedProcess(argv, 1, "", "Cannot connect to Docker daemon")
+
+    result = cleanup_arm_resources("pair-88-bananloop_full", run=unavailable)
+
+    assert result["status"] == "UNKNOWN"
+    assert "Docker daemon" in result["error"]
+
+
+def test_arm_scope_is_deterministic_and_distinct():
+    assert arm_project_prefix("pair-1-bananloop_full") == arm_project_prefix("pair-1-bananloop_full")
+    assert arm_project_prefix("pair-1-bananloop_full") != arm_project_prefix("pair-2-bananloop_full")
+
+
+def test_arm_cleanup_retries_resources_created_by_a_queued_compose_request():
+    arm_id = "pair-88-bananloop_full"
+    docker = ArmDockerMock(arm_id, late_container=True)
+
+    result = cleanup_arm_resources(arm_id, run=docker)
+
+    assert result["status"] == "CLEANED"
+    assert result["stopped"] == [CID]
+    assert {(item["kind"], item["id"]) for item in result["removed"]} == {
+        ("container", CID), ("network", "owned-net"), ("volume", "owned-vol"),
+    }
