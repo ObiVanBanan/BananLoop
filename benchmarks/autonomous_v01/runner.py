@@ -1136,45 +1136,17 @@ class CodexDirectBackend:
 
 def _verified_champion_from_state(child_root: Path, child_id: str,
                                   *, diagnostics: dict[str, Any] | None = None) -> str | None:
-    """Read a durable promotion linked to its exact PASS receipt."""
-    detail = diagnostics if diagnostics is not None else {}
-    database = child_root / "campaign.sqlite3"
-    detail["database"] = str(database)
-    if not database.is_file() or database.is_symlink():
-        detail["lookup"] = "DATABASE_MISSING_OR_UNSAFE"
-        return None
+    """Compatibility wrapper for the read-only external recovery contract."""
+    from .champion_recovery import ChampionRecoveryError, resolve_champion
+
     try:
-        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
-            row = conn.execute(
-                """SELECT state.snapshot_id FROM champion_state state
-                   JOIN champion_promotion_history history
-                     ON history.campaign_id=state.campaign_id AND history.revision=state.revision
-                    AND history.promoted_snapshot_id=state.snapshot_id
-                   JOIN evaluator_integration_receipts receipt
-                     ON receipt.receipt_digest=history.integration_receipt_digest
-                    AND receipt.campaign_id=state.campaign_id
-                    AND receipt.candidate_snapshot_id=state.snapshot_id AND receipt.decision='PASS'
-                   WHERE state.id=1 AND state.campaign_id=?""",
-                (child_id,),
-            ).fetchone()
-            for table, label in (
-                ("champion_promotion_history", "promotion_count"),
-                ("evaluator_integration_receipts", "integration_receipt_count"),
-            ):
-                detail[label] = conn.execute(
-                    f"SELECT COUNT(*) FROM {table} WHERE campaign_id=?", (child_id,)
-                ).fetchone()[0]
-            current = conn.execute(
-                "SELECT snapshot_id,revision FROM champion_state WHERE id=1 AND campaign_id=?",
-                (child_id,),
-            ).fetchone()
-            if current:
-                detail["current_snapshot_id"], detail["current_revision"] = current
-    except sqlite3.Error as exc:
-        detail.update(lookup="DATABASE_READ_FAILED", error_type=type(exc).__name__)
+        snapshot, _outcome = resolve_champion(child_root, child_id, diagnostics=diagnostics)
+        return snapshot
+    except ChampionRecoveryError as exc:
+        if diagnostics is not None:
+            diagnostics.setdefault("lookup", "RECOVERY_FAILED")
+            diagnostics["error"] = str(exc)
         return None
-    detail["lookup"] = "VERIFIED_PROMOTION_FOUND" if row else "NO_MATCHING_PASS_PROMOTION"
-    return row[0] if row else None
 
 
 class BananLoopFullBackend:
@@ -1722,6 +1694,7 @@ class BananLoopFullBackend:
         child_root = state_dir / "campaigns" / child_id
         completed_child = bool(bridge_receipt and bridge_receipt.get("bananloop_status") == "ALL_NODES_COMPLETE")
         champion = None
+        recovery_outcome = None
         champion_diagnostics: dict[str, Any] = {}
         if completed_child:
             from bananloop.v2_optimization_cli import _saved_completed_run_report
@@ -1733,91 +1706,86 @@ class BananLoopFullBackend:
             if (not isinstance(champion, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", champion)
                     or report["baseline_candidate_delta"]["candidate_snapshot_id"] != champion):
                 return terminal("VERIFIED_CANDIDATE_ID_INVALID", harbor_bridge_receipt=bridge_receipt)
-        elif status == "DEADLINE_FINALIZED":
-            try:
-                report = read_json(child_root / "reports" / f"v2-optimization-{child_id}.json")
-                selected = report["champion"]
-                champion = selected["snapshot_id"]
-                if (report.get("status") != "DEADLINE_FINALIZED"
-                        or report.get("campaign_id") != child_id
-                        or report["baseline_candidate_delta"]["status"] != "VERIFIED"
-                        or report["baseline_candidate_delta"]["candidate_snapshot_id"] != champion
-                        or report["baseline_candidate_delta"]["tier"] != "dev"):
-                    raise ValueError("deadline-selected report scope mismatch")
-                database = child_root / "campaign.sqlite3"
-                if not database.is_file() or database.is_symlink():
-                    raise ValueError("deadline campaign database missing or unsafe")
-                with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-                    row = conn.execute(
-                        "SELECT h.promoted_snapshot_id FROM champion_promotion_history h "
-                        "JOIN evaluator_integration_receipts v ON v.receipt_digest=h.integration_receipt_digest "
-                        "AND v.campaign_id=h.campaign_id AND v.candidate_snapshot_id=h.promoted_snapshot_id "
-                        "AND v.decision='PASS' WHERE h.campaign_id=? AND h.revision=? "
-                        "AND h.integration_receipt_digest=?",
-                        (child_id, selected["revision"], selected["integration_receipt_digest"]),
-                    ).fetchone()
-                    if not row or row[0] != champion:
-                        raise ValueError("deadline selection lacks durable promotion")
-                champion_diagnostics.update(lookup="BEST_VERIFIED_PROMOTION_FOUND",
-                                            selected_revision=selected["revision"])
-            except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
-                return terminal("VERIFIED_CANDIDATE_REPORT_MISSING", harbor_bridge_receipt=bridge_receipt)
         elif status != "COMPLETED":
-            champion = _verified_champion_from_state(child_root, child_id,
-                                                      diagnostics=champion_diagnostics)
+            from .champion_recovery import ChampionRecoveryError, resolve_champion
+
+            try:
+                champion, recovery_outcome = resolve_champion(
+                    child_root, child_id, diagnostics=champion_diagnostics,
+                )
+            except ChampionRecoveryError as exc:
+                champion_diagnostics.update(lookup="RECOVERY_FAILED", error=str(exc))
+                return terminal("CHAMPION_RECOVERY_FAILED", harbor_bridge_receipt=bridge_receipt,
+                                champion_recovery=champion_diagnostics)
         if isinstance(champion, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", champion):
             key = hashlib.sha256(champion.encode("ascii")).hexdigest()[:16]
             snapshot = child_root / "s" / child_id / key
             champion_diagnostics.update(snapshot_id=champion, snapshot_path=str(snapshot))
             try:
-                if (snapshot.is_symlink() or not snapshot.is_dir()
-                        or child_root.is_symlink()
-                        or snapshot.resolve() != child_root.resolve() / "s" / child_id / key):
-                    raise ValueError("verified snapshot directory is missing or unsafe")
-                revision = subprocess.check_output(
-                    ["git", "-C", str(snapshot), "rev-parse", "--verify", "HEAD^{commit}"],
-                    stderr=subprocess.PIPE, text=True, timeout=15,
-                ).strip()
-                if revision != champion:
-                    raise ValueError("verified snapshot HEAD differs from the recorded champion")
-                if subprocess.check_output(
-                    ["git", "-C", str(snapshot), "status", "--porcelain", "--untracked-files=no"],
-                    stderr=subprocess.PIPE, timeout=15,
-                ).strip():
-                    raise ValueError("verified snapshot has uncommitted tracked changes")
-                untracked = bool(subprocess.check_output(
-                    ["git", "-C", str(snapshot), "status", "--porcelain", "--untracked-files=all"],
-                    stderr=subprocess.PIPE, timeout=15,
-                ).strip())
-                champion_diagnostics["untracked_files_present"] = untracked
-                if untracked:
-                    # Evaluator-generated files must not contaminate the export.
-                    # Materialize only the exact, verified committed tree.
-                    with tempfile.TemporaryDirectory(prefix="verified-export-", dir=arm_root) as tmp:
-                        export = Path(tmp) / "snapshot"
-                        subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout",
-                                        "--quiet", str(snapshot), str(export)], check=True,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-                        subprocess.run(["git", "-C", str(export), "checkout", "--detach",
-                                        "--quiet", champion], check=True,
-                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
-                        exported = subprocess.check_output(
-                            ["git", "-C", str(export), "rev-parse", "--verify", "HEAD^{commit}"],
-                            stderr=subprocess.PIPE, text=True, timeout=15).strip()
-                        if exported != champion:
-                            raise ValueError("export HEAD differs from verified champion")
-                        final_artifact = CodexDirectBackend.snapshot_final_artifacts(
-                            task=task, repo=export, arm_root=arm_root,
-                        )
-                else:
-                    final_artifact = CodexDirectBackend.snapshot_final_artifacts(
-                        task=task, repo=snapshot, arm_root=arm_root,
+                if recovery_outcome:
+                    from .champion_recovery import materialize_snapshot
+
+                    recovered = materialize_snapshot(
+                        child_root, child_id, champion, arm_root / "recovered-project",
                     )
-                artifact_repo = snapshot
+                    final_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                        task=task, repo=recovered, arm_root=arm_root,
+                    )
+                    artifact_repo = recovered
+                    champion_diagnostics.update(export=final_artifact.get("status", "UNKNOWN"),
+                                                materialized_path=str(recovered))
+                else:
+                    if (snapshot.is_symlink() or not snapshot.is_dir()
+                            or child_root.is_symlink()
+                            or snapshot.resolve() != child_root.resolve() / "s" / child_id / key):
+                        raise ValueError("verified snapshot directory is missing or unsafe")
+                    revision = subprocess.check_output(
+                        ["git", "-C", str(snapshot), "rev-parse", "--verify", "HEAD^{commit}"],
+                        stderr=subprocess.PIPE, text=True, timeout=15,
+                    ).strip()
+                    if revision != champion:
+                        raise ValueError("verified snapshot HEAD differs from the recorded champion")
+                    if subprocess.check_output(
+                        ["git", "-C", str(snapshot), "status", "--porcelain", "--untracked-files=no"],
+                        stderr=subprocess.PIPE, timeout=15,
+                    ).strip():
+                        raise ValueError("verified snapshot has uncommitted tracked changes")
+                    untracked = bool(subprocess.check_output(
+                        ["git", "-C", str(snapshot), "status", "--porcelain", "--untracked-files=all"],
+                        stderr=subprocess.PIPE, timeout=15,
+                    ).strip())
+                    champion_diagnostics["untracked_files_present"] = untracked
+                    if untracked:
+                        # Evaluator-generated files must not contaminate the export.
+                        # Materialize only the exact, verified committed tree.
+                        with tempfile.TemporaryDirectory(prefix="verified-export-", dir=arm_root) as tmp:
+                            export = Path(tmp) / "snapshot"
+                            subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout",
+                                            "--quiet", str(snapshot), str(export)], check=True,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                            subprocess.run(["git", "-C", str(export), "checkout", "--detach",
+                                            "--quiet", champion], check=True,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                            exported = subprocess.check_output(
+                                ["git", "-C", str(export), "rev-parse", "--verify", "HEAD^{commit}"],
+                                stderr=subprocess.PIPE, text=True, timeout=15).strip()
+                            if exported != champion:
+                                raise ValueError("export HEAD differs from verified champion")
+                            final_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                                task=task, repo=export, arm_root=arm_root,
+                            )
+                    else:
+                        final_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                            task=task, repo=snapshot, arm_root=arm_root,
+                        )
+                    artifact_repo = snapshot
                 champion_diagnostics["export"] = final_artifact.get("status", "UNKNOWN")
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 champion_diagnostics.update(export="FAILED", error_type=type(exc).__name__,
                                             error_detail=str(exc) if type(exc) is ValueError else None)
+                if recovery_outcome:
+                    return terminal("CHAMPION_RECOVERY_FAILED", harbor_bridge_receipt=bridge_receipt,
+                                    champion_recovery=champion_diagnostics)
                 if completed_child or status == "DEADLINE_FINALIZED":
                     return terminal("VERIFIED_CANDIDATE_SNAPSHOT_INVALID",
                                     harbor_bridge_receipt=bridge_receipt,
@@ -1845,6 +1813,7 @@ class BananLoopFullBackend:
                     "VERIFIED_CHAMPION" if artifact_repo != repo and final_artifact.get("status") == "CAPTURED"
                     else "UNKNOWN" if champion is not None else "BASELINE"
                 ),
+                "result_status": recovery_outcome or ("VERIFIED_CHAMPION" if champion else "UNRECOVERED"),
                 "champion_recovery": champion_diagnostics,
                 "harbor_bridge_receipt": bridge_receipt}
 
