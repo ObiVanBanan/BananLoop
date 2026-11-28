@@ -284,13 +284,25 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
 
 
 def shortest_ci_timeout_guidance() -> str:
-    """Bind the protocol timeout to the pinned 768-call public DEV workload."""
+    """Disclose that shortest-CI cannot fit the 600-second full-cycle gate."""
     return (
-        " Set timeout_seconds=300 for the shortest-CI evaluator wall timeout: "
-        "the pinned DEV aggregate evaluates 24 settings with 32 replications each "
-        "(768 candidate subprocess calls). Keep the pinned 2-second per-candidate "
-        "call timeout; it is not the evaluator wall timeout. The shared campaign "
-        "deadline remains authoritative and clips available evaluator time."
+        " The pinned shortest-CI DEV aggregate evaluates 24 settings × 32 "
+        "replications = 768 candidate subprocess calls, each allowed up to 2 seconds "
+        "(1536 seconds serially before overhead). This task cannot support a safe "
+        "full-cycle timeout within a 600-second campaign; do not claim a 300-second "
+        "wall timeout is safe or reduce the per-candidate timeout to pass protocol review."
+    )
+
+
+def sketched_newton_timeout_guidance() -> str:
+    """Use the pinned Newton task's per-run ceiling and measured DEV baseline."""
+    return (
+        " Set timeout_seconds=120 and repeatability_runs=1 for the single "
+        "sketched-Newton DEV evaluation. "
+        "The pinned task stops one candidate run after 90 seconds; the frozen public "
+        "baseline completed in 21.734 seconds on this host. This is the evaluator "
+        "wall timeout, while the shared campaign deadline remains authoritative and "
+        "clips any remaining evaluator time."
     )
 
 
@@ -1541,6 +1553,8 @@ class BananLoopFullBackend:
                      "evaluations share a 180-second panel budget, with remaining time for cleanup.")
         if adapter["adapter_id"] == "shortest-ci-public-v1":
             goal += shortest_ci_timeout_guidance()
+        if adapter["adapter_id"] == "sketched-newton-public-v1":
+            goal += sketched_newton_timeout_guidance()
         if adapter["adapter_id"] == "cpu-llm-public-v1":
             goal += (" Set timeout_seconds=1800 for CPU LLM DEV. One evaluator run includes "
                      "both pinned timing draws, their median speedup and the 99% token-agreement "
@@ -1557,8 +1571,7 @@ class BananLoopFullBackend:
         if adapter["adapter_id"] == "sopcc-public-v1":
             goal += " The pinned SOPCC protocol requires timeout_seconds=3600."
         if adapter.get("adapter_id") == "sketched-newton-public-v1":
-            goal += (" The pinned public DEV scorer requires timeout_seconds=1200 and "
-                     "repeatability_runs=1; its score is task_score, MAXIMIZE, MEAN. "
+            goal += (" Its score is task_score, MAXIMIZE, MEAN. "
                      "The bundle includes the Codex Direct public_dev_cli.py and Full backend "
                      "source, so the reviewer can inspect their shared DEV scoring path. "
                      "This is a public DEV diagnostic and does not claim independent holdout.")

@@ -28,6 +28,7 @@ from benchmarks.autonomous_v01.runner import (
     parse_codex_jsonl_usage,
     run_fake_series,
     shortest_ci_timeout_guidance,
+    sketched_newton_timeout_guidance,
 )
 from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
@@ -219,9 +220,18 @@ def test_live_e2e_exports_checked_out_agent_modules_to_harbor():
 
 def test_shortest_ci_goal_distinguishes_candidate_and_evaluator_timeouts():
     guidance = shortest_ci_timeout_guidance()
-    assert "timeout_seconds=300" in guidance
-    assert "24 settings with 32 replications each (768 candidate subprocess calls)" in guidance
-    assert "2-second per-candidate call timeout" in guidance
+    assert "768 candidate subprocess calls" in guidance
+    assert "1536 seconds serially before overhead" in guidance
+    assert "cannot support a safe full-cycle timeout within a 600-second campaign" in guidance
+    assert "do not claim a 300-second wall timeout is safe" in guidance
+
+
+def test_sketched_newton_timeout_guidance_matches_measured_single_instance_contract():
+    guidance = sketched_newton_timeout_guidance()
+    assert "timeout_seconds=120" in guidance
+    assert "repeatability_runs=1" in guidance
+    assert "stops one candidate run after 90 seconds" in guidance
+    assert "completed in 21.734 seconds" in guidance
     assert "shared campaign deadline remains authoritative" in guidance
 
 
