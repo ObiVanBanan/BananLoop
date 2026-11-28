@@ -1512,8 +1512,12 @@ class BananLoopFullBackend:
         }.get(adapter["adapter_id"])
         if repeatability is not None:
             goal += f" The pinned public protocol requires repeatability_runs={repeatability}."
-        goal += (" This arm is a single-system public DEV evaluation against its frozen "
-                 "baseline. Any paired Codex comparison is a separate owner-side evaluation. "
+        goal += (" This protocol defines a single-system public DEV measurement for this arm; "
+                 "it does not report a comparative outcome. Before any Champion promotion, "
+                 "Core measures the frozen source and each candidate with the same approved "
+                 "DEV evaluator and requires matching digest-bound DEV receipts and metric "
+                 "evidence from Integration Verifier. Any paired Codex comparison is a "
+                 "separate owner-side evaluation. "
                  "No archived Codex candidate, comparative equivalence, or blind score "
                  "is established by this protocol.")
         if adapter["adapter_id"] == "carps-public-v1":
