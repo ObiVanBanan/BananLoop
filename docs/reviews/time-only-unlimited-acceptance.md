@@ -52,3 +52,11 @@ The explicit no-call usage fix records zero only when the exploration report say
 - `git diff --check` — passed.
 
 DoD remains incomplete: AC-02, AC-04, and AC-05 need an owner-approved live exploration/pivot/optimization run with real provider calls, plus a naturally controlled transport interruption. No automated or human decision was substituted to bypass the `READY_FOR_OWNER_APPROVAL` gate.
+
+## BL-054 integration follow-up · real Time Only Optimization
+
+2026-11-29 bounded 600s run `bl054-timeonly-600s-sketched-newton-rerun4-20261129` was launched with `--approve-live`; it automatically crossed Exploration → independently approved Protocol → pivot child → Optimization while retaining the normal explicit permission model. This benchmark-only auto-child path did not change the ordinary Supervised HIL gate.
+
+The run exposed a second nullable quota boundary after the first enqueue fix: Integration Verifier allocation attempted `None // None`. Commits `38a5e936c6b5c64585d6be0a0ea344634b86d1ab` and `42d3f3b14238af83d28e209d12909847c86dc780` translate unbounded role quotas only at queue storage and retain finite Supervised behavior. Regression tests now call the real Optimization adapter enqueue + durable queue claim in both Time Only and finite Supervised configurations; Integration Verifier lifecycle also runs in both configurations.
+
+The run traversed these stages with real calls, then ended early after a strict-JSON parse failure and one durable UNKNOWN optimizer job; no retry occurred. It did not reach the shared deadline, so deadline-stop criteria remain NOT_PROVEN. The complete result and all BL-054 AC statuses are recorded in [time-only-e2e-acceptance.md](time-only-e2e-acceptance.md). The final profile command passed 299 tests after the BL-052 recovery fix; run details and the exact test command are in that report.

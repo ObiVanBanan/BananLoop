@@ -56,3 +56,9 @@ uv run ruff check src/bananloop/champion_promotion.py src/bananloop/evaluator_ve
 ```
 
 Result: `56 passed`; Ruff reported `All checks passed!`; `git diff --check` passed. The forced process-exit test covers both sides of the Champion commit. Full live Optimization, AC-08, live Integration Verifier decision, and terminal/HOLDOUT acceptance remain NOT_PROVEN.
+
+## BL-054 public DEV Full-arm follow-up · 2026-11-29
+
+The integrated live source was `42d3f3b14238af83d28e209d12909847c86dc780`. The real ARE campaign created three Git candidate snapshots; all three passed the actual public DEV evaluator path and had trusted Integration evidence plus independent model Integration Verifier `PASS` receipts. Baseline and every candidate scored `task_score=-1.0`, so the Champion correctly stayed on the initial baseline at revision 0; no improvement or promotion is claimed.
+
+The next real Optimizer response after those three completed candidates failed strict JSON validation. Its token usage was recorded, but the dispatched durable job was `UNKNOWN`; no retry was issued. The Harbor arm returned `RUN_FAILED`, so deadline termination and live Champion promotion remain NOT_PROVEN. All run DBs, snapshots, receipts and logs are retained under `/home/sonik/bananloop-benchmark-env/runs/bl054-timeonly-600s-sketched-newton-rerun4-20261129/`; full SHA, public-only scope and 12 acceptance statuses are in [time-only-e2e-acceptance.md](time-only-e2e-acceptance.md).

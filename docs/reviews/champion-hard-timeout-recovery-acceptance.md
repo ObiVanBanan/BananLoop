@@ -65,3 +65,11 @@ Results: `18 passed in 8.51s`; Ruff reported `All checks passed!`; `git diff --c
 
 - A post-start hard timeout against a production arm with its own persisted BL-051-confirmed Champion remains `NOT_PROVEN`: the saved no-fixture campaign has no initialized pointer, and the earlier fixture-assisted campaign database/snapshot pair was not retained. The actual watchdog recovery test proves the outer-launcher path using deterministic durable evidence, but does not replace that missing production state.
 - Live recovery with provider/evaluator counters from a production Harbor campaign remains `NOT_PROVEN`. The checks above did not dispatch a model or evaluator during recovery.
+
+## BL-054 saved production DB recovery follow-up · 2026-11-29
+
+The actual pivot-child DB in `bl054-timeonly-600s-sketched-newton-rerun4-20261129` contained an approved parent protocol plus a digest-bound child protocol handoff, while the recovery resolver searched for a child-owned approval. It also did not contain a cloned baseline commit in the private candidate snapshot store. The initial external recovery therefore failed closed; it did not fall back to an unproven ref.
+
+Commit `26ec6ecf4a43148a569c1b272ee91a19107b2940` now validates the child spec hash, parent approval, protocol digest, allocation lineage and handoff digest before treating the parent-approved source as the baseline Champion. If the exact baseline is absent from the private snapshot store, it may materialize only from the source repository inside the arm artifact root, after revalidating the durable pointer and exact clean Git HEAD. A deterministic pivot-child test covers both bindings and baseline materialization.
+
+The new read-only recovery check against the saved live DB returned `NO_IMPROVEMENT`, selected SHA `79152269d07656272bd4318dabd83307f04a6342`, and materialized a clean detached Git tree at that same SHA. It made no model or evaluator calls. This proves baseline recovery after the recorded early worker failure; it does **not** prove recovery after the campaign's common hard deadline because that run ended before deadline. The full acceptance matrix is in [time-only-e2e-acceptance.md](time-only-e2e-acceptance.md).
