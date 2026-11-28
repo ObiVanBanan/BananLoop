@@ -1,5 +1,15 @@
 # BL-053 Docker lifecycle acceptance
 
+## Integrated HEAD rerun
+
+The integration verification ran against code HEAD `dc002cdde206a8776dea80868c856aa98acb3ef3`. The profile suite passed with:
+
+```sh
+uv run --extra test pytest -q tests/test_champion_promotion.py tests/test_evaluator_verification.py tests/test_optimization_lifecycle.py tests/test_champion_recovery.py tests/test_v2_optimization_cli.py tests/test_v2_optimization_runtime.py tests/test_trusted_evaluator.py tests/test_evaluator_fixture.py
+```
+
+The live harness also passed on this HEAD with Docker Engine 29.8.2 and Harbor 0.25.0, using the Oracle diagnostic and reporting `llm_calls=0`. It proved creator shutdown, cleanup within the deadline window, zero running containers within five seconds, image preservation, parallel campaign isolation, and idempotent repeat cleanup. The updated receipt is `docker-lifecycle-live-receipt.json`, SHA-256 `7fa16805521bd00c3d2d47e916c067dc63d479d35019d01861597e4a7b239877`.
+
 **Result: 9/9 criteria PASS on the saved live receipt.** Validation used Docker Engine 29.8.2 and Harbor 0.25.0, with Harbor's built-in Oracle agent and no LLM calls. The reusable harness and machine receipt are saved in this worktree at `benchmarks/autonomous_v01/live/bl053_docker_lifecycle_harness.py` and `docs/reviews/docker-lifecycle-live-receipt.json`.
 
 ## Creator shutdown contract
