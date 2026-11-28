@@ -8,10 +8,10 @@ Time Only now carries no agent/evaluator call, token, attempt, iteration, step, 
 
 | ID | Status | Evidence |
 |---|---|---|
-| AC-01 | NOT_PROVEN | Attempted five-second live deadline diagnostic using the existing Harbor runtime; launch refused before preflight with `Run from a clean checkout` because the working tree contains the implementation under review. No watchdog run or provider call occurred. |
+| AC-01 | NOT_PROVEN | Five-second live deadline diagnostic reached preflight and launched one real Full arm. The launcher returned `INTERRUPTED_UNKNOWN`; report evidence has `deadline_checks.worker_deadline_finalized=false` and `harbor_deadline_finalized=false`, so the watchdog stop condition is not proven. |
 | AC-02 | NOT_PROVEN | Parent/child monotonic deadline inheritance is implemented; no real Exploration → Pivot → Optimization live run completed. |
 | AC-03 | PASS | Reviewed Time Only construction, pivot child budget, role allocation, scheduling, ledger, and runtime loops. None use finite resource caps in this path; unbounded usage remains observable. Targeted unbounded queue/ledger/role/scheduler tests pass. |
-| AC-04 | NOT_PROVEN | No provider call was dispatched, so live usage persistence and UNKNOWN representation were not observed end to end. |
+| AC-04 | NOT_PROVEN | No completed provider receipt was observed (0 model turns); the arm recorded one `unknown_usage_event`, which the diagnostic retained. Persistence for completed real provider usage remains NOT_PROVEN. |
 | AC-05 | NOT_PROVEN | Existing durable UNKNOWN/no-replay behavior was preserved; a controlled real transport interruption was not exercised. |
 | AC-06 | PASS | Runtime checks the shared deadline before research calls and optimization finalization/evaluation; the targeted runtime and optimization tests pass, including deadline status behavior. |
 | AC-07 | PASS | Supervised HIL regression suite passed: `uv run --extra test pytest -q tests/test_engine.py tests/test_pivot.py tests/test_attempt_accounting.py tests/test_budget_policy.py tests/test_cli.py tests/test_campaign_spec_v2.py tests/test_trusted_evaluator.py tests/test_v2_pivot_saga.py tests/test_v2_optimization_cli.py` (100%). |
