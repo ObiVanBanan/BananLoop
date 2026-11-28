@@ -1187,6 +1187,33 @@ def test_time_only_requires_explicit_unlimited_call_authorization_and_keeps_supe
     waiting = run_v2_explore(_args(repo, tmp_path / "state-waiting", **scoped))
     assert waiting["status"] == "READY_FOR_OWNER_APPROVAL"
     assert waiting["live_model_called"] is False
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    try:
+        snapshot = root_ledger.snapshot(waiting["campaign_id"])
+        assert set(snapshot) == {
+            "agent_calls", "evaluator_calls", "evaluation_units",
+            "experiments", "attempts", "model_tokens",
+        }
+        assert all(item["cap"] is None for item in snapshot.values())
+    finally:
+        root_ledger.close()
+    # Emulate the registry created by the pre-fix CLI, which omitted this
+    # resource dimension. A same-request replay safely materializes the
+    # authorized unlimited dimension before pivot escrow.
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    root_ledger.conn.execute(
+        "DELETE FROM budget_accounts WHERE campaign_id=? AND resource='evaluation_units'",
+        (waiting["campaign_id"],),
+    )
+    root_ledger.close()
+    replayed = run_v2_explore(_args(repo, tmp_path / "state-waiting", **scoped))
+    assert replayed["campaign_id"] == waiting["campaign_id"]
+    assert replayed["live_model_called"] is False
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    try:
+        assert root_ledger.snapshot(waiting["campaign_id"])["evaluation_units"]["cap"] is None
+    finally:
+        root_ledger.close()
 
     class AuthReached(RuntimeError):
         pass

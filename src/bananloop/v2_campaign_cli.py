@@ -1395,12 +1395,11 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
         root_caps: dict[str, int | None] = {
             "agent_calls": spec.budget.max_agent_calls,
             "evaluator_calls": spec.budget.max_evaluator_calls,
+            "evaluation_units": spec.budget.max_evaluation_units,
             "experiments": spec.budget.max_experiments,
             "attempts": spec.budget.max_attempts,
             "model_tokens": spec.budget.max_model_tokens,
         }
-        if spec.budget.max_evaluation_units is not None:
-            root_caps["evaluation_units"] = spec.budget.max_evaluation_units
         ledger.create_root(entry.campaign_id, root_caps)
     finally:
         ledger.close()
