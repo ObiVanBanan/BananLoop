@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .contracts import EvaluationResult, ProtocolManifest
 from .evaluator_verification import EvaluatorProtocolV1
 from .provider_diagnostics import safe_failure_site
+from .process import start_managed_process
 
 try:  # resource is POSIX-only; the execution backend itself is Linux-only.
     import resource as _resource
@@ -681,12 +682,14 @@ class TrustedEvaluatorRunner:
             stdout_path, stderr_path = Path(log_dir) / "stdout", Path(log_dir) / "stderr"
             try:
                 with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
-                    proc = subprocess.Popen(command, cwd=readonly, stdin=subprocess.DEVNULL,
-                                            stdout=stdout_file, stderr=stderr_file,
-                                            env={"PATH": "/usr/bin:/bin", "HOME": "/tmp",
-                                                 "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"},
-                                            shell=False, start_new_session=True,
-                                            preexec_fn=lambda: _limit_evaluator_process(timeout))
+                    proc = start_managed_process(
+                        command, cwd=readonly, stdin=subprocess.DEVNULL,
+                        stdout=stdout_file, stderr=stderr_file,
+                        env={"PATH": "/usr/bin:/bin", "HOME": "/tmp",
+                             "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"},
+                        shell=False, start_new_session=True,
+                        preexec_fn=lambda: _limit_evaluator_process(timeout),
+                    )
                     try:
                         deadline = time.monotonic() + timeout
                         while proc.poll() is None:
@@ -894,13 +897,14 @@ class TrustedEvaluatorAdapter:
             # Once marked dispatched, failures conservatively retain the call
             # as UNKNOWN because Core cannot prove whether evaluator code ran.
             self.queue.mark_dispatched(job_id, worker_id, fence)
-            execution = self.runner.run(
-                protocol=protocol, approval_digest=reference.approval_digest,
-                campaign_id=self.campaign_id, spec_hash=spec.approved_hash(),
-                candidate_snapshot_id=request["candidate_snapshot_id"],
-                candidate_files=candidate_files, evaluator_bundle=bundle,
-                tier=tier, tier_manifest=manifest_bytes, case_inputs=inputs,
-            )
+            with self.queue.process_guard(job_id, worker_id, fence):
+                execution = self.runner.run(
+                    protocol=protocol, approval_digest=reference.approval_digest,
+                    campaign_id=self.campaign_id, spec_hash=spec.approved_hash(),
+                    candidate_snapshot_id=request["candidate_snapshot_id"],
+                    candidate_files=candidate_files, evaluator_bundle=bundle,
+                    tier=tier, tier_manifest=manifest_bytes, case_inputs=inputs,
+                )
             self._retain_private_outputs(execution.artifacts, execution.private_result_bytes,
                                          execution.result_digest)
             result_payload = {

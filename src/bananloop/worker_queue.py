@@ -8,8 +8,13 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 import sqlite3
+import socket
+import subprocess
+import sys
+import secrets
 import time
 from pathlib import Path
 from typing import Any, Iterator
@@ -26,6 +31,9 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _RESOURCES = frozenset({
     "agent_calls", "evaluator_calls", "model_tokens", "evaluation_units", "experiments", "attempts",
 })
+_REAPER_INTERVAL_SECONDS = 0.1
+_REAPER_STARTUP_TIMEOUT_SECONDS = 5.0
+_REAPER_HANDLES: list[subprocess.Popen] = []
 
 
 class WorkerQueueError(RuntimeError):
@@ -98,6 +106,17 @@ class DurableWorkerQueue:
           scope_path TEXT NOT NULL UNIQUE,
           created_at TEXT NOT NULL,
           PRIMARY KEY(job_id,fence)
+        );
+        CREATE TABLE IF NOT EXISTS worker_lease_reapers (
+          job_id TEXT NOT NULL REFERENCES worker_jobs(job_id),
+          fence INTEGER NOT NULL CHECK(fence>0),
+          pid INTEGER NOT NULL CHECK(pid>0),
+          state TEXT NOT NULL CHECK(state IN ('RUNNING','STOPPED','FAILED')),
+          started_at TEXT NOT NULL,
+          heartbeat_at TEXT NOT NULL,
+          stopped_at TEXT,
+          last_error TEXT,
+          PRIMARY KEY(job_id,fence,pid)
         );
         CREATE TABLE IF NOT EXISTS worker_campaign_controls (
           campaign_id TEXT PRIMARY KEY,
@@ -598,6 +617,11 @@ class DurableWorkerQueue:
         effective_now = time.time() if now is None else now
         if isinstance(effective_now, bool) or not isinstance(effective_now, (int, float)) or not math.isfinite(effective_now):
             raise WorkerQueueError("now must be a finite timestamp")
+        # The process survives this worker and must be ready before dispatch is
+        # made durable. Injected timestamps are a deterministic test seam.
+        if now is None:
+            self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
+            self._start_lease_reaper(job_id, fence)
         with self._transaction():
             job = self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
             changed = self.conn.execute(
@@ -615,6 +639,60 @@ class DurableWorkerQueue:
             self._event(job_id, "JOB_DISPATCHED", fence,
                         {"reservation_id": job["reservation_id"],
                          "reservations": {item["resource"]: item["reservation_id"] for item in reservations}})
+
+    def _start_lease_reaper(self, job_id: str, fence: int) -> None:
+        """Start a detached per-fence reaper and wait for its ready handshake."""
+        if os.name != "posix":
+            raise WorkerQueueError("independent worker lease reaper is unavailable on this platform")
+        global _REAPER_HANDLES
+        _REAPER_HANDLES = [handle for handle in _REAPER_HANDLES if handle.poll() is None]
+        ready_token = secrets.token_urlsafe(24)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            listener.settimeout(_REAPER_STARTUP_TIMEOUT_SECONDS)
+            host, port = listener.getsockname()
+            try:
+                process = subprocess.Popen(
+                    [sys.executable, "-m", "bananloop.worker_reaper", str(self.path), job_id,
+                     str(fence), str(_REAPER_INTERVAL_SECONDS), host, str(port), ready_token],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    close_fds=True, start_new_session=True,
+                )
+                _REAPER_HANDLES.append(process)
+                connection, _address = listener.accept()
+                with connection:
+                    connection.settimeout(_REAPER_STARTUP_TIMEOUT_SECONDS)
+                    received = connection.recv(256).decode("ascii")
+                if received != ready_token or process.poll() is not None:
+                    raise WorkerQueueError("worker lease reaper did not become ready")
+            except Exception as exc:
+                if "process" in locals() and process.poll() is None:
+                    try:
+                        os.killpg(process.pid, 9)
+                    except OSError:
+                        process.kill()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=2)
+                if "process" in locals():
+                    try:
+                        with self._transaction():
+                            now_text = utc_now()
+                            self.conn.execute(
+                                "UPDATE worker_lease_reapers SET state='FAILED',heartbeat_at=?,"
+                                "stopped_at=?,last_error=? WHERE job_id=? AND fence=? AND pid=?",
+                                (now_text, now_text, f"startup handshake failed: {type(exc).__name__}"[:1000],
+                                 job_id, fence, process.pid),
+                            )
+                    except sqlite3.Error:
+                        pass
+                if isinstance(exc, WorkerQueueError):
+                    raise
+                raise WorkerQueueError("cannot start independent worker lease reaper") from exc
 
     def renew(self, job_id: str, worker_id: str, fence: int, *, lease_seconds: int,
               now: float | None = None) -> float:
@@ -765,17 +843,31 @@ class DurableWorkerQueue:
                         int(job["fence"]), {"reason": reason})
             return state
 
-    def expire(self, *, now: float | None = None) -> dict[str, int]:
+    def expire(self, *, now: float | None = None, job_id: str | None = None,
+               fence: int | None = None) -> dict[str, int]:
         """Release expired pre-dispatch leases; retain dispatched calls as UNKNOWN."""
         effective_now = time.time() if now is None else now
         if isinstance(effective_now, bool) or not isinstance(effective_now, (int, float)) or not math.isfinite(effective_now):
             raise WorkerQueueError("now must be a finite timestamp")
+        if (job_id is None) != (fence is None):
+            raise WorkerQueueError("targeted expiry requires both job_id and fence")
+        if job_id is not None:
+            self._validate_job_id(job_id)
+            if isinstance(fence, bool) or not isinstance(fence, int) or fence <= 0:
+                raise WorkerQueueError("targeted expiry fence must be a positive integer")
         released = unknown = 0
         with self._transaction():
-            rows = self.conn.execute(
-                "SELECT * FROM worker_jobs WHERE state IN ('LEASED','DISPATCHED') AND lease_until<=? ORDER BY job_id",
-                (effective_now,),
-            ).fetchall()
+            if job_id is None:
+                rows = self.conn.execute(
+                    "SELECT * FROM worker_jobs WHERE state IN ('LEASED','DISPATCHED') "
+                    "AND lease_until<=? ORDER BY job_id", (effective_now,),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM worker_jobs WHERE job_id=? AND fence=? "
+                    "AND state IN ('LEASED','DISPATCHED') AND lease_until<=?",
+                    (job_id, fence, effective_now),
+                ).fetchall()
             for job in rows:
                 if job["state"] == "LEASED":
                     try:

@@ -1,0 +1,103 @@
+"""Detached lease reaper. One short-lived supervisor follows one fenced job."""
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import time
+from pathlib import Path
+
+from .contracts import utc_now
+from .worker_queue import DurableWorkerQueue
+
+
+_HEARTBEAT_INTERVAL_SECONDS = 1.0
+
+
+def _record(queue: DurableWorkerQueue, job_id: str, fence: int, state: str,
+            error: str | None = None, *, insert: bool = False) -> None:
+    now = utc_now()
+    with queue._transaction():
+        if insert:
+            queue.conn.execute(
+                "INSERT INTO worker_lease_reapers(job_id,fence,pid,state,started_at,heartbeat_at,last_error) "
+                "VALUES(?,?,?,'RUNNING',?,?,NULL)",
+                (job_id, fence, os.getpid(), now, now),
+            )
+        else:
+            queue.conn.execute(
+                "UPDATE worker_lease_reapers SET state=?,heartbeat_at=?,stopped_at=?,last_error=? "
+                "WHERE job_id=? AND fence=? AND pid=?",
+                (state, now, now if state != "RUNNING" else None,
+                 None if error is None else error[:1000],
+                 job_id, fence, os.getpid()),
+            )
+
+
+def _notify_ready(host: str, port: int, token: str) -> None:
+    with socket.create_connection((host, port), timeout=3) as connection:
+        connection.sendall(token.encode("ascii"))
+
+
+def run(registry_path: str, job_id: str, fence: int, interval: float,
+        ready_host: str, ready_port: int, ready_token: str) -> int:
+    queue = DurableWorkerQueue(registry_path)
+    try:
+        queue.conn.execute("PRAGMA busy_timeout=1000")
+        job = queue.get_job(job_id)
+        if int(job["fence"]) != fence or job["state"] not in {"LEASED", "DISPATCHED"}:
+            return 2
+        _record(queue, job_id, fence, "RUNNING", insert=True)
+        _notify_ready(ready_host, ready_port, ready_token)
+        last_heartbeat = time.monotonic()
+        while True:
+            job = queue.get_job(job_id)
+            if int(job["fence"]) != fence or job["state"] not in {"LEASED", "DISPATCHED"}:
+                _record(queue, job_id, fence, "STOPPED")
+                return 0
+            lease_until = job["lease_until"]
+            if lease_until is None:
+                _record(queue, job_id, fence, "FAILED", "active lease has no expiry")
+                return 1
+            remaining = float(lease_until) - time.time()
+            if remaining <= 0:
+                try:
+                    queue.expire(job_id=job_id, fence=fence)
+                except Exception as exc:
+                    # UNKNOWN is committed only after process cleanup succeeds.
+                    _record(queue, job_id, fence, "RUNNING",
+                            f"{type(exc).__name__}: {exc}")
+                    last_heartbeat = time.monotonic()
+                    time.sleep(interval)
+                    continue
+                continue
+            if time.monotonic() - last_heartbeat >= _HEARTBEAT_INTERVAL_SECONDS:
+                _record(queue, job_id, fence, "RUNNING")
+                last_heartbeat = time.monotonic()
+            time.sleep(min(interval, remaining))
+    except Exception as exc:
+        try:
+            _record(queue, job_id, fence, "FAILED", f"{type(exc).__name__}: {exc}")
+        except Exception:
+            pass
+        return 1
+    finally:
+        queue.close()
+
+
+def main(argv: list[str] | None = None) -> int:
+    values = sys.argv[1:] if argv is None else argv
+    if len(values) != 7:
+        return 2
+    registry_path, job_id, fence_raw, interval_raw, host, port_raw, token = values
+    try:
+        fence, interval, port = int(fence_raw), float(interval_raw), int(port_raw)
+        if fence <= 0 or not 0 < interval <= 1 or not 1 <= port <= 65535:
+            return 2
+    except ValueError:
+        return 2
+    return run(registry_path, job_id, fence, interval, host, port, token)
+
+
+if __name__ == "__main__":  # pragma: no cover - launched as a detached supervisor
+    raise SystemExit(main())

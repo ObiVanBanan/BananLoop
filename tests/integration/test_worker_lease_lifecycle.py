@@ -55,7 +55,8 @@ def test_expiry_stops_real_child_tree_and_classifies_unknown(tmp_path):
     marker = tmp_path / "ticks"
     pidfile = tmp_path / "child.pid"
     lease = queue.claim("expiry-process", "worker-a", lease_seconds=1)
-    queue.mark_dispatched("expiry-process", "worker-a", lease["fence"])
+    queue.mark_dispatched("expiry-process", "worker-a", lease["fence"],
+                          now=lease["lease_until"] - 1)
     child = "import pathlib,time,os; p=pathlib.Path(%r); open(%r,'w').write(str(os.getpid()));\nwhile True: p.open('a').write('x'); time.sleep(.03)" % (str(marker), str(pidfile))
     parent = "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',%r]);\nwhile True: time.sleep(.1)" % child
 
@@ -85,7 +86,8 @@ def test_expiry_stops_real_child_tree_and_classifies_unknown(tmp_path):
 def test_completion_and_expiry_race_has_one_terminal_classification(tmp_path):
     path, queue = _queue(tmp_path, "race")
     lease = queue.claim("race", "worker-race", lease_seconds=1)
-    queue.mark_dispatched("race", "worker-race", lease["fence"])
+    queue.mark_dispatched("race", "worker-race", lease["fence"],
+                          now=lease["lease_until"] - 0.5)
     time.sleep(0.95)
     barrier = threading.Barrier(3)
     outcomes: list[str] = []
@@ -181,21 +183,43 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
     os.kill(worker_proc.pid, 9)
     assert worker_proc.wait(timeout=5) == -9
     lease_until = float(queue.get_job("crash")["lease_until"])
-    time.sleep(max(0, lease_until - time.time()) + 0.05)
+    time.sleep(0.15)
     before_reap = len(marker.read_text())
-    assert before_reap > before, "child should remain live after SIGKILL until the external reaper acts"
+    assert before_reap > before, "child should remain live after SIGKILL and before lease expiry"
     assert queue.conn.execute(
         "SELECT COUNT(*) FROM worker_process_scopes WHERE job_id='crash'",
     ).fetchone()[0] == 1
-    assert queue.expire() == {"released": 0, "unknown": 1}
+    # No call to expire() here: the detached production supervisor owns reaping.
+    deadline = time.monotonic() + max(4.0, lease_until - time.time() + 3.0)
+    while time.monotonic() < deadline:
+        job_state = queue.get_job("crash")["state"]
+        reapers = queue.conn.execute(
+            "SELECT pid,state,started_at FROM worker_lease_reapers WHERE job_id='crash' AND fence=?",
+            (int(queue.get_job("crash")["fence"]),),
+        ).fetchall()
+        if job_state == "UNKNOWN" and reapers and all(row["state"] == "STOPPED" for row in reapers):
+            break
+        time.sleep(0.02)
+    assert job_state == "UNKNOWN", "detached reaper did not classify expiry within its bounded interval"
+    assert reapers and all(row["state"] == "STOPPED" for row in reapers)
+    reaped_at = time.time()
+    assert reaped_at - lease_until < 2.0
+    dispatch_event = next(event for event in queue.events("crash")
+                          if event["event_type"] == "JOB_DISPATCHED")
+    assert all(row["started_at"] <= dispatch_event["created_at"] for row in reapers)
     after_expiry = len(marker.read_text())
     time.sleep(0.15)
     assert len(marker.read_text()) == after_expiry
-    assert after_expiry == before_reap
+    assert after_expiry > before_reap
     assert not _pid_is_running(child_pid)
     assert queue.conn.execute(
         "SELECT COUNT(*) FROM worker_process_scopes WHERE job_id='crash'",
     ).fetchone()[0] == 0
+    shutdown_deadline = time.monotonic() + 2
+    while time.monotonic() < shutdown_deadline and any(
+            _pid_is_running(int(row["pid"])) for row in reapers):
+        time.sleep(0.02)
+    assert all(not _pid_is_running(int(row["pid"])) for row in reapers)
     assert queue.get_job("crash")["state"] == "UNKNOWN"
     with pytest.raises(WorkerQueueError, match="not READY"):
         queue.claim("crash", "worker-retry", lease_seconds=10)
@@ -211,7 +235,8 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
 def test_managed_command_fails_closed_without_cgroup_supervisor(tmp_path, monkeypatch):
     _, queue = _queue(tmp_path, "no-supervisor")
     lease = queue.claim("no-supervisor", "worker-no-scope", lease_seconds=30)
-    queue.mark_dispatched("no-supervisor", "worker-no-scope", lease["fence"])
+    queue.mark_dispatched("no-supervisor", "worker-no-scope", lease["fence"],
+                          now=lease["lease_until"] - 1)
     marker = tmp_path / "must-not-run"
     monkeypatch.setattr("bananloop.worker_queue.create_process_scope", lambda *_args: None)
     command = [sys.executable, "-c", f"open({str(marker)!r}, 'w').write('ran')"]
@@ -229,7 +254,8 @@ def test_reaper_does_not_classify_unknown_until_cgroup_is_confirmed_empty(tmp_pa
         pytest.skip("a writable delegated cgroup v2 scope is required for process-tree proof")
     _, queue = _queue(tmp_path, "cleanup-failure")
     lease = queue.claim("cleanup-failure", "worker-cleanup", lease_seconds=1)
-    queue.mark_dispatched("cleanup-failure", "worker-cleanup", lease["fence"])
+    queue.mark_dispatched("cleanup-failure", "worker-cleanup", lease["fence"],
+                          now=lease["lease_until"] - 1)
 
     def fail_cleanup(_scope):
         raise ProcessScopeError("injected cgroup kill failure")
@@ -248,4 +274,24 @@ def test_reaper_does_not_classify_unknown_until_cgroup_is_confirmed_empty(tmp_pa
 
     assert queue.expire(now=time.time() + 2) == {"released": 0, "unknown": 1}
     assert queue.get_job("cleanup-failure")["state"] == "UNKNOWN"
+    queue.close()
+
+
+def test_dispatch_does_not_cross_boundary_when_reaper_startup_fails(tmp_path, monkeypatch):
+    _, queue = _queue(tmp_path, "reaper-start-failure")
+    lease = queue.claim("reaper-start-failure", "worker-start-failure", lease_seconds=30)
+
+    def fail_start(_job_id, _fence):
+        raise WorkerQueueError("injected supervisor startup failure")
+
+    monkeypatch.setattr(queue, "_start_lease_reaper", fail_start)
+    with pytest.raises(WorkerQueueError, match="supervisor startup failure"):
+        queue.mark_dispatched("reaper-start-failure", "worker-start-failure", lease["fence"])
+    assert queue.get_job("reaper-start-failure")["state"] == "LEASED"
+    assert not any(event["event_type"] == "JOB_DISPATCHED"
+                   for event in queue.events("reaper-start-failure"))
+    assert queue.conn.execute(
+        "SELECT COUNT(*) FROM worker_lease_reapers WHERE job_id='reaper-start-failure'",
+    ).fetchone()[0] == 0
+    assert queue.cancel("reaper-start-failure", reason="supervisor unavailable") == "CANCELLED"
     queue.close()

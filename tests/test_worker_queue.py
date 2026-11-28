@@ -294,8 +294,29 @@ def test_dispatched_expiry_is_unknown_until_receipt_reconciliation(tmp_path):
     budget = ledger.snapshot("root")["agent_calls"]
     assert budget["spent"] == 3
     assert budget["unknown"] == 0
-    queue.close()
     ledger.close()
+    queue.close()
+
+
+def test_targeted_expiry_cannot_reap_a_newer_fence(tmp_path):
+    _, queue = _queue(tmp_path)
+    _enqueue(queue, "fence-reaper")
+    first = queue.claim("fence-reaper", "worker-old", lease_seconds=1, now=10)
+    assert queue.expire(now=12) == {"released": 1, "unknown": 0}
+    second = queue.claim("fence-reaper", "worker-new", lease_seconds=10, now=20)
+    queue.mark_dispatched("fence-reaper", "worker-new", second["fence"], now=20)
+
+    assert first["fence"] < second["fence"]
+    assert queue.expire(job_id="fence-reaper", fence=first["fence"], now=100) == {
+        "released": 0, "unknown": 0,
+    }
+    current = queue.get_job("fence-reaper")
+    assert current["fence"] == second["fence"]
+    assert current["state"] == "DISPATCHED"
+    assert queue.expire(job_id="fence-reaper", fence=second["fence"], now=100) == {
+        "released": 0, "unknown": 1,
+    }
+    queue.close()
 
 
 def test_lease_renewal_and_dispatch_result_are_fenced(tmp_path):

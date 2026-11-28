@@ -19,7 +19,16 @@ before committing `UNKNOWN`. `run_process` and the Pi RPC adapter launch through
 gate: the child cannot execute its command until it is attached to that cgroup and
 the cgroup path is committed to SQLite. A worker crash therefore leaves a durable
 kill handle, and launch failure before registration cannot start the requested
-command.
+command. Trusted evaluator subprocesses and the optimizer's post-dispatch Git
+candidate build also use the managed launcher while the lease guard is active.
+
+`mark_dispatched` first validates the current fence, starts a detached
+`bananloop.worker_reaper` process for that exact job/fence, and waits up to five
+seconds for its DB-ready row and local readiness handshake before committing the
+dispatch event. The reaper polls only that fence every 100 ms, runs targeted
+expiry, records heartbeat/error state, and exits after the job becomes terminal or
+the fence changes. If startup fails, `mark_dispatched` fails before the provider
+boundary; a job that cannot obtain a ready supervisor is not dispatched.
 
 ## Policy and guarantees
 
@@ -38,6 +47,9 @@ command.
 - The database gives one durable terminal classification and one usage settlement
   per job. Idempotent result replay returns the existing result; conflicting writes
   are rejected.
+- Reaper expiry is fenced by both job ID and lease generation. SQLite transaction
+  serialization makes the result-vs-expiry race choose one terminal state; a stale
+  reaper cannot expire a newer generation.
 - Exactly-once remote effects cannot be proved when a provider may have accepted a
   request but its response was lost. This implementation guarantees at-most-once
   automatic dispatch after the durable dispatch boundary, not exactly-once provider
@@ -59,6 +71,14 @@ transport returns, but they are classified `UNKNOWN` and are not automatically
 repeated. Exactly-once remote effects still require provider idempotency or an
 authoritative receipt.
 
+The detached reaper is itself a process, not a kernel or service-manager promise.
+Startup failure prevents dispatch, but an external SIGKILL, host shutdown, or
+service-manager cleanup of the reaper after startup can stop future polling; the
+persisted RUNNING heartbeat exposes that loss but cannot restart itself. A
+deployment that requires availability across reaper death or host shutdown must
+run it under an external service manager/watchdog. No cleanup guarantee is made
+while that supervisor is unavailable.
+
 ## Verification
 
 Command:
@@ -67,18 +87,18 @@ Command:
 uv run --locked pytest -o addopts='' \
   tests/integration/test_worker_lease_lifecycle.py \
   tests/test_worker_queue.py tests/test_process.py tests/test_capability_gateway.py \
-  tests/test_pi_adapter.py \
+  tests/test_trusted_evaluator.py tests/test_pi_adapter.py tests/test_optimization_lifecycle.py \
   tests/test_exploration_adapter.py tests/test_v2_optimization_runtime.py \
   tests/test_evaluator_verification.py tests/test_v2_research_runtime.py
 ```
 
-Result: `148 passed in 19.98s` on Linux 7.2.9 with a writable delegated cgroup v2
-scope. The hard-crash test verifies the marker advances after worker SIGKILL but
-before expiry reaping, then stops after `expire()` kills the persisted cgroup;
-the child PID is no longer running and the ledger records the reserved usage as
-UNKNOWN exactly once. A separate negative test injects cgroup cleanup failure and
-confirms the reaper leaves the job DISPATCHED and usage reserved until it can prove
-the process scope is empty.
+Result: `177 passed in 39.90s` on Linux 7.2.9 with a writable delegated cgroup v2
+scope. The multi-process hard-crash test verifies the marker advances after worker
+SIGKILL and before expiry, then stops without any test-side `expire()` call; the
+child PID is no longer running, the per-fence reaper exits as STOPPED, and the
+ledger records reserved usage as UNKNOWN exactly once. Other tests verify startup
+failure blocks dispatch, cleanup failure keeps the job DISPATCHED with usage
+reserved, and a stale fence cannot expire a newer generation.
 
 Command:
 
@@ -86,7 +106,10 @@ Command:
 uv run --locked ruff check src/bananloop/process_cgroup.py src/bananloop/worker_queue.py \
   src/bananloop/process.py src/bananloop/agents/pi.py src/bananloop/exploration.py \
   src/bananloop/v2_optimization_runtime.py src/bananloop/evaluator_verification.py \
-  tests/integration/test_worker_lease_lifecycle.py
+  src/bananloop/trusted_evaluator.py src/bananloop/worker_reaper.py \
+  tests/integration/test_worker_lease_lifecycle.py tests/test_worker_queue.py \
+  tests/test_trusted_evaluator.py tests/test_capability_gateway.py \
+  tests/test_evaluator_verification.py tests/test_optimization_lifecycle.py
 git diff --check
 ```
 
