@@ -35,9 +35,33 @@ git diff --check
 
 Results: recovery integration tests passed (8 parametrized/test cases); BL-051 lifecycle regression passed (3 cases); Ruff reported `All checks passed!`; `git diff --check` passed. No full repository suite was run.
 
+## Follow-up: outer launcher and available state (2026-11-28)
+
+### Existing BL-051 state review
+
+- The saved run `/home/sonik/bananloop-benchmark-env/runs/live-e2e-bl051-20261128/` is the no-fixture run described in the BL-051 report. Its child database is `state/are-07-bananloop_full/campaigns/c-a46400f27494b39de6bf20ded9ad97c9/campaign.sqlite3`; `PRAGMA quick_check` returned `ok`, campaign identity matched `c-a46400f27494b39de6bf20ded9ad97c9`, but `champion_state` contains zero rows, promotion history contains zero rows, and Integration receipts contain zero rows. The saved run report records `DEADLINE_NO_VERIFIED_CHAMPION`, zero Optimization model calls, no candidate iterations, and no Champion; this state cannot prove either a confirmed Champion or a baseline pointer.
+- The fixture-assisted Titanic trace names Champion `e33c2ad784f5a1ceab51efbeb0abd8be5fb61ba6` and source `20847f29b4a0605412d6d91c7c84f8042727efc1`, but its `tmp_path` campaign database was not persisted. A read-only scan of campaign SQLite files under the benchmark runs and `/tmp` found no state pointer/history containing those SHAs, and the current repository cannot resolve the candidate commit with `git cat-file`; therefore that trace is not recoverable under the BL-052 SQLite+Git contract.
+- Other archived benchmark campaign databases have Champion pointers, but the inspected BL-049 state uses an older Core evidence payload without the BL-051 metric fields. The BL-052 resolver rejects that evidence as corrupt, so those revisions are not accepted as BL-051-confirmed Champions.
+
+### Runtime and controlled launcher checks
+
+The production task descriptor directory is present at `/home/sonik/bananloop-benchmark-env/runs/bl044-safe-20261123/runtime`, including `shortest-valid-ci-l2-ece.json`; Harbor reports version `0.25.0`, and Docker Engine responds with server version `29.8.2`. This establishes available runtime components, not a saved verified campaign state.
+
+The actual `launch_full_arm.launch_full_arm()` entry point was invoked with the saved BL-051 manifest, preflight, task checkout at source `dd8f8a60e5e7ebb805442ad270cbc0370f8a19c6`, the production runtime/state roots, and a controlled `ArmDeadline.start(0.001)`. The real outer launcher returned `TIMED_OUT_BEFORE_START`; recovery inspected the existing campaign DB and reported `RECOVERY_FAILED: Champion pointer is uninitialized`, returned `final_artifact: UNKNOWN`, and recorded cleanup as `CLEANED`. No worker started, so this check made no model/evaluator calls and confirms the real saved state fails closed rather than falling back to an unrecorded Git ref.
+
+The new integration test `tests/test_autonomous_v01_full_arm_launch.py::test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provider_calls` exercises the actual external launcher and watchdog with a controlled blocking child process. The watchdog killed the worker during its initial Git clone, before worker receipt, Harbor, model or evaluator dispatch; the parent launcher read the staged digest-valid Champion state, materialized the exact commit, and excluded the supplied unverified candidate artifact. This test uses a deterministic synthetic campaign DB because no compatible persisted production Champion database was available.
+
+Follow-up implementation commit: `5f52f0a770a1ba47ac023f40a966cd446c14e24f`. Verification command:
+
+```text
+uv run pytest -o addopts= -q tests/test_autonomous_v01_full_arm_launch.py tests/test_champion_recovery.py --tb=short
+uv run ruff check benchmarks/autonomous_v01/champion_recovery.py benchmarks/autonomous_v01/full_arm_launch.py benchmarks/autonomous_v01/runner.py tests/test_autonomous_v01_full_arm_launch.py tests/test_champion_recovery.py
+git diff --check
+```
+
+Results: `18 passed in 8.51s`; Ruff reported `All checks passed!`; `git diff --check` passed.
+
 ## NOT_PROVEN
 
-- Live short-deadline E2E with production model/evaluator components was not run in this worktree. No live run artifacts or runtime authorization were supplied here; deterministic integration fixtures do not establish live acceptance.
-- Whole-launcher hard-kill timing and provider/evaluator call counters under a production Harbor process remain `NOT_PROVEN`.
-
-The test evidence proves the recovery component's input/output contract; it does not claim live E2E acceptance.
+- A post-start hard timeout against a production arm with its own persisted BL-051-confirmed Champion remains `NOT_PROVEN`: the saved no-fixture campaign has no initialized pointer, and the earlier fixture-assisted campaign database/snapshot pair was not retained. The actual watchdog recovery test proves the outer-launcher path using deterministic durable evidence, but does not replace that missing production state.
+- Live recovery with provider/evaluator counters from a production Harbor campaign remains `NOT_PROVEN`. The checks above did not dispatch a model or evaluator during recovery.
