@@ -1224,6 +1224,15 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
     benchmark_time_only = getattr(args, "benchmark_time_only", False)
     if not isinstance(benchmark_time_only, bool):
         raise V2CampaignCLIError("benchmark_time_only must be a boolean")
+    approve_time_only_unlimited_calls = getattr(
+        args, "approve_time_only_unlimited_calls", False,
+    )
+    if not isinstance(approve_time_only_unlimited_calls, bool):
+        raise V2CampaignCLIError("approve_time_only_unlimited_calls must be a boolean")
+    if approve_time_only_unlimited_calls and not benchmark_time_only:
+        raise V2CampaignCLIError(
+            "unlimited call approval is only valid for the exact Time Only benchmark scope"
+        )
     max_budget = 100 if not benchmark_time_only else None
     iteration_ceiling = 100 if not benchmark_time_only else None
     if ((not benchmark_time_only and (isinstance(args.max_agent_calls, bool)
@@ -1400,7 +1409,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             state_root=state_root, role_registry=roles,
             trusted_artifact_digests=((fixture.content_digest(),) if fixture else ()),
         )
-        if args.approve_up_to_calls == 0:
+        if args.approve_up_to_calls == 0 and not approve_time_only_unlimited_calls:
             return {
                 "status": "READY_FOR_OWNER_APPROVAL", "mode": "EXPLORATION",
                 "profile": "FULL", "campaign_id": entry.campaign_id,

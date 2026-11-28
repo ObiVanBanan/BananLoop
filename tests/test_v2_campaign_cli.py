@@ -4,6 +4,7 @@ import json
 import hashlib
 import subprocess
 import sys
+import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -189,6 +190,7 @@ def test_cli_explore_is_a_separate_v2_route():
     assert args.max_agent_calls == 8
     assert args.max_evaluator_calls == 16
     assert args.evaluator_fixture is None
+    assert args.approve_time_only_unlimited_calls is False
     assert args.protocol_review_attestation is None
     assert _researcher_input_fields(allow_registered_experiments=False) == frozenset({
         "protocol", "role_context", "visible_documents", "instruction",
@@ -1138,6 +1140,52 @@ def test_v2_cli_requires_exact_owner_call_approval_before_auth_or_inference(tmp_
     monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", NoAuthAllowed)
     result = run_v2_explore(_args(repo, state_dir))
     assert result["status"] == "READY_FOR_OWNER_APPROVAL"
+
+
+def test_time_only_requires_explicit_unlimited_call_authorization_and_keeps_supervised_gate(
+        tmp_path, monkeypatch):
+    from bananloop.evaluator_fixture import EvaluatorFixtureV1
+
+    repo = _repo(tmp_path)
+    fixture_path = tmp_path / "fixture.json"
+    fixture = EvaluatorFixtureV1.model_validate({
+        "schema_version": 1, "evaluator_bundle_base64": "eyJmYWtlIjoxfQ==",
+        "execution_backend_id": "autoresearchexam-public-v1",
+        "entrypoint": ["python3", "{evaluator}/evaluate.py"],
+        "tiers": [
+            {"tier": tier, "cases": [{"case_id": tier, "input_base64": "eA=="}]}
+            for tier in ("dev", "validation")
+        ],
+    })
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    scoped = {
+        "benchmark_auto_pivot": True, "benchmark_time_only": True,
+        "optimization_write_path": ["README.md"],
+        "evaluator_fixture": str(fixture_path), "deadline_seconds": 300,
+        "task_deadline_epoch": time.time() + 300,
+    }
+
+    class UnexpectedAuth:
+        def __init__(self):
+            raise AssertionError("unapproved Time Only campaign must not access model auth")
+
+    monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", UnexpectedAuth)
+    waiting = run_v2_explore(_args(repo, tmp_path / "state-waiting", **scoped))
+    assert waiting["status"] == "READY_FOR_OWNER_APPROVAL"
+    assert waiting["live_model_called"] is False
+
+    class AuthReached(RuntimeError):
+        pass
+
+    def authorized_auth():
+        raise AuthReached("explicit Time Only authorization reached provider auth boundary")
+
+    monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", authorized_auth)
+    with pytest.raises(AuthReached, match="explicit Time Only authorization"):
+        run_v2_explore(_args(
+            repo, tmp_path / "state-approved", **scoped,
+            approve_time_only_unlimited_calls=True,
+        ))
 
 
 def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(tmp_path, monkeypatch, capsys):

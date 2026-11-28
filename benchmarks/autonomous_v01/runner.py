@@ -1547,6 +1547,7 @@ class BananLoopFullBackend:
             "--read-path", candidate_path, "--read-path", local_instruction,
             "--optimization-write-path", candidate_path,
             "--benchmark-auto-pivot", "--benchmark-time-only",
+            "--approve-time-only-unlimited-calls",
             "--evaluator-fixture", str(fixture_path), "--model", self.model,
             "--deadline-seconds", str(remaining_seconds),
             "--task-deadline-epoch", str(deadline_epoch),
