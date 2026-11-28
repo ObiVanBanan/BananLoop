@@ -767,12 +767,16 @@ def test_full_backend_kills_process_group_after_term_leader_exits(monkeypatch):
             return 0
 
     sent_signals = []
-    monkeypatch.setattr(autonomous_runner.os, "killpg",
-                        lambda pid, sig: sent_signals.append((pid, sig)))
+    def fake_killpg(pid, sig):
+        sent_signals.append((pid, sig))
+        if sig == 0:
+            raise ProcessLookupError
+    monkeypatch.setattr(autonomous_runner.os, "killpg", fake_killpg)
 
     BananLoopFullBackend._kill_process(ExitedLeader())
 
-    assert sent_signals == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert sent_signals == [(4242, signal.SIGTERM), (4242, signal.SIGSTOP),
+                            (4242, signal.SIGKILL), (4242, 0)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX-specific")

@@ -151,9 +151,10 @@ def test_cleanup_status_is_independent_of_harbor_trial_inventory(tmp_path, monke
         jobs.mkdir()
         (jobs / "config.json").write_text(json.dumps({"trial_name": "trial-x", "environment": {"type": "docker"},
             "task": {"steps": [], "verifier": {"environment_mode": "shared"}}}))
-        return {"status": "COMPLETED", "returncode": 0, "deadline_epoch": deadline.epoch}
+        return {"status": "COMPLETED", "returncode": 0, "deadline_epoch": deadline.epoch,
+                "creator_quiescence": "PROVEN"}
 
-    def clean(cleanup_arm_id):
+    def clean(cleanup_arm_id, **_kwargs):
         removed.append(cleanup_arm_id)
         return {"status": "CLEANED", "found": [], "stopped": [], "removed": []}
 
@@ -181,11 +182,12 @@ def test_unclear_trial_inventory_still_runs_arm_scoped_cleanup(tmp_path, monkeyp
     def timed_out(_command, *, arm_root, deadline, **_kwargs):
         (arm_root / "harbor-jobs").mkdir(mode=0o700)
         (arm_root / "harbor-jobs" / "partial").mkdir()
-        return {"status": "TIMED_OUT", "returncode": -15, "deadline_epoch": deadline.epoch}
+        return {"status": "TIMED_OUT", "returncode": -15, "deadline_epoch": deadline.epoch,
+                "creator_quiescence": "PROVEN"}
     monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", timed_out)
     cleanup_calls = []
     monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
-                        lambda arm_id: cleanup_calls.append(arm_id) or {"status": "UNKNOWN", "arm_id": arm_id,
+                        lambda arm_id, **_kwargs: cleanup_calls.append(arm_id) or {"status": "UNKNOWN", "arm_id": arm_id,
                                         "found": [], "stopped": [], "removed": [],
                                         "error": "daemon unavailable"})
     record = launch.launch_full_arm(manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
@@ -198,6 +200,31 @@ def test_unclear_trial_inventory_still_runs_arm_scoped_cleanup(tmp_path, monkeyp
     assert cleanup_calls == ["pair-4-bananloop_full"]
 
 
+def test_creator_group_unknown_blocks_cleanup_and_marks_arm_unknown(tmp_path, monkeypatch):
+    checkout, mp, pp, manifest, sha = evidence(tmp_path)
+    root = tmp_path / "arm"
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text("partial\n")
+
+    def unproven_worker(_command, *, cwd, arm_root, deadline):
+        (arm_root / "harbor-jobs").mkdir()
+        return {"status": "TIMED_OUT", "returncode": -9, "deadline_epoch": deadline.epoch,
+                "creator_quiescence": "UNKNOWN"}
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", unproven_worker)
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
+                        lambda *_args, **_kwargs: pytest.fail("cleanup must not race a live creator"))
+    record = launch.launch_full_arm(manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
+        expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4",
+        candidate_source_sha=sha, arm_id="pair-4-bananloop_full",
+        backend_config=config_for(root, checkout, sha), arm_root=root, candidate_path=candidate)
+
+    assert record["worker"]["creator_quiescence"] == "UNKNOWN"
+    assert record["cleanup_status"] == "UNKNOWN"
+    assert record["cleanup"]["removed"] == []
+    assert record["result"]["status"] == "INTERRUPTED_UNKNOWN"
+
+
 def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(tmp_path, monkeypatch):
     checkout, mp, pp, manifest, sha = evidence(tmp_path)
     root = tmp_path / "arm"
@@ -208,7 +235,8 @@ def test_pre_harbor_backend_outcome_is_preserved_when_harbor_never_started(tmp_p
             "deadline_epoch": deadline.epoch, "usage": {"known": True},
             "final_artifact": {"status": "UNKNOWN", "files": []}}
         (arm_root / "worker-result.json").write_text(json.dumps(receipt))
-        return {"status": "COMPLETED", "returncode": 0, "deadline_epoch": deadline.epoch}
+        return {"status": "COMPLETED", "returncode": 0, "deadline_epoch": deadline.epoch,
+                "creator_quiescence": "PROVEN"}
 
     monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", worker_before_harbor)
     monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",

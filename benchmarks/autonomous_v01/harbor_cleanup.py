@@ -41,6 +41,7 @@ def _belongs_to_arm(project: str, prefix: str) -> bool:
 def cleanup_arm_resources(
     arm_id: str,
     *,
+    creators_quiescent: bool = False,
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     total_timeout: float = TOTAL_CLEANUP_SECONDS,
     stop_timeout: float = STOP_CLEANUP_SECONDS,
@@ -50,9 +51,14 @@ def cleanup_arm_resources(
     Docker inventory and each inspect/action call share a hard wall-clock
     budget. Containers must be confirmed stopped inside the first five seconds;
     the whole cleanup, including final verification, is capped at fifteen.
+    The caller must prove the Harbor/Compose creator process group is gone
+    before authorizing cleanup; empty inventories alone cannot prove that.
     Images and resources with any other project label are never changed.
     """
     started = time.monotonic()
+    if creators_quiescent is not True:
+        return {"status": "UNKNOWN", "arm_id": arm_id, "found": [], "stopped": [],
+                "removed": [], "error": "Harbor/Compose creators are not proven quiescent"}
     if (isinstance(total_timeout, bool) or not isinstance(total_timeout, (int, float))
             or not 0 < total_timeout <= TOTAL_CLEANUP_SECONDS
             or isinstance(stop_timeout, bool) or not isinstance(stop_timeout, (int, float))
@@ -128,7 +134,6 @@ def cleanup_arm_resources(
     try:
         found_keys: set[tuple[str, str]] = set()
         removed_keys: set[tuple[str, str]] = set()
-        empty_scans = 0
         while time.monotonic() < deadline:
             resources = inventory()
             for item in resources:
@@ -143,7 +148,7 @@ def cleanup_arm_resources(
                     # Never extend a stop attempt beyond the five-second
                     # compute-stop budget. If Docker cannot confirm it in time,
                     # leave the campaign UNKNOWN for operator intervention.
-                    docker("stop", "--time", "0", object_id, before=stop_deadline)
+                    docker("kill", object_id, before=stop_deadline)
                     running = docker("inspect", "--format", "{{.State.Running}}",
                                      object_id, before=stop_deadline).strip()
                     if running != "false":
@@ -154,11 +159,10 @@ def cleanup_arm_resources(
                 removed_keys.add(("container", object_id))
                 removed.append({"kind": "container", "id": object_id})
 
-            # Never remove attached networks or volumes. If a Compose request
-            # queued before Harbor died creates a container late, the next scan
-            # finds and stops it before the dependent resources are removed.
+            # Never force-remove attached networks or volumes. A Docker
+            # "in use" response triggers a fresh label inventory and bounded
+            # retry; uncertainty still ends as UNKNOWN at the deadline.
             if containers:
-                empty_scans = 0
                 continue
             try:
                 for kind in ("network", "volume"):
@@ -176,27 +180,24 @@ def cleanup_arm_resources(
             except CleanupUnknown as exc:
                 if "in use" not in str(exc).lower():
                     raise
-                empty_scans = 0
                 time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
                 continue
 
             remaining = inventory()
             if remaining:
-                empty_scans = 0
                 continue
-            empty_scans += 1
-            if empty_scans >= 3:
-                answer: dict[str, object] = {
-                    "status": "CLEANED", "arm_id": arm_id, "project_prefix": prefix,
-                    "found": found, "stopped": stopped, "removed": removed,
-                    "elapsed_seconds": round(time.monotonic() - started, 4),
-                }
-                return answer
-            time.sleep(min(0.35, max(0.0, deadline - time.monotonic())))
+            return {
+                "status": "CLEANED", "arm_id": arm_id, "project_prefix": prefix,
+                "creator_quiescence": "PROVEN", "found": found, "stopped": stopped,
+                "removed": removed, "stop_timeout_seconds": stop_timeout,
+                "total_timeout_seconds": total_timeout,
+                "elapsed_seconds": round(time.monotonic() - started, 4),
+            }
         raise CleanupUnknown("cleanup deadline exceeded")
     except Exception as exc:
         return {"status": "UNKNOWN", "arm_id": arm_id, "project_prefix": prefix,
                 "found": found, "stopped": stopped, "removed": removed,
+                "stop_timeout_seconds": stop_timeout, "total_timeout_seconds": total_timeout,
                 "error": str(exc) or type(exc).__name__,
                 "elapsed_seconds": round(time.monotonic() - started, 4)}
 

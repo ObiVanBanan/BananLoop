@@ -218,13 +218,22 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
     else:
         inventory = identify_trial_compose_projects(jobs_root)
     cleanup: dict[str, Any]
-    if no_harbor_started:
+    creators_quiescent = worker.get("creator_quiescence") == "PROVEN"
+    if not creators_quiescent:
+        cleanup = {"status": "UNKNOWN", "arm_id": arm_id, "found": [],
+                   "stopped": [], "removed": [],
+                   "error": "Harbor/Compose creator process group is not proven quiescent; cleanup skipped"}
+    elif no_harbor_started:
         cleanup = {"status": "CLEANED", "arm_id": arm_id, "found": [],
                    "stopped": [], "removed": [], "not_needed": True}
     else:
         # The Docker Compose project label is arm-scoped at task creation, so
         # cleanup works even when Harbor did not persist its final artifacts.
-        cleanup = cleanup_arm_resources(arm_id)
+        # Convert the absolute arm deadline to the remaining 5-second stop
+        # window so watchdog return latency cannot extend AC-02's limit.
+        stop_budget = max(0.0, min(5.0, 5.0 + deadline.remaining()))
+        cleanup = cleanup_arm_resources(arm_id, creators_quiescent=True,
+                                        stop_timeout=stop_budget)
     cleanup_ok = cleanup.get("status") == "CLEANED"
     if not cleanup_ok:
         if receipt:

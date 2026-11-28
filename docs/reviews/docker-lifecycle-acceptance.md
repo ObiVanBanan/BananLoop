@@ -1,53 +1,47 @@
 # BL-053 Docker lifecycle acceptance
 
-**Result: PASS, 9/9 acceptance criteria.** Implementation was validated on Docker Engine 29.8.2 and Harbor 0.25.0. No LLM calls were made. The live test used Harbor's built-in Oracle agent and a long-running `sleep 900` solution process.
+**Result: 9/9 criteria PASS on the saved live receipt.** Validation used Docker Engine 29.8.2 and Harbor 0.25.0, with Harbor's built-in Oracle agent and no LLM calls. The reusable harness and machine receipt are saved in this worktree at `benchmarks/autonomous_v01/live/bl053_docker_lifecycle_harness.py` and `docs/reviews/docker-lifecycle-live-receipt.json`.
 
-## Ownership and cleanup contract
+## Creator shutdown contract
 
-The launcher derives a stable Docker project prefix as `bl-` plus the first 26 hex characters of SHA-256(`arm_id`). It copies the pinned Harbor task into a fresh task directory with that prefix as its basename. Harbor derives Compose project names from the task directory, and Docker applies `com.docker.compose.project` labels to containers, networks, and volumes when it creates them. Cleanup inventories and inspects those labels and acts only on projects beginning with that prefix plus `_` or `-`; it does not infer ownership from Harbor result files. The 104-bit digest keeps names short enough for Harbor/Compose and makes independent campaign collisions negligible.
+`run_arm_command` starts the arm worker in a new POSIX session. Harbor and its normal Docker Compose subprocesses inherit that session; the live harness records the Compose process's PID, PGID, and SID and verifies that both group IDs equal the watchdog process-group ID. At completion or timeout, the watchdog SIGSTOPs the entire group and requires two stable `/proc` snapshots with identical stopped-member PID sets. It scans that frozen group for active Compose `up`, `create`, or `run` commands, then SIGKILLs it and checks the group with `killpg(pgid, 0)` until the kernel reports `ESRCH`. Freezing before the scan closes the fork-after-scan race. An active resource-mutating command forces `UNKNOWN` because its accepted Docker request may finish after its client is killed. The worker result carries `creator_quiescence=PROVEN` only if the frozen scan found no mutating Compose command and the group is gone. If `/proc` cannot prove the freeze, the process group cannot be proven absent, or the live Compose creator was outside the watchdog group, cleanup returns `UNKNOWN` without touching Docker.
 
-Cleanup has a 5-second stop-and-confirm budget and a 15-second total budget. Each Docker subprocess receives the remaining budget as its timeout. A failed inspection, command timeout, stop that cannot be confirmed, or non-empty final inventory returns `UNKNOWN`; the series runner prevents the next arm from starting on an unknown result. Three empty inventories separated by short waits account for delayed Compose resource creation. Cleanup removes only containers, networks, and volumes; it never removes images, Git snapshots, or research artifacts. Repeating cleanup after success returns `CLEANED` with empty `found` and `removed` lists.
+`launch_full_arm` skips Docker cleanup and records `UNKNOWN` if the process group does not disappear. `cleanup_arm_resources` independently requires `creators_quiescent=True`; its default is false and it returns `UNKNOWN` before making Docker calls when proof is absent. Therefore empty resource inventories cannot authorize cleanup while a creator may still run. After creator shutdown is proven, cleanup removes the arm's labeled containers, networks, and volumes, then verifies a final inventory; any timeout, Docker error, stop uncertainty, or residual resource returns `UNKNOWN`. The series runner blocks the next arm on UNKNOWN. The repeated empty-inventory loop was removed: once the creator group is gone, a final Docker inventory verifies cleanup, while the creator-process proof establishes that another Harbor/Compose process cannot repopulate it.
+
+Each arm gets a Compose project prefix `bl-` plus the first 26 hex characters of SHA-256(`arm_id`), used as the task directory basename. Docker labels its containers, networks, and volumes with the resulting Compose project name. Cleanup acts only on project labels beginning with that prefix and `_` or `-`; images and research artifacts are outside its removal operations. The launcher also subtracts watchdog return latency from the cleanup stop budget, so the five-second stop window is measured from the absolute arm deadline.
 
 ## Acceptance evidence
 
 | Criterion | Result | Evidence |
 | --- | --- | --- |
-| AC-01: arm ownership at creation | PASS | Live Compose labels for the arm's container, network, and volume all used project `bl-350ad323093e97c70cfe705c44__mbokj3s__env`; the task directory basename was the matching arm prefix. |
-| AC-02: active work stopped by 5 seconds | PASS | The Oracle `/solution/solve.sh` process was active before Harbor was killed; cleanup confirmed stop and removed all resources in 4.4727 seconds. |
-| AC-03: Harbor killed without final report | PASS | Harbor was SIGKILLed (`returncode=-9`) while the Oracle command was running; label discovery found the resources without relying on a Harbor final report. |
-| AC-04: concurrent campaign isolation | PASS | A second live Compose campaign's container, network, and volume IDs and labels were identical immediately before and after the target arm cleanup. |
-| AC-05: idempotent repeat | PASS | Repeating cleanup for the same arm returned `CLEANED`, with no resources found or removed, in 1.3359 seconds. |
-| AC-06: unavailable daemon | PASS | With `DOCKER_HOST=unix:///tmp/bl053-no-docker-daemon.sock`, cleanup returned `UNKNOWN` in 0.0113 seconds. Series tests verify UNKNOWN blocks progression. |
-| AC-07: no target resources remain | PASS | Post-cleanup Docker Engine inventory returned empty container, network, and volume lists for the arm prefix. |
-| AC-08: images and research data preserved | PASS | The full image ID inventory was unchanged across cleanup; only Docker resources bearing the target Compose project label were removed. |
-| AC-09: no post-deadline model/research calls | PASS | The test used Harbor Oracle, not an LLM. The process performing the Oracle command was terminated with the container; cleanup performs only Docker inventory and removal commands. |
+| AC-01: resources carry the arm identity | PASS | Live Compose project label `bl-71370d0d820d2d549ae160e0bd__kctgytq__env` shared the arm's container, network, and volume; task directory used prefix `bl-71370d0d820d2d549ae160e0bd`. |
+| AC-02: active work stops within 5 seconds of deadline | PASS | The real watchdog deadline was `1795890919.7416444`; observed Compose PID `253337` had PGID/SID `251832`, matching watchdog group ID `251832`; the group was frozen, had no in-flight create/up/run, and was proven absent. Watchdog returned at +0.0645 s; an Engine inventory at +3.6213 s showed zero running containers. |
+| AC-03: Harbor stopped without final report | PASS | Watchdog result was `TIMED_OUT`, return code `-9`; Harbor left only a partial `result.json` (`finished_at=null`), so no final report existed when cleanup discovered resources through Docker labels. |
+| AC-04: concurrent campaign isolation | PASS | Parallel campaign's container, network, and volume IDs and labels matched before and after target cleanup; it was then separately removed. |
+| AC-05: repeat cleanup | PASS | Repeat returned `CLEANED`, with `found=[]` and `removed=[]`. |
+| AC-06: unavailable daemon | PASS | Controlled `DOCKER_HOST=unix:///tmp/bl053-no-docker-daemon.sock` test returned `UNKNOWN` in 0.0127 seconds; regression test verifies progression is blocked. |
+| AC-07: resources absent after cleanup | PASS | Final Docker inventory for target prefix contained zero containers, networks, or volumes. |
+| AC-08: image and research artifact preservation | PASS | Docker image ID inventory was identical before and after cleanup; cleanup only invokes container/network/volume operations. |
+| AC-09: no post-deadline model or research action | PASS | Zero LLM calls; Oracle's long-running `/solution/solve.sh` operation stopped with the supervised Harbor/Compose process group, and cleanup makes only Docker inventory/removal calls. |
 
-### Live IDs and receipt
+### Target resource IDs
 
-- Arm ID: `bl053-live-harbor-oracle-5a19b0062ec706ce`
-- Compose project: `bl-350ad323093e97c70cfe705c44__mbokj3s__env`
-- Container: `bc90e01dc17c63768d9ec7b69bd28b3e1163e62d138e1cd2bd6d8904c2c5bb64`
-- Network: `ae2ce88ab44274b5fb7d4d3b15512154089fe9bf393717d49a5074481ab785ac`
-- Volume: `bl-350ad323093e97c70cfe705c44__mbokj3s__env_arm-data`
-- Cleanup receipt: found all three; stopped the container; removed container, network, and volume; `CLEANED` in 4.4727 seconds; residual inventory empty.
-- Concurrent campaign: `bl-49361ab4343b419659856df600__control__agent`; all three resource records were unchanged by target cleanup and then separately cleaned.
-- Image inventory: unchanged during cleanup; pre-existing images preserved.
+- Arm ID: `bl053-live-harbor-oracle-982390ff626b92b8`
+- Compose project: `bl-71370d0d820d2d549ae160e0bd__kctgytq__env`
+- Container: `2614645fc59481e917bd32e93b7f92b46ac22d08bebdc5ff4863b50071ca1075`
+- Network: `e61041d1d19e4665e5512eb243714332df013dfdaf196ebd5d9754aa5056c784`
+- Volume: `bl-71370d0d820d2d549ae160e0bd__kctgytq__env_arm-data`
+- The stop budget was 4.9355 seconds from watchdog return; full cleanup returned `CLEANED` in 4.6747 seconds, completing 4.7392 seconds after the actual deadline.
+- At deadline +3.6213 seconds, Docker showed zero running containers; final inventory had no containers, networks, or volumes.
+- Harbor's partial result file had SHA-256 `192fa90c51f6394ddc938bb42e16ed81e4dc906226090a93a4bb3683ae21f85f`, with `finished_at=null`.
+- Partial Harbor `result.json`: `finished_at=null`, SHA-256 `192fa90c51f6394ddc938bb42e16ed81e4dc906226090a93a4bb3683ae21f85f`.
+- Parallel campaign project: `bl-50a4ac019265ba72b405def2b0__control__agent`; unchanged during target cleanup.
 
-## Commands run
+## Reproduction
 
 ```sh
 uv run --offline --extra test pytest -q tests/test_autonomous_v01_*.py
-python /tmp/bl053_harbor_live.py
-uv run --offline python - <<'PY'
-from benchmarks.autonomous_v01.harbor_cleanup import cleanup_arm_resources
-print(cleanup_arm_resources('bl053-live-harbor-oracle-5a19b0062ec706ce'))
-PY
-DOCKER_HOST=unix:///tmp/bl053-no-docker-daemon.sock uv run --offline python - <<'PY'
-from benchmarks.autonomous_v01.harbor_cleanup import cleanup_arm_resources
-print(cleanup_arm_resources('bl053-controlled-daemon-unavailable'))
-PY
+uv run --offline python benchmarks/autonomous_v01/live/bl053_docker_lifecycle_harness.py
 ```
 
-The regression command passed all tests in `tests/test_autonomous_v01_*.py`. The live test script was a temporary local harness at `/tmp/bl053_harbor_live.py`; it is not part of the repository. A previous diagnostic attempt observed a late Compose resource-creation race after the initial cleanup inventory. The cleanup loop was extended to retry attached network/volume removals and require three empty inventories; the subsequent complete live run passed with no residual resources.
-
-No global Docker prune command was used.
+The harness writes a machine-readable receipt to `docs/reviews/docker-lifecycle-live-receipt.json`, including process-group identity, actual deadline epoch, resource IDs, each cleanup Docker command and duration, the deadline-relative observation, and acceptance checks. It can be rerun with `BL053_HARBOR=/path/to/harbor` to select a Harbor executable. No global Docker prune command was used.

@@ -196,7 +196,7 @@ class ArmDockerMock:
                 else:
                     rows.append(json.dumps(labels))
             return self.result("\n".join(rows))
-        if args[0] == "stop":
+        if args[0] == "kill":
             self.objects["container"][args[-1]]["running"] = False
             return self.result(args[-1])
         if args[0] == "rm":
@@ -219,7 +219,7 @@ def test_arm_cleanup_stops_and_removes_only_exact_arm_scoped_compose_resources()
     arm_id = "pair-88-bananloop_full"
     docker = ArmDockerMock(arm_id)
 
-    result = cleanup_arm_resources(arm_id, run=docker)
+    result = cleanup_arm_resources(arm_id, creators_quiescent=True, run=docker)
 
     assert result["status"] == "CLEANED"
     assert result["stopped"] == [CID]
@@ -229,17 +229,27 @@ def test_arm_cleanup_stops_and_removes_only_exact_arm_scoped_compose_resources()
     assert docker.objects["container"] == {CID_2: {"project": "unrelated__trial__agent", "running": True}}
     assert "other-net" in docker.objects["network"]
     assert "other-vol" in docker.objects["volume"]
-    stop_calls = [kwargs["timeout"] for argv, kwargs in docker.calls if argv[1] == "stop"]
-    assert stop_calls and all(0 < timeout <= 5 for timeout in stop_calls)
+    kill_calls = [kwargs["timeout"] for argv, kwargs in docker.calls if argv[1] == "kill"]
+    assert kill_calls and all(0 < timeout <= 5 for timeout in kill_calls)
     assert all(kwargs["timeout"] <= 15 for _, kwargs in docker.calls)
 
 
 def test_arm_cleanup_rejects_invalid_arm_before_touching_docker():
     docker = ArmDockerMock("pair-1-bananloop_full")
 
-    result = cleanup_arm_resources("../foreign-arm", run=docker)
+    result = cleanup_arm_resources("../foreign-arm", creators_quiescent=True, run=docker)
 
     assert result["status"] == "UNKNOWN"
+    assert docker.calls == []
+
+
+def test_arm_cleanup_requires_creator_quiescence_proof_before_inventory():
+    docker = ArmDockerMock("pair-88-bananloop_full")
+
+    result = cleanup_arm_resources("pair-88-bananloop_full", run=docker)
+
+    assert result["status"] == "UNKNOWN"
+    assert "creators are not proven quiescent" in result["error"]
     assert docker.calls == []
 
 
@@ -248,7 +258,7 @@ def test_arm_cleanup_returns_unknown_on_daemon_failure_with_timeout():
         assert kwargs["timeout"] <= 15
         return subprocess.CompletedProcess(argv, 1, "", "Cannot connect to Docker daemon")
 
-    result = cleanup_arm_resources("pair-88-bananloop_full", run=unavailable)
+    result = cleanup_arm_resources("pair-88-bananloop_full", creators_quiescent=True, run=unavailable)
 
     assert result["status"] == "UNKNOWN"
     assert "Docker daemon" in result["error"]
@@ -263,7 +273,7 @@ def test_arm_cleanup_retries_resources_created_by_a_queued_compose_request():
     arm_id = "pair-88-bananloop_full"
     docker = ArmDockerMock(arm_id, late_container=True)
 
-    result = cleanup_arm_resources(arm_id, run=docker)
+    result = cleanup_arm_resources(arm_id, creators_quiescent=True, run=docker)
 
     assert result["status"] == "CLEANED"
     assert result["stopped"] == [CID]
