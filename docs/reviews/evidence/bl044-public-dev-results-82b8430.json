@@ -1,0 +1,57 @@
+{
+  "checkout_sha": "82b84306c3f96afad4a865fc86cd6cb95a79ad89",
+  "grader_submissions": 0,
+  "limitations": [
+    "Starter-candidate public DEV scores are not model Optimization campaigns.",
+    "No new fixture or evaluator approval was created.",
+    "No HOLDOUT or blind material was accessed."
+  ],
+  "live_cost_usd": 0,
+  "live_model_calls": 0,
+  "live_tokens": 0,
+  "pytest": {
+    "command": [
+      "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q",
+      "tests/test_autonomous_v01_harbor_trial_projects.py",
+      "tests/test_protocol_review_binary_assets.py",
+      "tests/test_are_carps_metric_contract.py",
+      "tests/test_shortest_ci_runner.py",
+      "tests/test_are_public_task_evaluator.py",
+      "tests/test_are_public_fixture_builder.py",
+      "tests/test_newton_paired_dev_contract.py",
+      "tests/test_are_sopcc_runner.py",
+      "tests/test_are_sopcc_fixture.py",
+      "tests/test_are_safe_harbor_overlay.py",
+      "tests/test_prepare_sketched_newton_job.py",
+      "tests/test_pivot.py",
+      "tests/test_v2_pivot_saga.py",
+      "tests/test_v2_campaign_cli.py",
+      "tests/test_autonomous_v01_runner.py",
+      "tests/test_autonomous_v01_task_catalogue.py",
+      "tests/test_autonomous_v01_public_task_runner.py",
+      "tests/test_autonomous_v01_full_arm_series.py"
+    ],
+    "result": "246 passed in 31.11s"
+  },
+  "results": [
+    {
+      "candidate_sha256": "da9ec92b4eebae20b4a5f819409340b455cbafcbac8a014c435e994bc9c1908d",
+      "dev_cells": 1,
+      "dev_score": -1.0,
+      "image_id": "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8",
+      "status": "GRADED",
+      "task_id": "sketched-newton-cov-estimator",
+      "tier": "public_dev"
+    },
+    {
+      "candidate_sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+      "dev_cells": 4,
+      "dev_score": 3.3136,
+      "image_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+      "status": "GRADED",
+      "task_id": "sopcc-online-chance-constrained-policy",
+      "tier": "public_dev"
+    }
+  ],
+  "schema": "bl044-integrated-public-dev-evidence-v1"
+}

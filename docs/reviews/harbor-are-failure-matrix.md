@@ -93,3 +93,177 @@ bind the fixture actually selected for a fresh campaign.
 The Newton/SOPCC preparation can be checked offline. The controlled
 public DEV cycle remains blocked at the Docker image probe. Earlier
 reports and runtime descriptors were read in place.
+
+## Integrated checkout recheck · 29.11.2026 · `82b84306c3f96afad4a865fc86cd6cb95a79ad89`
+
+This section records the current integrated checkout result. It does not
+rewrite the historical run reports above. A fresh offline preflight against
+the twelve-task runtime returned `READY_NON_RPDI_DIAGNOSTIC`, with no
+blockers, using Harbor 0.25.0 and the current local Docker images. The
+preflight JSON is saved at
+[`evidence/bl044-preflight-82b8430.json`](evidence/bl044-preflight-82b8430.json).
+Its source-access disclosure still forbids claiming a pristine blind or
+independent holdout for ACT Tensor, CausalPFN, or HiCard.
+
+| Historical defect | Integrated-checkout evidence | Status |
+|---|---|---|
+| Missing candidate entrypoints (ACT Tensor, CausalPFN, HiCard) | `tests/test_autonomous_v01_runner.py::test_all_catalogue_candidates_exist_in_repository` and `tests/test_are_public_task_evaluator.py` pass; the complete focused profile below passes 246 tests. | PASS |
+| ZIP bundle decoded as JSON before pivot selection | `tests/test_v2_campaign_cli.py::test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection` passes with a real opaque ZIP bundle. | PASS |
+| CARPS setup failure with zero dispatch | The archived zero-dispatch audit remains bound to DB SHA-256 `5709bed76b1c8a54c0eb7e1c1fb68679dcf02285845b9a998088ae4cb8513a08`; it records zero reservations, jobs, events, and model turns but preserves no initiating setup exception. Later `PROTOCOL_REJECTED` evidence is a separate failure. | BLOCKED: original setup cause cannot be recovered or reproduced from retained evidence. |
+| CARPS external final assessment imports NumPy in the wrong interpreter | The later archived launcher used the Harbor interpreter; its checksum-verified CARPS receipt is `GRADED` for eight cells. The current Harbor environment has NumPy 2.1.3. The exact archived launcher/receipt and package proof remain the available end-to-end evidence; this checkout has no continuation scorer implementation to replay independently. | PASS for the archived interpreter-bound fix; current-checkout replay BLOCKED because the continuation scorer is outside this checkout. |
+| Label-risk aggregation differs from the public metric | The currently selected runtime fixture SHA-256 is `563349e3f3f75607aac21ed2c0f5b8219961bdbdc0635194137a5a1cad8d5f3d`; its aggregate declares `labelrisk_median_relative_squared_error`, field `median_relative_squared_error_ratio`, `MEDIAN`, `MINIMIZE`, matching the pinned backend. Runtime descriptor SHA-256: `e33b63a2fbd3fcd9959403574034b6b5306fe30497dc09fe4bda1a857559fa82`. | PASS for the pinned fixture's metric semantics. |
+| Shortest-CI fixture optimizes a different metric | The currently selected runtime fixture SHA-256 is `243fcda802333b9a5b4de2322757a538b9354373705c05d474f3d6dca5d424e2`; its DEV case declares `relative_interval_length`, field `metric`, `MINIMIZE`, and the public validation semantics `public_are.validation_score=relative_interval_length.lower_is_better.v1`. Runtime descriptor SHA-256: `ade2dd7685a45f4a312d092fc6dde2af3ca7b754114ae03bc979e91ace30b927`. | PASS for the pinned fixture's metric semantics. |
+| Newton/SOPCC Full optimization fails | Current safe runtime descriptors and overlays pass offline preflight. A fresh public DEV score of the checked-in Newton starter returned `GRADED`, one cell, `dev_score=-1.0`; SOPCC returned `GRADED`, four episodes, `dev_score=3.3136`. The image IDs matched the pins. For Newton, three actual independent-verifier runs were made with bounded live DEV scope. The initial fixture SHA-256 `7571c1e6f2a4b94ae19e499d9686558cb42d33c50ab7515680f1201094fc260` had 18 ZIP entries and omitted `public_dev_cli.py`; the second fixture SHA-256 `733ea5a984678e60eb6a97e4a5de4360547f636d54b200b1159d4f6e597ee633` was rebuilt from the current pinned inputs and includes 19 entries, including that file. Its genuine verifier rejected the proposed `metric`/`MINIMIZE` protocol against backend `task_score`/`MAXIMIZE`; attaching the existing public attestation in a third run did not approve the protocol because the numerical DEV/VALIDATION score mapping and comparison scope remain unestablished. The three attempts used 153,086 live model tokens total and created no Optimization child. | BLOCKED: no human choice can make the incorrect metric acceptable; the fixed two-tier contract requires an exact source-backed score mapping and a reviewed campaign comparison budget. DEV-only would require a new backend/fixture contract and explicit scope change. SOPCC has offline public DEV and overlay evidence only; no controlled model/verifier run or Optimization child was made. See the detailed packet at [`bl044-newton-protocol-decision-20261129.md`](bl044-newton-protocol-decision-20261129.md) and digests in [`evidence/bl044-newton-verifier-82b8430.json`](evidence/bl044-newton-verifier-82b8430.json). |
+
+The label-risk and shortest-CI PASS results establish compatibility of the
+selected pinned fixture metrics with their public backend semantics. They do
+not themselves grant campaign approval; no campaign was run with a mismatched
+fixture, and no new approval was asserted.
+
+### Reproduction at the integrated checkout
+
+The focused profile was run with the Harbor environment interpreter:
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q \
+  tests/test_autonomous_v01_harbor_trial_projects.py \
+  tests/test_protocol_review_binary_assets.py \
+  tests/test_are_carps_metric_contract.py \
+  tests/test_shortest_ci_runner.py \
+  tests/test_are_public_task_evaluator.py \
+  tests/test_are_public_fixture_builder.py \
+  tests/test_newton_paired_dev_contract.py \
+  tests/test_are_sopcc_runner.py \
+  tests/test_are_sopcc_fixture.py \
+  tests/test_are_safe_harbor_overlay.py \
+  tests/test_prepare_sketched_newton_job.py \
+  tests/test_pivot.py tests/test_v2_pivot_saga.py tests/test_v2_campaign_cli.py \
+  tests/test_autonomous_v01_runner.py \
+  tests/test_autonomous_v01_task_catalogue.py \
+  tests/test_autonomous_v01_public_task_runner.py \
+  tests/test_autonomous_v01_full_arm_series.py
+```
+
+Result: **246 passed in 31.11s**. The focused profile included fake-series
+archiving, candidate source pins, ZIP-before-pivot, fixture semantics,
+Newton/SOPCC runner and overlay checks. No implementation regression was
+reproduced in the integrated checkout, so no source-code fix was needed. The
+controlled Newton verifier runs exposed an input-fixture omission and then a
+separate rejected protocol; they did not create an Optimization child. The fresh preflight command was:
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python \
+  -m benchmarks.autonomous_v01.runner preflight \
+  --runtime-root /home/sonik/bananloop-benchmark-env/runs/bl044-safe-20261123/runtime \
+  --codex-auth-status 'Logged in using ChatGPT' \
+  --codex-version 'codex-cli 0.171.0' \
+  --out /tmp/bl044-current-preflight-82b8430.json
+```
+
+The output was `READY_NON_RPDI_DIAGNOSTIC`, `blockers=[]`,
+`harbor_started=false`, `live_models_started=false`.
+
+The public scorer checks, each limited to public DEV and using the pinned
+networkless task image, were:
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python \
+  -m benchmarks.autoresearchexam.public_dev_cli score \
+  --task-id sketched-newton-cov-estimator \
+  --candidate benchmarks/autoresearchexam/solutions/sketched_newton/estimator.py \
+  --source-task /home/sonik/bananloop-benchmark-env/sources/AutoResearchExam/sketched-newton-cov-estimator \
+  --image bananloop-are-newton-public-dev:1.1.0 \
+  --image-id sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8 \
+  --timeout-seconds 120
+
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python \
+  -m benchmarks.autoresearchexam.public_dev_cli score \
+  --task-id sopcc-online-chance-constrained-policy \
+  --candidate benchmarks/autoresearchexam/solutions/sopcc/policy.py \
+  --source-task /home/sonik/bananloop-benchmark-env/sources/AutoResearchExam/sopcc-online-chance-constrained-policy \
+  --image bananloop-are-sopcc-public-dev:2026-11-12 \
+  --image-id sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e \
+  --timeout-seconds 120
+```
+
+### Newton verifier follow-up
+
+The owner-authorized controlled run used the production `bananloop v2 explore`
+path with a real independent verifier, a four-call cap per run, and the pinned
+public-only Newton fixture. The first 18-entry fixture omitted
+`public_dev_cli.py` and was rejected as incomplete evaluator evidence. Rebuilding
+from the current source, public task and same observed MCP contract produced the
+19-entry fixture; the second verifier then rejected the proposed metric
+(`metric`/`MINIMIZE` versus bundled `task_score`/`MAXIMIZE`) and the lack of an
+authoritative public VALIDATION attestation. The bundle fix therefore did not
+authorize a campaign. No Harbor optimization, VALIDATION submission, or
+holdout access followed either rejection. Sanitized raw-output hashes, fixture
+and bundle digests, campaign IDs, exact decisions and live token totals are in
+[`evidence/bl044-newton-verifier-82b8430.json`](evidence/bl044-newton-verifier-82b8430.json).
+
+To reproduce the fixture correction, run the command below with the pinned
+source task and observed MCP contract extracted from the original public
+bundle; it writes only to a new output path:
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python \
+  -m benchmarks.autoresearchexam.build_sketched_newton_fixture \
+  --repo . \
+  --source-task /home/sonik/bananloop-benchmark-env/sources/AutoResearchExam/sketched-newton-cov-estimator \
+  --mcp-contract /home/sonik/bananloop-benchmark-env/runs/bl044-newton-controlled-dev-20261129/rebuilt/public-mcp-contract.json \
+  --dev-image bananloop-are-newton-public-dev:1.1.0 \
+  --dev-image-id sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8 \
+  --out /home/sonik/bananloop-benchmark-env/runs/bl044-newton-controlled-dev-20261129/rebuilt/benchmark-public-dev-fixture.json
+```
+
+The following is the bounded production verifier command used with that
+rebuilt fixture (the first run used the initial fixture path and its own fresh
+state directory/request ID):
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python \
+  -m bananloop.cli v2 explore \
+  --repo /home/sonik/bananloop-benchmark-env/runs/bl044-newton-controlled-dev-20261129/repo \
+  --state-dir /home/sonik/bananloop-benchmark-env/runs/bl044-newton-controlled-dev-20261129/rebuilt/state \
+  --request-id bl044-newton-rebuilt-fixture-20261129 \
+  --goal 'Explore the public Newton DEV diagnostic; allow at most one single-file proposal and require the independent verifier before any optimization.' \
+  --read-path benchmarks/autoresearchexam/solutions/sketched_newton/estimator.py \
+  --read-path .benchmark-task-instruction.md \
+  --optimization-write-path benchmarks/autoresearchexam/solutions/sketched_newton/estimator.py \
+  --benchmark-auto-pivot \
+  --evaluator-fixture /home/sonik/bananloop-benchmark-env/runs/bl044-newton-controlled-dev-20261129/rebuilt/benchmark-public-dev-fixture.json \
+  --model gpt-6-luna --max-agent-calls 4 --max-evaluator-calls 16 \
+  --max-model-tokens 100000 --max-iterations 1 \
+  --max-candidate-iterations 1 --deadline-seconds 300 \
+  --approve-up-to-calls 4 --timeout-seconds 120
+```
+
+The first verifier attempts lacked the review attestation because the supported
+CLI option was not supplied; the pinned public attestation already exists. It was
+passed in the third run, but does not prove numeric identity between validation
+reward and the DEV negative-error score, and the verifier still rejected the
+comparison scope. The fixed two-tier fixture cannot be converted to DEV-only by
+choice alone; that requires a new backend/fixture contract and updated approval. No
+approved BL-054 child can be reused for Newton or SOPCC: the available children
+are frozen to `shortest-valid-ci-l2-ece`, fixture
+`243fcda802333b9a5b4de2322757a538b9354373705c05d474f3d6dca5d424e2`, and the
+write path `benchmarks/autoresearchexam/solutions/shortest_valid_ci/interval.py`.
+The normal v2 path needs no external child; it creates a child only after
+protocol approval. SOPCC's public DEV scorer and overlay were prepared in
+parallel offline, but no live verifier run was attempted for SOPCC. If a
+separately approved child is used with the Newton job-preparation helper, its
+contract requires `state/campaigns/<newton-child-id>/campaign.sqlite3`, the
+matching `role-registry.json` and digest, an approved
+`evaluation.approval_digest`, and the pinned task source, evaluator fixture,
+and overlay index; the rejected Newton parents above do not satisfy this
+contract. Newton and SOPCC offline preparation can proceed independently.
+
+Both standalone public DEV scorer commands returned `GRADED`; those scorer
+calls used no model and no public VALIDATION submission. Three production
+verifier runs used **6 live model calls and 153,086 tokens** total; all returned
+`PROTOCOL_REJECTED` before any Harbor Optimization or public VALIDATION
+submission. No holdout cases or scores were accessed, and no campaign fixture
+was approved. A broad diagnostic text search did match local `are-grader-ctx`
+source files; it returned implementation text only, which was excluded from the
+metric analysis and evidence. The access-boundary incident and scope limit are
+documented in [`bl044-newton-protocol-decision-20261129.md`](bl044-newton-protocol-decision-20261129.md).

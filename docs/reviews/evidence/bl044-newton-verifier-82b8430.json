@@ -1,0 +1,118 @@
+{
+  "schema": "bl044.newton-controlled-dev-evidence.v1",
+  "source_head": "82b84306c3f96afad4a865fc86cd6cb95a79ad89",
+  "effective_source_commit": "72035e797dc98253e04801b1b95b72bf16293346",
+  "task": "sketched-newton-cov-estimator",
+  "tier_scope": [
+    "public DEV",
+    "public VALIDATION"
+  ],
+  "blind_holdout_accessed": false,
+  "runs": [
+    {
+      "request_id": "bl044-newton-controlled-dev-20261129",
+      "campaign_id": "c-b28d1953538693dfe52d70ed1a4350ad",
+      "campaign_spec_sha256": "d0e0896528e30c6f6a9339ee9df6d98b0ae331eb7946b596f92e13fb3f035515",
+      "fixture_sha256": "7571c1e6f2a4b94ae19e499d9686558cb42d33c50ab75156830f1201094fc260",
+      "bundle_sha256": "969b8e69ff903c74c2fd56acff5878ea915d7aec312cd4e81535e607ccefc2ad",
+      "bundle_entry_count": 18,
+      "bundle_missing_entry": "public_dev_cli.py",
+      "decision": "REJECT",
+      "verifier_job_id": "verify-0b72017c5f86d5a141b8c30fba41d559c059c982",
+      "proposal_digest": "d50a1fc604ed452ff43cc58f1fb192ba015e01442a1825f49cd77d32c8a0ea66",
+      "reason": "Registered inventory reports exact-entry-set mismatch and missing public_dev_cli.py although goal claims it is present.",
+      "model_calls": 2,
+      "tokens": {
+        "input": 48344,
+        "output": 1531,
+        "total": 49875
+      },
+      "stdout_sha256": "7584a1a1865e9ea6c0b54f8fb155a2c63a386ff75a0c3192bcf106d184a28a6d",
+      "artifacts_dir": "/home/sonik/bananloop-benchmark-env/runs/bl044-newton-controlled-dev-20261129"
+    },
+    {
+      "request_id": "bl044-newton-rebuilt-fixture-20261129",
+      "campaign_id": "c-15bb509ce46d8b19e60d697c4c948eed",
+      "campaign_spec_sha256": "40975378e217e7ddbd6d95bc770fd26ac6a73909825462f6d5d363e9cadeeec8",
+      "fixture_sha256": "733ea5a984678e60eb6a97e4a5de4360547f636d54b200b1159d4f6e597ee633",
+      "bundle_sha256": "4133214a9fd67f2c98fece31359d77fe49c157a61b7fa200789a1330707d0611",
+      "bundle_entry_count": 19,
+      "bundle_includes_entry": "public_dev_cli.py",
+      "decision": "REJECT",
+      "verifier_job_id": "verify-f2e1cf1fb7481bc00e69cc7476c46752619f12fc",
+      "proposal_digest": "774576817ceb44bda072a9e1e36ca814eb78720d0b9773a0022f451d75f26670",
+      "reason": "Proposed protocol states metric=metric, MINIMIZE, MEAN while the bundled backend states task_score, MAXIMIZE, MEAN; public_attestations is empty for externally trusted VALIDATION semantics.",
+      "model_calls": 2,
+      "tokens": {
+        "input": 49772,
+        "output": 1532,
+        "total": 51304
+      },
+      "stdout_sha256": "febd6dc1647138e375509c8d9e50fe422a6d606f40361bbb175e2a970f7075d5",
+      "artifacts_dir": "/home/sonik/bananloop-benchmark-env/runs/bl044-newton-controlled-dev-20261129/rebuilt"
+    },
+    {
+      "request_id": "bl044-newton-attested-review-20261129",
+      "campaign_id": "c-97cd1910a6a7dddc8d204d251012efce",
+      "campaign_spec_sha256": "fefc9795e2b989a20e704c7fc6159570d37341aa434dfd74702cf109e1deb333",
+      "fixture_sha256": "733ea5a984678e60eb6a97e4a5de4360547f636d54b200b1159d4f6e597ee633",
+      "attestation_sha256": "00bf1d2b819a86e271fec6b70ae43c76b8fe69d62d260f61778880101db2058f",
+      "decision": "REJECT",
+      "verifier_job_id": "verify-eec7379b0df9fe1e851464a68a48c33ffe7915b1",
+      "proposal_digest": "ba3db121ed6bd7382ad37896a0188ef0080115d05b63251d32436973cd62a1df",
+      "reason": "Pinned attestation was staged successfully. Verifier reports DEV negative absolute relative error and VALIDATION public reward are not proven numerically equivalent to one task_score transform; it also rejects fair comparison for the one-candidate campaign cap.",
+      "review_evidence_digests": [
+        "00bf1d2b819a86e271fec6b70ae43c76b8fe69d62d260f61778880101db2058f"
+      ],
+      "model_calls": 2,
+      "tokens": {
+        "input": 50459,
+        "output": 1448,
+        "total": 51907
+      },
+      "stdout_sha256": "a089215939f5266df2551247185d06b0d386af2cecb68e0c829bcd09e0dd1485",
+      "artifacts_dir": "/home/sonik/bananloop-benchmark-env/runs/bl044-newton-controlled-dev-20261129/attested"
+    }
+  ],
+  "combined_live_usage": {
+    "calls": 6,
+    "input_tokens": 148575,
+    "output_tokens": 4511,
+    "total_tokens": 153086
+  },
+  "fixture_variants": {
+    "initial": "SHA 7571c1e6f2a4b94ae19e499d9686558cb42d33c50ab75156830f1201094fc260; 18 entries; missing public_dev_cli.py; rejected for incomplete evaluator evidence.",
+    "rebuilt": "SHA 733ea5a984678e60eb6a97e4a5de4360547f636d54b200b1159d4f6e597ee633; 19 entries, includes public_dev_cli.py; same task, metric and DEV/VALIDATION scope; rejected because the generated protocol summary disagrees on metric and carries no public attestation."
+  },
+  "remaining_human_decision": {
+    "needed": "Only if BL-044 scope is to change; no user choice is needed for the fixed task_score/MAXIMIZE semantics.",
+    "choice": "Either keep the pinned DEV+VALIDATION scope and obtain authoritative public evidence for numeric validation reward mapping plus a reviewed candidate budget, or amend the task acceptance to DEV-only and commission a new one-tier backend/fixture contract. Otherwise retain BLOCKED.",
+    "consequence": "The existing two-tier fixture and current attestation cannot be relabeled as DEV-only or treated as proof of numeric metric equivalence. Any new scope requires a new fixture/spec digest and genuine verifier review."
+  },
+  "pinned_newton_attestation": {
+    "path": "benchmarks/autoresearchexam/public-evaluator-attestations/sketched-newton-cov-estimator.json",
+    "sha256": "00bf1d2b819a86e271fec6b70ae43c76b8fe69d62d260f61778880101db2058f",
+    "source_instruction_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+    "scope_limits": [
+      "supports public validation trust boundary",
+      "explicitly does not claim cryptographic proof of server implementation or split enforcement",
+      "does not establish numeric identity between public reward and the local negative-error metric"
+    ],
+    "normal_cli_flag": "--protocol-review-attestation benchmarks/autoresearchexam/public-evaluator-attestations/sketched-newton-cov-estimator.json"
+  },
+  "metric_contract_source": {
+    "task_instruction_path": "benchmarks/autoresearchexam/public-task-material/selected/sketched-newton-cov-estimator/instruction.md",
+    "task_instruction_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+    "backend_path": "benchmarks/autoresearchexam/sketched_newton_runner.py",
+    "backend_sha256": "f8afc7041f5d89cbf7c780cb6c9c778c3ce22708acfcaf4c93fd2486c0ad6509",
+    "builder_path": "benchmarks/autoresearchexam/build_sketched_newton_fixture.py",
+    "builder_sha256": "fbcdf7b624de944fe15e60b2b10a25be742d6057cb5ff6ce11d4abb47142d854",
+    "task_public_metric": "mean absolute relative error; lower is better; each lower metric earns more reward",
+    "local_dev_contract": "task_score = -absolute_relative_variance_error; task_score MAXIMIZE; aggregate MEAN",
+    "validation_scope": "public endpoint yields higher-is-better task reward; no authoritative numeric transform to local negative-error score is present in the bound attestation"
+  },
+  "variant_consequences": {
+    "dev_only": "Not an option on the current frozen fixture: it contains DEV and VALIDATION and the Newton runner/backend binds both. It requires a new builder/backend contract, new fixture digest/spec, and explicit acceptance that VALIDATION coverage is dropped.",
+    "two_tier": "Current pinned public fixture remains 733ea5a984678e60eb6a97e4a5de4360547f636d54b200b1159d4f6e597ee633 and bundle 4133214a9fd67f2c98fece31359d77fe49c157a61b7fa200789a1330707d0611. Continue only after a source-backed exact score mapping and campaign comparison budget are established; correcting the manifest to task_score/MAXIMIZE is a technical requirement, not an owner choice."
+  }
+}
