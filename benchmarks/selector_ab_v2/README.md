@@ -37,3 +37,23 @@ python -m pytest tests/test_selector_report.py tests/test_selector_preregistrati
 ```
 
 This command validates saved data only. It does not start models or evaluators.
+
+## Current runtime gate
+
+The container build context is this directory, because the Dockerfile copies
+the checked-in campaign context and the preflight files together:
+
+```sh
+docker build -f docker_context/Dockerfile -t bananloop-selector-ab:local .
+docker image inspect bananloop-selector-ab:local --format '{{.Id}}'
+```
+
+Use the inspected digest to prepare a READY run manifest, then launch by that
+digest rather than by the build tag. Mount the READY pin manifest read-only at
+`/run/selector/runtime-pins.json`. The entrypoint takes `seed arm ordinal`
+(for example `503 llm 1`) and runs the fail-closed preflight before `init` or
+`run`. It also requires `BANANLOOP_RUNTIME_OBSERVED_JSON` from the host
+launcher; the preflight itself hashes the evaluator/dataset files and checks
+the actual ordered init arguments and installed Codex CLI version. The checked
+in `runtime-pins.json` is intentionally BLOCKED until the provider revision SHA
+is available; it must not be used to launch a model.

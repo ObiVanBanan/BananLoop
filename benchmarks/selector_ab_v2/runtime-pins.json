@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "status": "BLOCKED",
+  "codex_cli_version": "codex-cli 0.165.0",
+  "model": {
+    "provider": "openai-codex",
+    "id": "gpt-6-luna",
+    "revision_sha256": null,
+    "reasoning_effort": "medium"
+  },
+  "evaluator": {
+    "sha256": "8311cb1a34196e3b97282f5bfea3b1a63a93d2a482591bc610f1c03b447030eb"
+  },
+  "dataset": {
+    "TASK.md": "03d5b78aac838ddcef46428817dabdc5e1fa23029f8f34cefbd7eb4bada008d7",
+    "evaluator.py": "8311cb1a34196e3b97282f5bfea3b1a63a93d2a482591bc610f1c03b447030eb",
+    "README.md": "f685ec24af2742b45e989453ce76c99cf88484de665ddae910aab32e008c4b5c",
+    "matcher.py": "9483c9a49f983c94d273d2f71b663c1a84d54d3fd574b8da44de1c86aed2800d",
+    "frozen_portfolio.json": "aa45e0793f7ce48c561b0c9fc36f8d494afd74301deeb4c5324710dbe9414617",
+    "agent-profiles.toml": "c56f00804d5ed27b16456905fd34ce0f918efb324a3bee41ff368dc866ada464"
+  },
+  "image": {
+    "id": "sha256:62ecdf2507c72e6fb5ef5646f114d2ad5b48c1619476e6d35ec6d874912041ec"
+  },
+  "flags": [
+    "init",
+    "--repo",
+    "/work/repo",
+    "--state-dir",
+    "/work/state",
+    "--goal",
+    "Read TASK.md and improve analog matching on DEV",
+    "--eval-cmd",
+    "python evaluator.py",
+    "--metric",
+    "quality",
+    "--direction",
+    "maximize",
+    "--target",
+    "0.99",
+    "--min-improvement",
+    "0.02",
+    "--check",
+    "cases_valid",
+    "--editable",
+    "matcher.py",
+    "--protect",
+    "evaluator.py",
+    "--eval-asset",
+    "evaluator.py",
+    "--agent-hide",
+    "evaluator.py",
+    "--agent",
+    "codex",
+    "--model",
+    "gpt-6-luna",
+    "--agent-profiles",
+    "/opt/agent-profiles.toml",
+    "--codex-arg=--ignore-user-config",
+    "--codex-arg=--disable",
+    "--codex-arg=multi_agent",
+    "--selector-mode",
+    "{arm}",
+    "--frozen-portfolio",
+    "/opt/frozen_portfolio.json",
+    "--replicate-label",
+    "{seed}",
+    "--max-experiments",
+    "1",
+    "--max-attempts",
+    "2",
+    "--max-agent-calls",
+    "2",
+    "--max-evaluator-calls",
+    "2",
+    "--evaluator-timeout-seconds",
+    "10",
+    "--deadline-seconds",
+    "1200",
+    "--plateau",
+    "1"
+  ],
+  "seeds": [
+    503,
+    607,
+    709,
+    811,
+    919
+  ],
+  "arm_order_by_seed": {
+    "503": [
+      "llm",
+      "deterministic"
+    ],
+    "607": [
+      "deterministic",
+      "llm"
+    ],
+    "709": [
+      "deterministic",
+      "llm"
+    ],
+    "811": [
+      "llm",
+      "deterministic"
+    ],
+    "919": [
+      "deterministic",
+      "llm"
+    ]
+  },
+  "blockers": [
+    "provider/runtime metadata does not expose an immutable model revision SHA"
+  ],
+  "dataset_paths": {
+    "TASK.md": "/opt/bananloop/examples/calibration/mini_matcher/TASK.md",
+    "evaluator.py": "/opt/bananloop/examples/calibration/mini_matcher/evaluator.py",
+    "README.md": "/opt/bananloop/examples/calibration/mini_matcher/README.md",
+    "matcher.py": "/opt/bananloop/examples/calibration/mini_matcher/matcher.py",
+    "frozen_portfolio.json": "/opt/frozen_portfolio.json",
+    "agent-profiles.toml": "/opt/agent-profiles.toml"
+  }
+}

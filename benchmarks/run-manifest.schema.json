@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://bananloop.dev/schemas/selector-run-manifest-v1.json",
+  "title": "BananLoop selector run manifest",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "status",
+    "model",
+    "evaluator",
+    "dataset",
+    "dataset_paths",
+    "image",
+    "flags",
+    "seeds",
+    "arm_order_by_seed",
+    "codex_cli_version"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "status": {"enum": ["READY", "BLOCKED"]},
+    "model": {
+      "type": "object",
+      "required": ["provider", "id", "revision_sha256", "reasoning_effort"],
+      "properties": {
+        "provider": {"type": "string", "minLength": 1},
+        "id": {"type": "string", "minLength": 1},
+        "revision_sha256": {"$ref": "#/$defs/sha256"},
+        "reasoning_effort": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "evaluator": {
+      "type": "object",
+      "required": ["sha256"],
+      "properties": {"sha256": {"$ref": "#/$defs/sha256"}},
+      "additionalProperties": false
+    },
+    "dataset": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"$ref": "#/$defs/sha256"}
+    },
+    "dataset_paths": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"type": "string", "minLength": 1}
+    },
+    "image": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {"id": {"$ref": "#/$defs/sha256"}},
+      "additionalProperties": false
+    },
+    "flags": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "seeds": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "integer"}
+    },
+    "arm_order_by_seed": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "oneOf": [
+          {"const": ["llm", "deterministic"]},
+          {"const": ["deterministic", "llm"]}
+        ]
+      }
+    },
+    "codex_cli_version": {"type": "string", "minLength": 1},
+    "blockers": {"type": "array", "items": {"type": "string"}}
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^(sha256:)?[0-9a-f]{64}$"}
+  }
+}
