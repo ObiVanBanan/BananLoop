@@ -283,6 +283,17 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
     return True
 
 
+def shortest_ci_timeout_guidance() -> str:
+    """Bind the protocol timeout to the pinned 768-call public DEV workload."""
+    return (
+        " Set timeout_seconds=300 for the shortest-CI evaluator wall timeout: "
+        "the pinned DEV aggregate evaluates 24 settings with 32 replications each "
+        "(768 candidate subprocess calls). Keep the pinned 2-second per-candidate "
+        "call timeout; it is not the evaluator wall timeout. The shared campaign "
+        "deadline remains authoritative and clips available evaluator time."
+    )
+
+
 def _implementation_gates() -> dict[str, bool]:
     """Check for linked implementation surfaces required before READY is possible."""
     if str(ROOT) not in sys.path:
@@ -1528,6 +1539,8 @@ class BananLoopFullBackend:
         if adapter["adapter_id"] == "carps-public-v1":
             goal += (" Set timeout_seconds=300 for the CARPS protocol. The eight Docker "
                      "evaluations share a 180-second panel budget, with remaining time for cleanup.")
+        if adapter["adapter_id"] == "shortest-ci-public-v1":
+            goal += shortest_ci_timeout_guidance()
         if adapter["adapter_id"] == "cpu-llm-public-v1":
             goal += (" Set timeout_seconds=1800 for CPU LLM DEV. One evaluator run includes "
                      "both pinned timing draws, their median speedup and the 99% token-agreement "

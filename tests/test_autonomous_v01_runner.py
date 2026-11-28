@@ -27,6 +27,7 @@ from benchmarks.autonomous_v01.runner import (
     offline_preflight,
     parse_codex_jsonl_usage,
     run_fake_series,
+    shortest_ci_timeout_guidance,
 )
 from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
@@ -214,6 +215,14 @@ def test_live_e2e_exports_checked_out_agent_modules_to_harbor():
     assert result.split(os.pathsep) == [
         str(checkout.resolve() / "src"), str(checkout.resolve()), "/opt/extra",
     ]
+
+
+def test_shortest_ci_goal_distinguishes_candidate_and_evaluator_timeouts():
+    guidance = shortest_ci_timeout_guidance()
+    assert "timeout_seconds=300" in guidance
+    assert "24 settings with 32 replications each (768 candidate subprocess calls)" in guidance
+    assert "2-second per-candidate call timeout" in guidance
+    assert "shared campaign deadline remains authoritative" in guidance
 
 
 def test_usage_ledger_is_observational_and_does_not_enforce_a_call_cap(tmp_path):
