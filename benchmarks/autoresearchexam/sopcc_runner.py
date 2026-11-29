@@ -16,7 +16,7 @@ from bananloop.trusted_evaluator import (
     _manifest_from_bytes,
 )
 
-from .optimization_runner import AREPublicEvaluatorRunner
+from .optimization_runner import AREPublicEvaluatorRunner, DEV_CLEANUP_RESERVE_SECONDS
 from .public_mcp_contract import validate_public_mcp_contract
 from .public_sopcc_dev import run_public_sopcc_dev
 
@@ -42,11 +42,13 @@ def normalize_sopcc_dev_result(result: Mapping[str, Any]) -> dict[str, Any]:
 
 def evaluate_sopcc_public_dev(
     candidate: bytes, *, image: str, expected_image_id: str, timeout_seconds: int,
+    cleanup_reserve_seconds: int = DEV_CLEANUP_RESERVE_SECONDS,
 ) -> dict[str, Any]:
     """Run and normalize the exact public SOPCC DEV path used by the backend."""
     raw = run_public_sopcc_dev(
         candidate, image=image, expected_image_id=expected_image_id,
         timeout_seconds=timeout_seconds,
+        cleanup_reserve_seconds=cleanup_reserve_seconds,
         draws=(0,), instances_per_draw=1, episodes_per_instance=4, workers=1,
     )
     return normalize_sopcc_dev_result(raw)
@@ -85,7 +87,7 @@ class AREPublicSOPCCEvaluatorRunner(AREPublicEvaluatorRunner):
         if kwargs.get("evaluate_dev") is None:
             kwargs["evaluate_dev"] = lambda candidate, timeout: evaluate_sopcc_public_dev(
                 candidate, image=image, expected_image_id=image_id,
-                timeout_seconds=timeout,
+                timeout_seconds=timeout, cleanup_reserve_seconds=0,
             )
         super().__init__(
             dev_image=image, dev_image_id=image_id,

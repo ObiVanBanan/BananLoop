@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from benchmarks.autoresearchexam.public_devkit import PublicDevkitError, run_public_devkit
@@ -124,6 +126,69 @@ def test_dev_container_timeout_explicitly_kills_container_and_cli(monkeypatch):
             timeout_seconds=1,
         )
     assert stopped == [("docker", "are-test")]
+
+
+def test_dev_cli_wait_timeout_after_eof_is_typed_and_cleans_up(monkeypatch):
+    stopped = []
+
+    class FakeStdout:
+        def fileno(self):
+            return 92
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = None
+        terminated = False
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.terminated = True
+            self.returncode = -15
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(["docker", "run"], timeout, output=b"raw output")
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    process = FakeProcess()
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.subprocess.Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.time.monotonic",
+        lambda: 10.0,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.select.select",
+        lambda *_args, **_kwargs: ([92], [], []),
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.os.read", lambda *_args: b"",
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda docker, name: stopped.append((docker, name)),
+    )
+
+    with pytest.raises(PublicDevkitError) as raised:
+        _run_bounded_container(
+            ["docker", "run"], docker_binary="docker", container_name="are-eof-timeout",
+            timeout_seconds=1,
+        )
+    assert raised.value.__class__.__name__ == "PublicDevkitTimeoutError"
+    assert raised.value.safe_category == "public_dev_timeout"
+    assert "raw output" not in str(raised.value)
+    assert process.terminated
+    assert stopped == [("docker", "are-eof-timeout")]
 
 
 def test_dev_container_output_is_bounded_and_stopped(monkeypatch):

@@ -29,6 +29,10 @@ class PublicDevkitError(RuntimeError):
 class PublicDevkitTimeoutError(PublicDevkitError):
     """The bounded public DEV process exceeded its assigned execution budget."""
 
+    def __init__(self):
+        self.safe_category = "public_dev_timeout"
+        super().__init__("public ARE DEV container timed out")
+
 
 def run_public_devkit(
     candidate: bytes,
@@ -129,7 +133,7 @@ def _run_bounded_container(
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise PublicDevkitTimeoutError("public ARE DEV container timed out")
+                raise PublicDevkitTimeoutError()
             readable, _, _ = select.select([fd], [], [], min(remaining, 0.25))
             if readable:
                 chunk = os.read(fd, min(65536, _MAX_STDOUT_BYTES + 1 - len(output)))
@@ -141,7 +145,10 @@ def _run_bounded_container(
             elif process.poll() is not None:
                 # Keep draining until EOF after the CLI has exited.
                 continue
-        returncode = process.wait(timeout=max(1, min(10, deadline - time.monotonic())))
+        try:
+            returncode = process.wait(timeout=max(1, min(10, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            raise PublicDevkitTimeoutError() from None
         if returncode != 0:
             _stop_container(docker_binary, container_name)
             return None

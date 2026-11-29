@@ -23,6 +23,9 @@ from bananloop.trusted_evaluator import (
 )
 
 from .public_grader import PublicAREGrader, PublicGraderError
+from .public_devkit import PublicDevkitTimeoutError
+
+DEV_CLEANUP_RESERVE_SECONDS = 25
 
 
 class AREPublicEvaluatorRunner:
@@ -158,18 +161,21 @@ class AREPublicEvaluatorRunner:
             self._validate_aggregate_case(
                 manifest.cases, case_inputs, tier="dev",
             )
-            # The task-specific callback owns any cleanup reserve. Pass it the
-            # full remaining campaign budget so it can preserve its own bounded
-            # cleanup time while enforcing its absolute callback deadline.
+            # The shared runner owns the cleanup reserve for every DEV adapter.
+            # Callback timeouts remain callback-compatible (integer seconds,
+            # including image inspection and container execution).
             remaining = int(self.deadline_epoch - self.clock())
-            if remaining <= 0:
+            callback_budget = remaining - DEV_CLEANUP_RESERVE_SECONDS
+            if callback_budget <= 0:
                 raise PublicGraderError("campaign deadline expired before public DEV dispatch")
             try:
                 response = self.evaluate_dev(
-                    candidate, min(3600, remaining),
+                    candidate, min(3600, callback_budget),
                 )
             except TrustedPublicEvaluatorFailure:
                 raise
+            except PublicDevkitTimeoutError:
+                raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT") from None
             except Exception:
                 raise TrustedEvaluatorError("public ARE DEV evaluation failed; details withheld") from None
             if not isinstance(response, Mapping) or response.get("status") != "GRADED":

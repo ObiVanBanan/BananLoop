@@ -150,6 +150,7 @@ def test_sopcc_runner_default_dev_path_runs_and_normalizes_public_result(monkeyp
         "image": runner.default_dev_image,
         "expected_image_id": runner.default_dev_image_id,
         "timeout_seconds": 120,
+        "cleanup_reserve_seconds": 0,
         "draws": (0,), "instances_per_draw": 1,
         "episodes_per_instance": 4, "workers": 1,
     })]
@@ -310,8 +311,9 @@ def test_sopcc_dev_runs_through_trusted_evaluator_runner_contract(tmp_path, monk
     assert result["cases"][0]["metrics"] == {"sopcc_score": 3.3136}
     assert result["diagnostics"] == {"split": "public_dev"}
 
-    runner.clock = lambda: 153.311
-    with pytest.raises(PublicGraderError, match="deadline expired before public DEV evaluation"):
+    clock_values = iter((100.0, 153.311))
+    runner.clock = lambda: next(clock_values)
+    with pytest.raises(PublicGraderError, match="deadline expired before public DEV dispatch"):
         runner.run(
             protocol=protocol, approval_digest="2" * 64, campaign_id="c-sopcc",
             spec_hash="3" * 64, candidate_snapshot_id="4" * 40,

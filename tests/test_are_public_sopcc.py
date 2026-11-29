@@ -30,6 +30,7 @@ def _patch_docker(monkeypatch, stdout: str) -> None:
 
 def test_public_sopcc_runner_returns_only_frozen_aggregate(monkeypatch):
     _patch_docker(monkeypatch, _stdout())
+    monkeypatch.setattr(public_sopcc_dev.time, "monotonic", lambda: 10.0)
     timeouts = []
     monkeypatch.setattr(
         public_sopcc_dev, "_run_bounded_container",
@@ -44,7 +45,7 @@ def test_public_sopcc_runner_returns_only_frozen_aggregate(monkeypatch):
         "failure_rate": 0.0, "delivered_reward_sd": 2.346, "draws": [0],
         "instances_per_draw": 1, "episodes_per_instance": 4, "episodes": 4,
     }
-    assert len(timeouts) == 1 and 0 < timeouts[0] <= 35
+    assert len(timeouts) == 1 and timeouts[0] == 35
 
 
 def test_public_sopcc_runner_reserves_cleanup_inside_callback_timeout(monkeypatch):

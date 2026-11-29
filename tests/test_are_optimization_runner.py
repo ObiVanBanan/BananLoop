@@ -15,6 +15,7 @@ from bananloop.trusted_evaluator import _case_protocol_digest
 from bananloop.v2_optimization_cli import V2OptimizationCLIError, _task_request_timeout
 from benchmarks.autoresearchexam.optimization_runner import AREPublicEvaluatorRunner
 from benchmarks.autoresearchexam.public_grader import PublicAREGrader, PublicGraderError
+from benchmarks.autoresearchexam import public_devkit
 
 
 def _bundle(task_id="are-task", version="1.1.0", contract_sha="f" * 64,
@@ -258,7 +259,7 @@ def test_public_runner_refuses_holdout_and_unpinned_backend(tmp_path):
         runner.run(**{**kwargs, "protocol": wrong_backend}, tier="validation")
 
 
-def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(tmp_path):
+def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(tmp_path, monkeypatch):
     protocol, _ = _protocol_and_manifest()
     bundle = _bundle()
     dev_input = AREPublicEvaluatorRunner.aggregate_case_input(
@@ -284,18 +285,34 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
             if item.tier == "dev" else item for item in protocol.tiers
         ),
     })
-    calls = []
+    docker_calls = []
+    def fake_inspect(argv, **kwargs):
+        docker_calls.append((argv, kwargs))
+        return type("Result", (), {
+            "returncode": 0, "stdout": AREPublicEvaluatorRunner.default_dev_image_id + "\n",
+        })()
+    def fake_container(argv, **kwargs):
+        docker_calls.append((argv, kwargs))
+        return "panel mean over 42 cells: 0.12\n"
+    monkeypatch.setattr(public_devkit.subprocess, "run", fake_inspect)
+    monkeypatch.setattr(public_devkit, "_run_bounded_container", fake_container)
+    monkeypatch.setattr(public_devkit.time, "monotonic", lambda: 100.0)
     runner = AREPublicEvaluatorRunner(
         grader=PublicAREGrader(
             tmp_path / "ledger.sqlite3", task_id="are-task", contract_sha256="f" * 64,
             call_tool=lambda *_: pytest.fail("DEV must not contact the grader"),
+            deadline_epoch=153.311,
+            clock=lambda: 100.0,
         ),
         publish_candidate=lambda _: pytest.fail("DEV must not upload to the Harbor grader"),
         task_id="are-task", task_version="1.1.0", contract_sha256="f" * 64,
         candidate_path="benchmarks/autoresearchexam/solutions/impute.py",
-        evaluate_dev=lambda candidate, timeout: calls.append((candidate, timeout)) or {
-            "status": "GRADED", "dev_score": 0.12, "dev_cells": 42,
-        },
+        evaluate_dev=lambda candidate, timeout: public_devkit.run_public_devkit(
+            candidate, image=AREPublicEvaluatorRunner.default_dev_image,
+            expected_image_id=AREPublicEvaluatorRunner.default_dev_image_id,
+            timeout_seconds=timeout,
+        ),
+        clock=lambda: 100.0,
     )
     result = runner.run(
         protocol=protocol, approval_digest="2" * 64, campaign_id="c-1",
@@ -308,8 +325,8 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
     assert result.tier == "dev"
     assert payload["metrics"]["imputation_r2"]["value"] == 0.12
     assert payload["diagnostics"]["split"] == "public_dev"
-    assert len(calls) == 1 and calls[0][0] == b"candidate"
-    assert calls[0][1] <= 3600
+    assert docker_calls[0][1]["timeout"] == 20
+    assert docker_calls[1][1]["timeout_seconds"] == 28
 
 
 def test_dev_rejects_changed_frozen_input_without_running_container(tmp_path):

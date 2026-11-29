@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
 
+from .optimization_runner import DEV_CLEANUP_RESERVE_SECONDS
 from .public_devkit import (
     PublicDevkitError, PublicDevkitTimeoutError, _run_bounded_container, _stop_container,
 )
@@ -37,7 +38,6 @@ _SUMMARY = re.compile(
     r"= (?P<total>[0-9]+) episodes$"
 )
 _MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
-_CLEANUP_RESERVE_SECONDS = 25
 
 
 class PublicSOPCCError(RuntimeError):
@@ -55,6 +55,7 @@ def run_public_sopcc_dev(
     episodes_per_instance: int = 4,
     workers: int = 1,
     docker_binary: str = "docker",
+    cleanup_reserve_seconds: int = DEV_CLEANUP_RESERVE_SECONDS,
 ) -> dict[str, Any]:
     """Evaluate a SOPCC ``policy.py`` with the task's public DEV harness.
 
@@ -69,6 +70,10 @@ def run_public_sopcc_dev(
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int)
             or not 1 <= timeout_seconds <= 3600):
         raise PublicSOPCCError("public SOPCC DEV timeout must be between 1 and 3600 seconds")
+    if (isinstance(cleanup_reserve_seconds, bool)
+            or not isinstance(cleanup_reserve_seconds, int)
+            or not 0 <= cleanup_reserve_seconds <= DEV_CLEANUP_RESERVE_SECONDS):
+        raise PublicSOPCCError("cleanup reserve must be between 0 and 25 seconds")
     if (not isinstance(draws, tuple) or not draws or len(draws) > 4
             or any(type(draw) is not int or not 0 <= draw <= 3 for draw in draws)
             or len(set(draws)) != len(draws)):
@@ -82,7 +87,7 @@ def run_public_sopcc_dev(
 
     started = time.monotonic()
     callback_deadline = started + timeout_seconds
-    execution_deadline = callback_deadline - _CLEANUP_RESERVE_SECONDS
+    execution_deadline = callback_deadline - cleanup_reserve_seconds
     inspection_budget = execution_deadline - time.monotonic()
     if inspection_budget < 1:
         raise PublicSOPCCError("public SOPCC DEV timeout cannot fund bounded cleanup")
