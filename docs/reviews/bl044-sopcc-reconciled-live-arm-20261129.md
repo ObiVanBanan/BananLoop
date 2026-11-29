@@ -1,7 +1,7 @@
 # BL-044 · SOPCC arm on reconciled BL-054 source
 
 **Reconciled source commit:** `3691aed301025745baf2ed43a02f654b9afb5047`.  
-**BL-054 source:** `46f1f480767eb29b2d8c8992cad47c51b1473c92` (unchanged).  
+**BL-054 source used for merge/run:** `46f1f480767eb29b2d8c8992cad47c51b1473c92`. During final evidence check its active worktree had independently advanced to `f49a88f8741c7382baad90edb1db7cb4e210df27` (`fix: distinguish deadline refusals from evaluator unknowns`); this worker did not modify that worktree.
 **Merge base:** `82b84306c3f96afad4a865fc86cd6cb95a79ad89`.  
 **Campaign:** `c-88a5e810b32b924b86a46de0c8d1ba7c`.  
 **Disposition:** the previous queue TypeError is fixed and the live queue completed; protocol review rejected the proposal, so BL-044's SOPCC controlled cycle remains incomplete. No retry was made.

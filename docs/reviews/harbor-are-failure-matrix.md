@@ -420,3 +420,5 @@ At the merged source SHA, 318 focused tests passed and fresh preflight returned 
 The run used 2 completed provider turns (researcher 6,178 tokens; independent protocol verifier 47,423; total 53,601 known tokens; no USD cost field), with cleanup status `CLEANED`. Scope was `PUBLIC_DEV_ONLY_DURING_ARM`, fixture `7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977`, and only the `dev` tier was included. No holdout/private grader was opened or called. Artifacts, receipts, exact command and hashes are in
 [`bl044-sopcc-reconciled-live-arm-20261129.md`](bl044-sopcc-reconciled-live-arm-20261129.md)
 and its evidence JSON.
+
+The BL-054 worktree's HEAD later advanced independently to `f49a88f8741c7382baad90edb1db7cb4e210df27` while final evidence was being recorded; the B044 merge/run source remains bound to requested `46f1f48`, and this worker made no change to BL-054.
