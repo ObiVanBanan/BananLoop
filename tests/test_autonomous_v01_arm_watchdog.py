@@ -70,6 +70,7 @@ def test_timeout_kills_child_process_group_and_preserves_partial_output(tmp_path
     assert result["process_group_frozen"] is True
     assert result["active_compose_mutation_at_termination"] is False
     assert result["process_group_absent"] is True
+    assert result["process_group_absent_at_utc"]
     assert (arm_root / "arm-worker.stdout").read_text().strip() == "before-timeout"
     assert (arm_root / "arm-worker.stderr").read_text().strip() == "error-before-timeout"
     child_pid = int(child_pid_file.read_text())

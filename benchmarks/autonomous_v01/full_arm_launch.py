@@ -241,7 +241,8 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
         # window so watchdog return latency cannot extend AC-02's limit.
         stop_budget = max(0.0, min(5.0, 5.0 + deadline.remaining()))
         cleanup = cleanup_arm_resources(arm_id, creators_quiescent=True,
-                                        stop_timeout=stop_budget)
+                                        stop_timeout=stop_budget,
+                                        arm_deadline_epoch=deadline.epoch)
     cleanup_ok = cleanup.get("status") == "CLEANED"
     if not cleanup_ok:
         if receipt:
@@ -299,6 +300,12 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
             result["result_status"] = "RECOVERY_FAILED"
         else:
             result["result_status"] = "RECOVERY_NOT_ATTEMPTED"
+        if (timeout_recovery["status"] == "CHAMPION_RECOVERED"
+                and result.get("final_artifact", {}).get("status") == "CAPTURED"):
+            result["champion_snapshot_id"] = timeout_recovery.get("snapshot_id")
+            result["final_artifact_source"] = "VERIFIED_CHAMPION"
+        elif timeout_recovery["status"] == "NO_IMPROVEMENT":
+            result["final_artifact_source"] = "BASELINE"
     record = {**identity, "gate": gate, "worker": worker, "result": result,
               "harbor_inventory": inventory, "cleanup": cleanup,
               "cleanup_status": "CLEANED" if cleanup_ok else "UNKNOWN"}

@@ -375,6 +375,8 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
     assert (root / "final-artifacts" / "answer.py").read_text() == "verified Champion\n"
     assert not (root / "final-artifacts" / "candidate.py").exists()
     assert record["result"]["final_artifact"]["status"] == "CAPTURED"
+    assert record["result"]["champion_snapshot_id"] == champion
+    assert record["result"]["final_artifact_source"] == "VERIFIED_CHAMPION"
     discovered_root, discovered_id = locate_campaign(state_root / arm_id)
     assert discovered_id == campaign_id
     assert resolve_champion(discovered_root, discovered_id)[0] == champion

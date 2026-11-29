@@ -54,6 +54,10 @@ class TrustedEvaluatorError(RuntimeError):
     """Trusted evaluator input, execution, or result failed closed."""
 
 
+class EvaluatorDispatchNotStarted(TrustedEvaluatorError):
+    """A bounded evaluator refused before any external evaluator dispatch."""
+
+
 class TrustedPublicEvaluatorFailure(TrustedEvaluatorError):
     """A fixed public evaluator failure code safe for owner-facing diagnostics."""
 
@@ -891,16 +895,33 @@ class TrustedEvaluatorAdapter:
             candidate_files = self._snapshot_files(
                 spec, protocol.source_snapshot_id, request["candidate_snapshot_id"],
             )
-            # Once marked dispatched, failures conservatively retain the call
-            # as UNKNOWN because Core cannot prove whether evaluator code ran.
-            self.queue.mark_dispatched(job_id, worker_id, fence)
+            # Some trusted backends can identify the exact external-dispatch
+            # boundary. Keep deadline refusals before it leased/cancellable;
+            # after it, failures remain UNKNOWN as before.
+            checkpointed = getattr(self.runner, "supports_dispatch_checkpoint", False) is True
+            dispatched = False
+
+            def mark_external_dispatch() -> None:
+                nonlocal dispatched
+                if dispatched:
+                    return
+                self.queue.mark_dispatched(job_id, worker_id, fence)
+                dispatched = True
+
+            if not checkpointed:
+                mark_external_dispatch()
+            run_kwargs = {}
+            if checkpointed:
+                run_kwargs["before_external_dispatch"] = mark_external_dispatch
             execution = self.runner.run(
                 protocol=protocol, approval_digest=reference.approval_digest,
                 campaign_id=self.campaign_id, spec_hash=spec.approved_hash(),
                 candidate_snapshot_id=request["candidate_snapshot_id"],
                 candidate_files=candidate_files, evaluator_bundle=bundle,
-                tier=tier, tier_manifest=manifest_bytes, case_inputs=inputs,
+                tier=tier, tier_manifest=manifest_bytes, case_inputs=inputs, **run_kwargs,
             )
+            if checkpointed and not dispatched:
+                raise TrustedEvaluatorError("trusted runner returned without an external dispatch checkpoint")
             self._retain_private_outputs(execution.artifacts, execution.private_result_bytes,
                                          execution.result_digest)
             result_payload = {
@@ -940,7 +961,9 @@ class TrustedEvaluatorAdapter:
             # A failure after dispatch is an unknown evaluator spend and must
             # retain its reservation for authoritative reconciliation.
             try:
-                reason = "trusted evaluator execution failed"
+                reason = ("trusted evaluator refused before dispatch; deadline cleanup reserve not met"
+                          if isinstance(exc, EvaluatorDispatchNotStarted) and not dispatched
+                          else "trusted evaluator execution failed")
                 site = safe_failure_site(exc)
                 if site is not None:
                     reason += f" at {site}"

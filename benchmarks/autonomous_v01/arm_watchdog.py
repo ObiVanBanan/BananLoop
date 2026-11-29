@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import time
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
@@ -209,7 +210,9 @@ def terminate_arm_process(process: subprocess.Popen[Any], *, own_group: bool = T
         if evidence is not None:
             evidence.update({"process_group_frozen": group_frozen,
                              "active_compose_mutation_at_termination": active_creator,
-                             "process_group_absent": group_absent})
+                             "process_group_absent": group_absent,
+                             "process_group_absent_at_utc": (
+                                 datetime.now(timezone.utc).isoformat() if group_absent else None)})
         return group_frozen and active_creator is False and group_absent
 
 

@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping
 from bananloop.contracts import CaseMeasurement, EvaluationResult, MetricValue
 from bananloop.evaluator_verification import EvaluatorProtocolV1
 from bananloop.trusted_evaluator import (
-    EvaluatorExecutionV1, TrustedEvaluatorError, _case_protocol_digest,
+    EvaluatorDispatchNotStarted, EvaluatorExecutionV1, TrustedEvaluatorError, _case_protocol_digest,
     _manifest_from_bytes,
 )
 
@@ -35,6 +35,7 @@ class AREPublicEvaluatorRunner:
     dev_aggregate_case_id = "public-dev-aggregate"
     validation_aggregate_case_id = "public-validation-aggregate"
     validation_score_bounds: tuple[float, float] | None = None
+    supports_dispatch_checkpoint = False
 
     @classmethod
     def aggregate_case_input(
@@ -132,6 +133,7 @@ class AREPublicEvaluatorRunner:
         tier: str,
         tier_manifest: bytes,
         case_inputs: Mapping[tuple[str, int], bytes],
+        before_external_dispatch: Callable[[], None] | None = None,
     ) -> EvaluatorExecutionV1:
         if protocol.execution_backend_id != self.backend_id:
             raise TrustedEvaluatorError("public ARE evaluator backend is not pinned by the approved protocol")
@@ -145,10 +147,10 @@ class AREPublicEvaluatorRunner:
             if not isinstance(candidate, bytes) or not candidate:
                 raise TrustedEvaluatorError("candidate snapshot lacks the approved task output file")
             if self.clock() >= self.deadline_epoch:
-                raise PublicGraderError("campaign deadline expired before public DEV evaluation")
+                raise EvaluatorDispatchNotStarted("campaign deadline expired before public DEV evaluation")
             remaining = int(self.deadline_epoch - self.clock())
             if remaining <= 25:
-                raise PublicGraderError("campaign deadline is too close for safe public DEV cleanup")
+                raise EvaluatorDispatchNotStarted("campaign deadline is too close for safe public DEV cleanup")
             dev_ref = next((item for item in protocol.tiers if item.tier == "dev"), None)
             if dev_ref is None:
                 raise TrustedEvaluatorError("approved evaluator protocol lacks public DEV")
@@ -162,6 +164,8 @@ class AREPublicEvaluatorRunner:
                 manifest.cases, case_inputs, tier="dev",
             )
             try:
+                if before_external_dispatch is not None:
+                    before_external_dispatch()
                 response = self.evaluate_dev(
                     candidate, min(3600, remaining - 25),
                 )
@@ -203,7 +207,7 @@ class AREPublicEvaluatorRunner:
             validation_manifest.cases, case_inputs, tier="validation",
         )
         if self.clock() >= self.deadline_epoch:
-            raise PublicGraderError("campaign deadline expired before public grader submission")
+            raise EvaluatorDispatchNotStarted("campaign deadline expired before public grader submission")
 
         # One trusted backend invocation completes every external repeatability
         # submission and accepts only the grader ledger's equal-score aggregate.
@@ -218,6 +222,8 @@ class AREPublicEvaluatorRunner:
                 # The public scorer snapshots /app/output at submit time. Refresh
                 # only this candidate file; never transfer evaluator assets.
                 self.publish_candidate(candidate)
+                if before_external_dispatch is not None:
+                    before_external_dispatch()
                 pending = self.grader.submit_snapshot_once(
                     candidate_snapshot_id=candidate_snapshot_id,
                     source_snapshot_id=protocol.source_snapshot_id,
@@ -229,6 +235,8 @@ class AREPublicEvaluatorRunner:
                     # Keep the durable submission ID and resume by polling; never
                     # dispatch a second submit when the outcome remains in flight.
                     raise PublicGraderError("campaign deadline expired while public validation was pending")
+                if before_external_dispatch is not None:
+                    before_external_dispatch()
                 pending = self.grader.poll(
                     int(pending["candidate_iteration"]), int(pending["repetition"]),
                 )

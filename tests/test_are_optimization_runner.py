@@ -285,6 +285,7 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
         ),
     })
     calls = []
+    dispatch_events = []
     runner = AREPublicEvaluatorRunner(
         grader=PublicAREGrader(
             tmp_path / "ledger.sqlite3", task_id="are-task", contract_sha256="f" * 64,
@@ -293,7 +294,7 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
         publish_candidate=lambda _: pytest.fail("DEV must not upload to the Harbor grader"),
         task_id="are-task", task_version="1.1.0", contract_sha256="f" * 64,
         candidate_path="benchmarks/autoresearchexam/solutions/impute.py",
-        evaluate_dev=lambda candidate, timeout: calls.append((candidate, timeout)) or {
+        evaluate_dev=lambda candidate, timeout: dispatch_events.append("evaluator") or calls.append((candidate, timeout)) or {
             "status": "GRADED", "dev_score": 0.12, "dev_cells": 42,
         },
     )
@@ -303,6 +304,7 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
         candidate_files={"benchmarks/autoresearchexam/solutions/impute.py": b"candidate"},
         evaluator_bundle=bundle, tier="dev", tier_manifest=dev_manifest,
         case_inputs={(AREPublicEvaluatorRunner.dev_aggregate_case_id, 1): dev_input},
+        before_external_dispatch=lambda: dispatch_events.append("checkpoint"),
     )
     payload = json.loads(result.private_result_bytes)
     assert result.tier == "dev"
@@ -310,6 +312,54 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
     assert payload["diagnostics"]["split"] == "public_dev"
     assert len(calls) == 1 and calls[0][0] == b"candidate"
     assert calls[0][1] <= 3600
+    assert dispatch_events == ["checkpoint", "evaluator"]
+
+
+def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path):
+    from bananloop.trusted_evaluator import EvaluatorDispatchNotStarted
+
+    protocol, _ = _protocol_and_manifest()
+    bundle = _bundle()
+    dev_input = AREPublicEvaluatorRunner.aggregate_case_input(
+        tier="dev", task_id="are-task", task_version="1.1.0",
+        contract_sha256="f" * 64,
+        dev_image_id=AREPublicEvaluatorRunner.default_dev_image_id,
+        dev_cell_count=AREPublicEvaluatorRunner.default_dev_cell_count,
+    )
+    dev_manifest = ProtocolManifest(
+        schema_version=1, protocol_sha256=_case_protocol_digest(protocol),
+        cases=(ProtocolCase(case_id=AREPublicEvaluatorRunner.dev_aggregate_case_id,
+                            repetition=1, input_sha256=hashlib.sha256(dev_input).hexdigest()),),
+    )
+    encoded = json.dumps(dev_manifest.model_dump(mode="json"), sort_keys=True,
+                         separators=(",", ":")).encode()
+    protocol = protocol.model_copy(update={"tiers": tuple(
+        item.model_copy(update={"manifest_sha256": hashlib.sha256(encoded).hexdigest()})
+        if item.tier == "dev" else item for item in protocol.tiers
+    )})
+    grader = PublicAREGrader(
+        tmp_path / "ledger.sqlite3", task_id="are-task", contract_sha256="f" * 64,
+        call_tool=lambda *_: pytest.fail("DEV must not contact the grader"),
+    )
+    dispatched, evaluated = [], []
+    runner = AREPublicEvaluatorRunner(
+        grader=grader, publish_candidate=lambda _: pytest.fail("DEV must not upload"),
+        task_id="are-task", task_version="1.1.0", contract_sha256="f" * 64,
+        candidate_path="benchmarks/autoresearchexam/solutions/impute.py",
+        evaluate_dev=lambda *_: evaluated.append(True),
+        clock=lambda: grader.deadline_epoch - 20,
+    )
+    with pytest.raises(EvaluatorDispatchNotStarted, match="too close"):
+        runner.run(
+            protocol=protocol, approval_digest="2" * 64, campaign_id="c-1",
+            spec_hash="3" * 64, candidate_snapshot_id="4" * 40,
+            candidate_files={"benchmarks/autoresearchexam/solutions/impute.py": b"candidate"},
+            evaluator_bundle=bundle, tier="dev", tier_manifest=encoded,
+            case_inputs={(AREPublicEvaluatorRunner.dev_aggregate_case_id, 1): dev_input},
+            before_external_dispatch=lambda: dispatched.append(True),
+        )
+    assert dispatched == []
+    assert evaluated == []
 
 
 def test_dev_rejects_changed_frozen_input_without_running_container(tmp_path):
