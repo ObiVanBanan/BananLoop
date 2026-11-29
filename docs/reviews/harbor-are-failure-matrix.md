@@ -306,3 +306,27 @@ was approved. A broad diagnostic text search did match local `are-grader-ctx`
 source files; it returned implementation text only, which was excluded from the
 metric analysis and evidence. The access-boundary incident and scope limit are
 documented in [`bl044-newton-protocol-decision-20261129.md`](bl044-newton-protocol-decision-20261129.md).
+
+
+### BL-044 Newton evidence update · Time Only run `c-017f5eab364c8223d8993a8618d2af89`
+
+A subsequent native public DEV-only Time Only run supersedes the prior
+Newton-specific BLOCKED statement for the narrow BL-044 controlled-cycle
+criterion. The production path traversed Exploration, independently approved
+the DEV-only protocol, auto-pivoted, optimized, and produced two candidates
+with real public DEV evaluator receipts and independent Integration Verifier
+PASS receipts; a third evaluation timed out and remains UNKNOWN without retry.
+Both completed candidates tied the baseline (`task_score=-1.0`,
+`MAXIMIZE`), so verified result is `NO_IMPROVEMENT`, not promotion. The run
+proves the controlled Newton public DEV cycle through two verified candidate
+evaluations; it does not satisfy BL-054's full deadline/Champion rubric or
+prove external VALIDATION score equivalence. See the exact artifacts,
+checksums and AC separation in
+[`bl044-newton-timeonly-validated-dev-20261129.md`](bl044-newton-timeonly-validated-dev-20261129.md).
+
+The remaining BL-044 blockers are unchanged in kind: CARPS zero-dispatch has
+no retained initiating exception; CARPS's archived NumPy interpreter fix is
+verified only through its external archived launcher/receipt because this
+checkout lacks the continuation scorer; SOPCC has a valid offline public DEV
+score and overlay, but no controlled model/verifier child. Those statuses are
+not transferred from Newton's run.
