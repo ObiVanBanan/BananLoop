@@ -458,7 +458,11 @@ class RoleContextV1(BaseModel):
     evidence_refs: tuple[str, ...] = Field(default=(), max_length=256)
     dev_summary: str | None = Field(default=None, max_length=12000)
     constraints: tuple[str, ...] = Field(default=(), max_length=128)
-    budget_remaining: dict[str, int] = Field(default_factory=dict)
+    budget_remaining: dict[str, int | None] = Field(
+        default_factory=dict,
+        description=("Remaining finite budget by resource; null explicitly means unlimited, "
+                     "not zero or missing authorization."),
+    )
     specialization_notes: str | None = Field(default=None, max_length=500)
 
     @field_validator("evidence_refs", "constraints")
@@ -468,13 +472,17 @@ class RoleContextV1(BaseModel):
             raise ValueError("context items must be nonempty and bounded")
         return tuple(sorted(set(values)))
 
-    @field_validator("budget_remaining")
+    @field_validator("budget_remaining", mode="before")
     @classmethod
-    def safe_budget_values(cls, values: dict[str, int]) -> dict[str, int]:
+    def safe_budget_values(cls, values: dict[str, int | None]) -> dict[str, int | None]:
         if any(not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key)
-               or isinstance(value, bool) or not isinstance(value, int) or value < 0
+               or (value is not None and (
+                   isinstance(value, bool) or not isinstance(value, int) or value < 0
+               ))
                for key, value in values.items()):
-            raise ValueError("budget_remaining values must be nonnegative integers keyed by safe resource IDs")
+            raise ValueError(
+                "budget_remaining values must be null for unlimited or nonnegative integers keyed by safe resource IDs"
+            )
         return dict(sorted(values.items()))
 
     def digest(self) -> str:
