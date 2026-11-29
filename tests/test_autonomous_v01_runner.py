@@ -431,7 +431,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
             "dev_command": ["fake-dev", "--task", task_id],
             "config_builder_command": task["runtime_descriptor"]["config_builder_command"],
         }
-        if adapter["adapter_id"] == "carps-public-v1":
+        if adapter["adapter_id"] in {"carps-public-v1", "sopcc-public-v1"}:
             evidence = tmp_path / "carps-attestation.json"
             evidence.write_text('{"schema":"public-evaluator-attestation-v1"}', encoding="utf-8")
             descriptor["protocol_review_attestation_path"] = str(evidence)
@@ -456,7 +456,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
         "assert 'same approved DEV evaluator' in goal\n"
         "assert 'requires matching digest-bound DEV receipts and metric evidence' in goal\n"
         "binding=json.loads(goal.split('BANANLOOP_BENCHMARK_BINDING_V1:',1)[1].split('\\n',1)[0])\n"
-        "if binding['adapter_id']=='carps-public-v1':\n"
+        "if binding['adapter_id'] in ('carps-public-v1','sopcc-public-v1'):\n"
         " attestation=args[args.index('--protocol-review-attestation')+1]\n"
         " assert (pathlib.Path(args[args.index('--repo')+1])/attestation).is_file()\n"
         "state=pathlib.Path(args[args.index('--state-dir')+1]); state.mkdir(parents=True, exist_ok=True)\n"
