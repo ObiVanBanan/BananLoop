@@ -410,3 +410,13 @@ Offline checks at source `7154c32`:
 
 **SOPCC controlled-cycle status remains BLOCKED/incomplete:** the previous single live response got past dispatch but its campaign had no durable success because nullable-cap completion raised; this source fix is now covered offline but no new live attempt was made. A fresh bounded run can now use the previously approved one-call DEV path; its exact command and merge sequence are in
 [`bl044-sopcc-completion-diagnostic-20261129.md`](bl044-sopcc-completion-diagnostic-20261129.md).
+
+### SOPCC bounded DEV arm on reconciled BL-054 base · 29.11.2026 · `3691aed301025745baf2ed43a02f654b9afb5047`
+
+The BL-044 worktree was reconciled with BL-054 `46f1f480767eb29b2d8c8992cad47c51b1473c92` (merge base `82b84306c3f96afad4a865fc86cd6cb95a79ad89`); the active BL-054 worktree was not changed. The merged source retains upstream queue/RoleContext/pivot/optimizer fixes and the BL-044 approval hand-off. In Time Only mode this passes both the native explicit-unlimited authorization and initial gate; runtime `remaining_calls` stays `None`, campaign resource caps are unlimited sentinels, and OBSERVE_ONLY plus the 300-second wall deadline remains the actual bound.
+
+At the merged source SHA, 318 focused tests passed and fresh preflight returned `READY_NON_RPDI_DIAGNOSTIC` with no blockers, Harbor 0.25.0, and no model or Harbor started. The single fresh public DEV Full arm passed runtime preflight, committed Exploration through the durable queue, and completed both researcher and protocol-verifier queue jobs. It ended **`PROTOCOL_REJECTED`** on verifier receipt `c81443617e4db6d005dd3adf3065c172931c1794882ffcbf7126a9d727e9497e`; public diagnostics were empty. Therefore protocol approval, pivot, Optimization and Harbor/evaluator receipts are absent, so the SOPCC controlled-cycle criterion remains **BLOCKED**. No retry was made.
+
+The run used 2 completed provider turns (researcher 6,178 tokens; independent protocol verifier 47,423; total 53,601 known tokens; no USD cost field), with cleanup status `CLEANED`. Scope was `PUBLIC_DEV_ONLY_DURING_ARM`, fixture `7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977`, and only the `dev` tier was included. No holdout/private grader was opened or called. Artifacts, receipts, exact command and hashes are in
+[`bl044-sopcc-reconciled-live-arm-20261129.md`](bl044-sopcc-reconciled-live-arm-20261129.md)
+and its evidence JSON.
