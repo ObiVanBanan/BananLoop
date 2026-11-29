@@ -22,13 +22,18 @@ kill handle, and launch failure before registration cannot start the requested
 command. Trusted evaluator subprocesses and the optimizer's post-dispatch Git
 candidate build also use the managed launcher while the lease guard is active.
 
-`mark_dispatched` first validates the current fence, starts a detached
-`bananloop.worker_reaper` process for that exact job/fence, and waits up to five
-seconds for its DB-ready row and local readiness handshake before committing the
-dispatch event. The reaper polls only that fence every 100 ms, runs targeted
-expiry, records heartbeat/error state, and exits after the job becomes terminal or
-the fence changes. If startup fails, `mark_dispatched` fails before the provider
-boundary; a job that cannot obtain a ready supervisor is not dispatched.
+`mark_dispatched` first validates the current fence, starts a transient
+`bananloop.worker_reaper` systemd user service for that exact job/fence, and waits
+up to five seconds for its DB-ready row before committing the dispatch event.
+The service uses `Restart=on-failure`, so systemd restarts it after SIGKILL while
+the user manager remains available. The reaper polls only that fence every 100 ms,
+runs targeted expiry, records heartbeat/error state, and exits after the job
+becomes terminal or the fence changes. If service startup or readiness fails,
+`mark_dispatched` fails before the provider boundary; a job that cannot obtain a
+ready supervisor is not dispatched. systemd's start limit bounds repeated reaper
+crashes. A reaper that cannot clean a scope stays alive with bounded backoff up to
+30 seconds and stores a single capped error string instead of emitting an
+unbounded error log.
 
 ## Policy and guarantees
 
@@ -37,10 +42,15 @@ boundary; a job that cannot obtain a ready supervisor is not dispatched.
 - After `mark_dispatched`, an absent verified receipt means `UNKNOWN`: do not retry
   automatically, retain unknown usage in the ledger, and allow reconciliation only
   with trusted provider evidence.
-- On Linux with a writable delegated cgroup v2 scope and `cgroup.kill`, managed
-  subprocess trees are canceled when the lease expires, even after worker SIGKILL;
+- On Linux with a running systemd user manager, writable delegated cgroup v2 scope,
+  and `cgroup.kill`, managed subprocess trees are canceled when the lease expires,
+  even after worker SIGKILL; systemd restarts a reaper killed after readiness, and
   the reaper confirms the cgroup is empty before writing `UNKNOWN`. A late result
   cannot commit after expiry.
+- If an expired dispatched job still has a registered process scope, new dispatch
+  boundaries are rejected until cleanup confirms isolation and the old job reaches
+  terminal classification. A cleanup error preserves the scope and reservation;
+  it cannot be counted as `UNKNOWN` until isolation is confirmed.
 - On hosts without that OS boundary, lease-scoped `run_process`/Pi launches fail
   closed before executing the command. Non-process Python/provider I/O is not
   killable by this mechanism and remains `UNKNOWN` if it has no verified receipt.
@@ -57,10 +67,14 @@ boundary; a job that cannot obtain a ready supervisor is not dispatched.
 
 ## Explicit limits
 
-The crash-surviving process-tree guarantee depends on Linux cgroup v2 and a
-delegated writable cgroup subtree exposing `cgroup.kill` and `cgroup.events`.
-Windows Job Objects and macOS process groups are not implemented as equivalent
-backends; managed subprocess launch fails closed there while inside a lease guard.
+Reaper restart depends on a running systemd user manager that can start transient
+services and apply `Restart=on-failure`. Systems without that manager fail closed
+before dispatch. Transient units are not enabled across host reboot, and a
+systemd start-limit hit after repeated reaper crashes requires manager/operator
+intervention. Process-tree cleanup also depends on Linux cgroup v2 and a delegated
+writable subtree exposing `cgroup.kill` and `cgroup.events`. Windows Job Objects
+and macOS process groups are not implemented as equivalent backends; managed
+subprocess launch fails closed there while inside a lease guard.
 The cgroup guarantee applies to processes that remain in the registered subtree;
 host-run workload code with permission to write to the parent cgroup hierarchy
 could move itself out. Isolated Bubblewrap execution does not mount host `/sys`,
@@ -71,20 +85,19 @@ transport returns, but they are classified `UNKNOWN` and are not automatically
 repeated. Exactly-once remote effects still require provider idempotency or an
 authoritative receipt.
 
-The detached reaper is itself a process, not a kernel or service-manager promise.
-Startup failure prevents dispatch, but an external SIGKILL, host shutdown, or
-service-manager cleanup of the reaper after startup can stop future polling; the
-persisted RUNNING heartbeat exposes that loss but cannot restart itself. A
-deployment that requires availability across reaper death or host shutdown must
-run it under an external service manager/watchdog. No cleanup guarantee is made
-while that supervisor is unavailable.
+The reaper is not itself a kernel-level guarantee. Recovery after its SIGKILL is
+provided by the external systemd user service manager; host shutdown, loss of that
+manager, or its start-limit policy can still stop polling. If the manager is
+unavailable at dispatch time, dispatch fails closed. If it becomes unavailable
+after dispatch, the persisted lease and heartbeat remain evidence but cannot
+trigger recovery until the manager is available again.
 
 ## Verification
 
 Command:
 
 ```sh
-uv run --locked pytest -o addopts='' \
+uv run --locked --extra test pytest -o addopts='' \
   tests/integration/test_worker_lease_lifecycle.py \
   tests/test_worker_queue.py tests/test_process.py tests/test_capability_gateway.py \
   tests/test_trusted_evaluator.py tests/test_pi_adapter.py tests/test_optimization_lifecycle.py \
@@ -92,13 +105,16 @@ uv run --locked pytest -o addopts='' \
   tests/test_evaluator_verification.py tests/test_v2_research_runtime.py
 ```
 
-Result: `177 passed in 39.90s` on Linux 7.2.9 with a writable delegated cgroup v2
-scope. The multi-process hard-crash test verifies the marker advances after worker
-SIGKILL and before expiry, then stops without any test-side `expire()` call; the
-child PID is no longer running, the per-fence reaper exits as STOPPED, and the
-ledger records reserved usage as UNKNOWN exactly once. Other tests verify startup
-failure blocks dispatch, cleanup failure keeps the job DISPATCHED with usage
-reserved, and a stale fence cannot expire a newer generation.
+Result: `179 passed in 46.52s` on Linux with systemd user manager and writable
+delegated cgroup v2 scopes. The focused lifecycle suite verifies normal expiry,
+then sends SIGKILL to both the
+worker and systemd-managed reaper and observes systemd restart the reaper and expire
+the lease without a test-side `expire()` call. The managed child stops, the row is
+classified `UNKNOWN` once, and usage moves from reserved to unknown once. A
+persistent invalid-scope cleanup fault retains the scope and reservation, stores a
+capped diagnostic, and prevents a second job from crossing the dispatch boundary.
+The suite also covers standalone reaper recovery, startup failure, race/fencing,
+and late-result rejection.
 
 Command:
 

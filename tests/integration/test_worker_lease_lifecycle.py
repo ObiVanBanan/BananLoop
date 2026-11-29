@@ -148,6 +148,8 @@ def test_completion_and_expiry_race_has_one_terminal_classification(tmp_path):
 
 
 def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tmp_path):
+    if subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode:
+        pytest.skip("systemd user manager is unavailable")
     if current_cgroup_v2_path() is None:
         pytest.skip("a writable delegated cgroup v2 scope is required for process-tree proof")
     path, queue = _queue(tmp_path, "crash")
@@ -182,6 +184,8 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
     before = len(marker.read_text())
     os.kill(worker_proc.pid, 9)
     assert worker_proc.wait(timeout=5) == -9
+    subprocess.run(["systemctl", "--user", "kill", "--signal=SIGKILL",
+                    _lease_unit(path, "crash", queue.get_job("crash")["fence"])], check=True)
     lease_until = float(queue.get_job("crash")["lease_until"])
     time.sleep(0.15)
     before_reap = len(marker.read_text())
@@ -189,7 +193,7 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
     assert queue.conn.execute(
         "SELECT COUNT(*) FROM worker_process_scopes WHERE job_id='crash'",
     ).fetchone()[0] == 1
-    # No call to expire() here: the detached production supervisor owns reaping.
+    # No call to expire() here: systemd recovers the killed lease supervisor.
     deadline = time.monotonic() + max(4.0, lease_until - time.time() + 3.0)
     while time.monotonic() < deadline:
         job_state = queue.get_job("crash")["state"]
@@ -197,16 +201,18 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
             "SELECT pid,state,started_at FROM worker_lease_reapers WHERE job_id='crash' AND fence=?",
             (int(queue.get_job("crash")["fence"]),),
         ).fetchall()
-        if job_state == "UNKNOWN" and reapers and all(row["state"] == "STOPPED" for row in reapers):
+        if (job_state == "UNKNOWN" and reapers
+                and all(row["state"] in {"STOPPED", "FAILED"} for row in reapers)):
             break
         time.sleep(0.02)
     assert job_state == "UNKNOWN", "detached reaper did not classify expiry within its bounded interval"
-    assert reapers and all(row["state"] == "STOPPED" for row in reapers)
+    assert reapers and all(row["state"] in {"STOPPED", "FAILED"} for row in reapers)
+    assert any(row["state"] == "STOPPED" for row in reapers)
     reaped_at = time.time()
     assert reaped_at - lease_until < 2.0
     dispatch_event = next(event for event in queue.events("crash")
                           if event["event_type"] == "JOB_DISPATCHED")
-    assert all(row["started_at"] <= dispatch_event["created_at"] for row in reapers)
+    assert min(row["started_at"] for row in reapers) <= dispatch_event["created_at"]
     after_expiry = len(marker.read_text())
     time.sleep(0.15)
     assert len(marker.read_text()) == after_expiry
@@ -229,6 +235,87 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
         assert ledger.snapshot("campaign")["agent_calls"]["unknown"] == 3
     finally:
         ledger.close()
+    queue.close()
+
+
+def _lease_unit(path, job_id, fence):
+    suffix = hashlib.sha256(f"{path.resolve()}:{job_id}:{fence}".encode()).hexdigest()[:24]
+    return f"bananloop-lease-{suffix}.service"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="systemd user service recovery is POSIX-specific")
+def test_systemd_restarts_killed_reaper_and_expires_without_manual_expire(tmp_path):
+    if subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode:
+        pytest.skip("systemd user manager is unavailable")
+    path, queue = _queue(tmp_path, "reaper-crash")
+    lease = queue.claim("reaper-crash", "worker-a", lease_seconds=2)
+    queue.mark_dispatched("reaper-crash", "worker-a", lease["fence"])
+    unit = _lease_unit(path, "reaper-crash", lease["fence"])
+    first = queue.conn.execute(
+        "SELECT pid FROM worker_lease_reapers WHERE job_id=? AND fence=? AND state='RUNNING'",
+        ("reaper-crash", lease["fence"]),
+    ).fetchone()
+    assert first is not None
+    subprocess.run(["systemctl", "--user", "kill", "--signal=SIGKILL", unit], check=True)
+    deadline = time.monotonic() + 10
+    restarted = False
+    while time.monotonic() < deadline:
+        rows = queue.conn.execute(
+            "SELECT pid,state FROM worker_lease_reapers WHERE job_id=? AND fence=?",
+            ("reaper-crash", lease["fence"]),
+        ).fetchall()
+        restarted = any(row["pid"] != first["pid"] for row in rows)
+        if restarted and queue.get_job("reaper-crash")["state"] == "UNKNOWN":
+            break
+        time.sleep(0.05)
+    assert restarted, "systemd did not restart the killed reaper"
+    assert queue.get_job("reaper-crash")["state"] == "UNKNOWN"
+    assert [event["event_type"] for event in queue.events("reaper-crash")].count("JOB_UNKNOWN") == 1
+    assert queue.ledger.snapshot("campaign")["agent_calls"]["unknown"] == 3
+    queue.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="systemd user service recovery is POSIX-specific")
+def test_cleanup_failure_is_bounded_and_blocks_new_dispatch(tmp_path):
+    if subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode:
+        pytest.skip("systemd user manager is unavailable")
+    path, queue = _queue(tmp_path, "cleanup-stuck")
+    lease = queue.claim("cleanup-stuck", "worker-a", lease_seconds=1)
+    queue.mark_dispatched("cleanup-stuck", "worker-a", lease["fence"])
+    invalid_scope = tmp_path / "bananloop-worker-invalid"
+    invalid_scope.mkdir()
+    with queue._transaction():
+        queue.conn.execute(
+            "INSERT INTO worker_process_scopes(job_id,fence,scope_path,created_at) VALUES(?,?,?,?)",
+            ("cleanup-stuck", lease["fence"], str(invalid_scope), "test"),
+        )
+        queue.conn.execute(
+            "UPDATE worker_jobs SET lease_until=? WHERE job_id='cleanup-stuck'",
+            (time.time() - 1,),
+        )
+    deadline = time.monotonic() + 8
+    reaper = None
+    while time.monotonic() < deadline:
+        reaper = queue.conn.execute(
+            "SELECT last_error FROM worker_lease_reapers WHERE job_id=? AND fence=? "
+            "AND state='RUNNING' ORDER BY heartbeat_at DESC LIMIT 1",
+            ("cleanup-stuck", lease["fence"]),
+        ).fetchone()
+        if reaper is not None and reaper["last_error"]:
+            break
+        time.sleep(0.05)
+    assert reaper is not None and reaper["last_error"]
+    assert len(reaper["last_error"]) <= 1000
+    assert queue.get_job("cleanup-stuck")["state"] == "DISPATCHED"
+    queue.enqueue(job_id="blocked", enqueue_key="blocked", campaign_id="campaign",
+                  action_id="action:blocked", resource="agent_calls", upper_bound=1,
+                  request={"job": "blocked"})
+    second = queue.claim("blocked", "worker-b", lease_seconds=30)
+    with pytest.raises(WorkerQueueError, match="isolation is unconfirmed"):
+        queue.mark_dispatched("blocked", "worker-b", second["fence"])
+    assert queue.get_job("blocked")["state"] == "LEASED"
+    subprocess.run(["systemctl", "--user", "stop", _lease_unit(path, "cleanup-stuck", lease["fence"])],
+                   check=True)
     queue.close()
 
 

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import socket
 import sys
 import time
 from pathlib import Path
@@ -34,22 +33,24 @@ def _record(queue: DurableWorkerQueue, job_id: str, fence: int, state: str,
             )
 
 
-def _notify_ready(host: str, port: int, token: str) -> None:
-    with socket.create_connection((host, port), timeout=3) as connection:
-        connection.sendall(token.encode("ascii"))
-
-
-def run(registry_path: str, job_id: str, fence: int, interval: float,
-        ready_host: str, ready_port: int, ready_token: str) -> int:
+def run(registry_path: str, job_id: str, fence: int, interval: float) -> int:
     queue = DurableWorkerQueue(registry_path)
     try:
         queue.conn.execute("PRAGMA busy_timeout=1000")
         job = queue.get_job(job_id)
         if int(job["fence"]) != fence or job["state"] not in {"LEASED", "DISPATCHED"}:
             return 2
+        with queue._transaction():
+            now = utc_now()
+            queue.conn.execute(
+                "UPDATE worker_lease_reapers SET state='FAILED',heartbeat_at=?,stopped_at=?,"
+                "last_error='reaper process restarted by service manager' "
+                "WHERE job_id=? AND fence=? AND state='RUNNING'",
+                (now, now, job_id, fence),
+            )
         _record(queue, job_id, fence, "RUNNING", insert=True)
-        _notify_ready(ready_host, ready_port, ready_token)
         last_heartbeat = time.monotonic()
+        cleanup_failures = 0
         while True:
             job = queue.get_job(job_id)
             if int(job["fence"]) != fence or job["state"] not in {"LEASED", "DISPATCHED"}:
@@ -68,7 +69,10 @@ def run(registry_path: str, job_id: str, fence: int, interval: float,
                     _record(queue, job_id, fence, "RUNNING",
                             f"{type(exc).__name__}: {exc}")
                     last_heartbeat = time.monotonic()
-                    time.sleep(interval)
+                    # Keep one bounded diagnostic row and back off while cleanup
+                    # remains impossible; the systemd unit stays alive to retry.
+                    cleanup_failures += 1
+                    time.sleep(min(30.0, max(interval, 1.0) * 2 ** min(cleanup_failures - 1, 5)))
                     continue
                 continue
             if time.monotonic() - last_heartbeat >= _HEARTBEAT_INTERVAL_SECONDS:
@@ -87,16 +91,16 @@ def run(registry_path: str, job_id: str, fence: int, interval: float,
 
 def main(argv: list[str] | None = None) -> int:
     values = sys.argv[1:] if argv is None else argv
-    if len(values) != 7:
+    if len(values) != 4:
         return 2
-    registry_path, job_id, fence_raw, interval_raw, host, port_raw, token = values
+    registry_path, job_id, fence_raw, interval_raw = values
     try:
-        fence, interval, port = int(fence_raw), float(interval_raw), int(port_raw)
-        if fence <= 0 or not 0 < interval <= 1 or not 1 <= port <= 65535:
+        fence, interval = int(fence_raw), float(interval_raw)
+        if fence <= 0 or not 0 < interval <= 1:
             return 2
     except ValueError:
         return 2
-    return run(registry_path, job_id, fence, interval, host, port, token)
+    return run(registry_path, job_id, fence, interval)
 
 
 if __name__ == "__main__":  # pragma: no cover - launched as a detached supervisor

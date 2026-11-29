@@ -11,11 +11,11 @@ import math
 import os
 import re
 import sqlite3
-import socket
 import subprocess
 import sys
-import secrets
+import shutil
 import time
+import hashlib
 from pathlib import Path
 from typing import Any, Iterator
 from contextlib import contextmanager
@@ -33,7 +33,6 @@ _RESOURCES = frozenset({
 })
 _REAPER_INTERVAL_SECONDS = 0.1
 _REAPER_STARTUP_TIMEOUT_SECONDS = 5.0
-_REAPER_HANDLES: list[subprocess.Popen] = []
 
 
 class WorkerQueueError(RuntimeError):
@@ -624,6 +623,16 @@ class DurableWorkerQueue:
             self._start_lease_reaper(job_id, fence)
         with self._transaction():
             job = self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
+            unresolved = self.conn.execute(
+                "SELECT j.job_id FROM worker_jobs j JOIN worker_process_scopes s "
+                "ON s.job_id=j.job_id AND s.fence=j.fence "
+                "WHERE j.state='DISPATCHED' AND j.lease_until<=? LIMIT 1",
+                (effective_now,),
+            ).fetchone()
+            if unresolved is not None:
+                raise WorkerQueueError(
+                    f"cannot dispatch while expired worker isolation is unconfirmed: {unresolved['job_id']}"
+                )
             changed = self.conn.execute(
                 "UPDATE worker_jobs SET state='DISPATCHED',updated_at=? WHERE job_id=? AND state='LEASED' AND fence=? AND lease_until>?",
                 (utc_now(), job_id, fence, effective_now),
@@ -641,58 +650,36 @@ class DurableWorkerQueue:
                          "reservations": {item["resource"]: item["reservation_id"] for item in reservations}})
 
     def _start_lease_reaper(self, job_id: str, fence: int) -> None:
-        """Start a detached per-fence reaper and wait for its ready handshake."""
-        if os.name != "posix":
-            raise WorkerQueueError("independent worker lease reaper is unavailable on this platform")
-        global _REAPER_HANDLES
-        _REAPER_HANDLES = [handle for handle in _REAPER_HANDLES if handle.poll() is None]
-        ready_token = secrets.token_urlsafe(24)
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(1)
-            listener.settimeout(_REAPER_STARTUP_TIMEOUT_SECONDS)
-            host, port = listener.getsockname()
-            try:
-                process = subprocess.Popen(
-                    [sys.executable, "-m", "bananloop.worker_reaper", str(self.path), job_id,
-                     str(fence), str(_REAPER_INTERVAL_SECONDS), host, str(port), ready_token],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    close_fds=True, start_new_session=True,
-                )
-                _REAPER_HANDLES.append(process)
-                connection, _address = listener.accept()
-                with connection:
-                    connection.settimeout(_REAPER_STARTUP_TIMEOUT_SECONDS)
-                    received = connection.recv(256).decode("ascii")
-                if received != ready_token or process.poll() is not None:
-                    raise WorkerQueueError("worker lease reaper did not become ready")
-            except Exception as exc:
-                if "process" in locals() and process.poll() is None:
-                    try:
-                        os.killpg(process.pid, 9)
-                    except OSError:
-                        process.kill()
-                    try:
-                        process.wait(timeout=2)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        process.wait(timeout=2)
-                if "process" in locals():
-                    try:
-                        with self._transaction():
-                            now_text = utc_now()
-                            self.conn.execute(
-                                "UPDATE worker_lease_reapers SET state='FAILED',heartbeat_at=?,"
-                                "stopped_at=?,last_error=? WHERE job_id=? AND fence=? AND pid=?",
-                                (now_text, now_text, f"startup handshake failed: {type(exc).__name__}"[:1000],
-                                 job_id, fence, process.pid),
-                            )
-                    except sqlite3.Error:
-                        pass
-                if isinstance(exc, WorkerQueueError):
-                    raise
-                raise WorkerQueueError("cannot start independent worker lease reaper") from exc
+        """Start a fenced reaper as a systemd-managed service with restart-on-failure."""
+        if os.name != "posix" or not shutil.which("systemd-run"):
+            raise WorkerQueueError("systemd user service manager is required for worker lease supervision")
+        unit_suffix = hashlib.sha256(f"{self.path.resolve()}:{job_id}:{fence}".encode()).hexdigest()[:24]
+        unit = f"bananloop-lease-{unit_suffix}.service"
+        module_root = str(Path(__file__).resolve().parent.parent)
+        command = [
+            "systemd-run", "--user", "--quiet", "--unit", unit, "--collect",
+            "--property=Restart=on-failure", "--property=RestartSec=1s",
+            "--property=StartLimitIntervalSec=60s", "--property=StartLimitBurst=5",
+            f"--setenv=PYTHONPATH={module_root}",
+            sys.executable, "-m", "bananloop.worker_reaper", str(self.path), job_id,
+            str(fence), str(_REAPER_INTERVAL_SECONDS),
+        ]
+        try:
+            subprocess.run(command, check=True, timeout=_REAPER_STARTUP_TIMEOUT_SECONDS,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.PIPE, text=True)
+            deadline = time.monotonic() + _REAPER_STARTUP_TIMEOUT_SECONDS
+            while time.monotonic() < deadline:
+                row = self.conn.execute(
+                    "SELECT state FROM worker_lease_reapers WHERE job_id=? AND fence=? "
+                    "ORDER BY heartbeat_at DESC LIMIT 1", (job_id, fence),
+                ).fetchone()
+                if row is not None and row["state"] == "RUNNING":
+                    return
+                time.sleep(0.02)
+            raise WorkerQueueError("systemd-managed worker lease reaper did not become ready")
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise WorkerQueueError("cannot start systemd-managed worker lease reaper") from exc
 
     def renew(self, job_id: str, worker_id: str, fence: int, *, lease_seconds: int,
               now: float | None = None) -> float:
