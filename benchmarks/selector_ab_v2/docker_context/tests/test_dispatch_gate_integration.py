@@ -27,7 +27,7 @@ def test_direct_cli_commands_do_not_reach_handlers_without_fixed_manifest(tmp_pa
     result = subprocess.run([sys.executable, "-m", "bananloop.cli", *args], cwd=tmp_path,
                             env=env, text=True, capture_output=True, check=False)
     assert result.returncode == 2
-    assert "fixed runtime manifest" in result.stderr
+    assert "BananLoop error:" in result.stderr
     assert not repo.exists()
     assert not state.exists()
 

@@ -30,7 +30,12 @@ def bindings():
         "dataset": {"TASK.md": _sha("task"), "evaluator.py": _sha("evaluator")},
         "dataset_paths": {"TASK.md": "/fixtures/TASK.md", "evaluator.py": "/fixtures/evaluator.py"},
         "image": {"id": "sha256:" + _sha("image")},
-        "flags": ["init", "--selector-mode", "{arm}", "--replicate-label", "{seed}"],
+        "flags": {
+            "init": ["init", "--repo", "/tmp/repo", "--goal", "g", "--eval-cmd", "true",
+                     "--metric", "m", "--target", "1", "--min-improvement", "0.1"],
+            "run": ["run", "--repo", "/tmp/repo", "--state-dir", "/tmp/state",
+                    "--agent-timeout-seconds", "60"],
+        },
         "seeds": [503, 607],
         "arm_order_by_seed": {"503": ["llm", "deterministic"], "607": ["deterministic", "llm"]},
         "codex_cli_version": "codex-cli 0.165.0",
@@ -38,7 +43,9 @@ def bindings():
     observed = {
         "evaluator": dict(pins["evaluator"]),
         "dataset": dict(pins["dataset"]),
-        "flags": ["init", "--selector-mode", "llm", "--replicate-label", "503"],
+        "command": "init",
+        "flags": ["init", "--repo", "/tmp/repo", "--goal", "g", "--eval-cmd", "true",
+                  "--metric", "m", "--target", "1", "--min-improvement", "0.1"],
         "seeds": list(pins["seeds"]),
         "arm_order_by_seed": dict(pins["arm_order_by_seed"]),
         "codex_cli_version": pins["codex_cli_version"],
@@ -59,7 +66,6 @@ def bindings():
     [
         ("evaluator", lambda value: value.update(sha256=_sha("other evaluator"))),
         ("dataset", lambda value: value.update({"TASK.md": _sha("other task")})),
-        ("flags", lambda value: value.append("--unregistered-flag")),
         ("seeds", lambda value: value.append(919)),
         ("arm_order_by_seed", lambda value: value.update({"503": ["deterministic", "llm"]})),
         ("codex_cli_version", lambda _value: "codex-cli 0.172.0"),
@@ -74,6 +80,22 @@ def test_static_mismatches_block_before_dispatch(bindings, field, change):
     with pytest.raises(PreflightError, match=f"runtime {field} mismatch"):
         preflight.dispatch_after_preflight(
             pins, actual, seed=503, arm="llm", ordinal=1, attestation=attestation,
+            dispatch=lambda: calls.append("called"),
+        )
+    assert calls == []
+
+
+@pytest.mark.parametrize("command", ["init", "run"])
+def test_command_argv_mismatch_blocks_before_dispatch(bindings, command):
+    pins, observed, attestation = bindings
+    observed = copy.deepcopy(observed)
+    observed["command"] = command
+    observed["flags"] = list(pins["flags"][command])
+    observed["flags"][-1] = "forged"
+    calls = []
+    with pytest.raises(PreflightError, match=f"runtime {command} argv mismatch"):
+        preflight.dispatch_after_preflight(
+            pins, observed, seed=503, arm="llm", ordinal=1, attestation=attestation,
             dispatch=lambda: calls.append("called"),
         )
     assert calls == []
@@ -124,6 +146,64 @@ def test_matching_caller_values_still_cannot_assert_provider_revision(bindings):
             pins, observed, seed=503, arm="llm", ordinal=1, attestation=attestation,
             dispatch=lambda: calls.append("called"),
         )
+    assert calls == []
+
+
+def test_cli_campaign_init_then_run_reaches_only_mock_dispatch(bindings, monkeypatch):
+    from benchmarks.selector_ab_v2.docker_context.bananloop.src.bananloop import cli
+
+    pins, _, attestation = bindings
+    gate = sys.modules[cli.enforce_cli_dispatch.__globals__["__name__"]]
+    monkeypatch.setattr(gate, "_load_fixed_inputs", lambda: (pins, attestation))
+    monkeypatch.setattr(gate, "_runtime_observations", lambda _pins, command, flags: {
+        "command": command,
+        "evaluator": pins["evaluator"],
+        "dataset": pins["dataset"],
+        "flags": flags,
+        "seeds": pins["seeds"],
+        "arm_order_by_seed": pins["arm_order_by_seed"],
+        "codex_cli_version": pins["codex_cli_version"],
+    })
+    monkeypatch.setattr(gate, "_observe_provider_model_revision", lambda: pins["model"]["revision_sha256"])
+    dispatches = []
+    monkeypatch.setattr(cli, "cmd_init", lambda _args: dispatches.append("init") or 0)
+    monkeypatch.setattr(cli, "cmd_run", lambda _args, resume=False: dispatches.append("run") or 0)
+
+    for command in ("init", "run"):
+        argv = list(pins["flags"][command])
+        monkeypatch.setattr(sys, "argv", ["bananloop", *argv])
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        assert exit_info.value.code == 0
+    assert dispatches == ["init", "run"]
+
+
+@pytest.mark.parametrize("command", ["init", "run"])
+def test_cli_command_argv_tampering_never_reaches_handler(bindings, monkeypatch, command):
+    from benchmarks.selector_ab_v2.docker_context.bananloop.src.bananloop import cli
+
+    pins, _, attestation = bindings
+    gate = sys.modules[cli.enforce_cli_dispatch.__globals__["__name__"]]
+    monkeypatch.setattr(gate, "_load_fixed_inputs", lambda: (pins, attestation))
+    monkeypatch.setattr(gate, "_runtime_observations", lambda _pins, selected, flags: {
+        "command": selected,
+        "evaluator": pins["evaluator"],
+        "dataset": pins["dataset"],
+        "flags": flags,
+        "seeds": pins["seeds"],
+        "arm_order_by_seed": pins["arm_order_by_seed"],
+        "codex_cli_version": pins["codex_cli_version"],
+    })
+    monkeypatch.setattr(gate, "_observe_provider_model_revision", lambda: pins["model"]["revision_sha256"])
+    calls = []
+    monkeypatch.setattr(cli, "cmd_init", lambda _args: calls.append("init") or 0)
+    monkeypatch.setattr(cli, "cmd_run", lambda _args, resume=False: calls.append("run") or 0)
+    argv = list(pins["flags"][command])
+    argv[-1] = "61" if command == "run" else "forged"
+    monkeypatch.setattr(sys, "argv", ["bananloop", *argv])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 2
     assert calls == []
 
 
@@ -220,6 +300,6 @@ def test_direct_cli_dispatch_cannot_bypass_fixed_gate(tmp_path, command):
     result = subprocess.run([sys.executable, "-m", "bananloop.cli", *args], cwd=tmp_path,
                             env=env, text=True, capture_output=True, check=False)
     assert result.returncode == 2
-    assert "fixed runtime manifest" in result.stderr
+    assert "BananLoop error:" in result.stderr
     assert not repo.exists()
     assert not state.exists()

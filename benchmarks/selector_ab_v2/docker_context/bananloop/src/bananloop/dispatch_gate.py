@@ -20,8 +20,8 @@ from typing import Any
 PINS_PATH = Path("/run/selector/runtime-pins.json")
 ATTESTATION_PATH = Path("/run/selector/launch-attestation.json")
 SHA256_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{64}$")
-STATIC_FIELDS = ("evaluator", "dataset", "flags", "seeds", "arm_order_by_seed", "codex_cli_version")
-DISPATCH_COMMANDS = {"goal", "start", "prepare", "init", "run", "resume"}
+STATIC_FIELDS = ("evaluator", "dataset", "seeds", "arm_order_by_seed", "codex_cli_version")
+DISPATCH_COMMANDS = {"init", "run"}
 
 
 class PreflightError(ValueError):
@@ -84,8 +84,11 @@ def validate_pins(pins: Any) -> dict[str, Any]:
     _sha(image.get("id"), "image.id")
 
     flags = pins.get("flags")
-    if not isinstance(flags, list) or not flags or any(not isinstance(x, str) or not x for x in flags):
-        raise PreflightError("flags must be a non-empty ordered list")
+    if (not isinstance(flags, dict) or set(flags) != DISPATCH_COMMANDS
+            or any(not isinstance(argv, list) or not argv
+                   or any(not isinstance(x, str) or not x for x in argv)
+                   for argv in flags.values())):
+        raise PreflightError("flags must pin separate non-empty init and run argv lists")
     cli_version = pins.get("codex_cli_version")
     if not isinstance(cli_version, str) or not cli_version:
         raise PreflightError("codex_cli_version must be pinned")
@@ -140,6 +143,13 @@ def validate_attestation(pins: dict[str, Any], attestation: Any, *, seed: int, a
     return attestation
 
 
+def _observe_provider_model_revision() -> str:
+    """Return provider-origin model revision evidence, or fail closed if unavailable."""
+    raise PreflightError(
+        "provider model revision is not independently observable from Codex CLI; refusing model dispatch"
+    )
+
+
 def validate_runtime(
     pins: Any,
     observed: Any,
@@ -165,21 +175,26 @@ def validate_runtime(
     if order[ordinal - 1] != arm:
         raise PreflightError("arm/ordinal does not match pinned arm order")
 
+    command = observed.get("command")
+    if command not in DISPATCH_COMMANDS:
+        raise PreflightError("runtime command must be init or run")
     expected_flags = [token.replace("{seed}", str(seed)).replace("{arm}", arm)
-                      for token in expected["flags"]]
+                      for token in expected["flags"][command]]
+    if observed.get("flags") != expected_flags:
+        raise PreflightError(f"runtime {command} argv mismatch")
     for field in STATIC_FIELDS:
         if field not in observed:
             raise PreflightError(f"runtime is missing {field}")
-        value = expected_flags if field == "flags" else expected[field]
-        if observed[field] != value:
+        if observed[field] != expected[field]:
             raise PreflightError(f"runtime {field} mismatch")
 
     validate_attestation(expected, attestation, seed=seed, arm=arm, ordinal=ordinal)
-    # Codex CLI reports a selectable model alias, not the immutable backend revision.
-    # No caller-provided string or hash can substitute for provider-origin evidence.
-    raise PreflightError(
-        "provider model revision is not independently observable from Codex CLI; refusing model dispatch"
-    )
+    # Only the provider observer can supply this value; caller observations are rejected above.
+    # Codex CLI currently has no such observer, so production remains fail-closed.
+    model_revision = _sha(_observe_provider_model_revision(), "observed provider model revision")
+    if model_revision != _sha(expected["model"]["revision_sha256"], "model.revision_sha256"):
+        raise PreflightError("provider-observed model revision differs from pinned manifest")
+    return expected
 
 
 def dispatch_after_preflight(
@@ -196,7 +211,7 @@ def dispatch_after_preflight(
     return dispatch()
 
 
-def _runtime_observations(pins: dict[str, Any], flags: list[str]) -> dict[str, Any]:
+def _runtime_observations(pins: dict[str, Any], command: str, flags: list[str]) -> dict[str, Any]:
     dataset: dict[str, str] = {}
     for name, raw_path in pins["dataset_paths"].items():
         try:
@@ -213,6 +228,7 @@ def _runtime_observations(pins: dict[str, Any], flags: list[str]) -> dict[str, A
     except (OSError, subprocess.SubprocessError) as exc:
         raise PreflightError(f"cannot verify Codex CLI version: {exc}") from exc
     return {
+        "command": command,
         "evaluator": {"sha256": dataset[evaluator_name]},
         "dataset": dataset,
         "flags": flags,
@@ -233,8 +249,11 @@ def _load_fixed_inputs() -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def enforce_cli_dispatch(args: argparse.Namespace) -> None:
-    """Guard direct init/run/resume/goal/start/prepare CLI calls before handlers."""
-    if getattr(args, "command", None) not in DISPATCH_COMMANDS:
+    """Guard init/run before handlers and reject unsupported dispatch commands."""
+    command = getattr(args, "command", None)
+    if command not in DISPATCH_COMMANDS:
+        if command in {"goal", "start", "prepare", "resume"}:
+            raise PreflightError(f"command {command} is not pinned for this campaign")
         return
     pins, attestation = _load_fixed_inputs()
     seed = getattr(args, "replicate_label", None)
@@ -250,7 +269,7 @@ def enforce_cli_dispatch(args: argparse.Namespace) -> None:
     except (TypeError, ValueError) as exc:
         raise PreflightError("CLI dispatch has no attested seed/ordinal") from exc
     flags = list(sys.argv[1:])
-    observed = _runtime_observations(pins, flags)
+    observed = _runtime_observations(pins, command, flags)
     validate_runtime(pins, observed, seed=seed, arm=arm, ordinal=ordinal, attestation=attestation)
 
 
@@ -259,6 +278,7 @@ def campaign_preflight_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", required=True, type=int)
     parser.add_argument("--arm", required=True, choices=("llm", "deterministic"))
     parser.add_argument("--ordinal", required=True, type=int, choices=(1, 2))
+    parser.add_argument("--command", required=True, choices=tuple(sorted(DISPATCH_COMMANDS)))
     parser.add_argument("--actual-flags-json", required=True)
     args = parser.parse_args(argv)
     try:
@@ -266,7 +286,7 @@ def campaign_preflight_main(argv: list[str] | None = None) -> int:
         flags = json.loads(args.actual_flags_json)
         if not isinstance(flags, list) or any(not isinstance(x, str) for x in flags):
             raise PreflightError("actual launch flags must be a JSON string list")
-        observed = _runtime_observations(pins, flags)
+        observed = _runtime_observations(pins, args.command, flags)
         validate_runtime(pins, observed, seed=args.seed, arm=args.arm, ordinal=args.ordinal,
                          attestation=attestation)
     except (OSError, json.JSONDecodeError, PreflightError) as exc:
