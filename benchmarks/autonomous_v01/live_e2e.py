@@ -342,7 +342,8 @@ def run(args):
     task_id = args.task or CASES[args.case]
     selection = {"case": args.case, "task_id": task_id, "model": model,
                  "seconds": args.seconds, "source_sha": sha,
-                 "mode": "REAL_PROVIDER_AND_PUBLIC_DEV", "automatic_retry": False}
+                 "mode": "REAL_PROVIDER_AND_PUBLIC_DEV", "automatic_retry": False,
+                 "approve_up_to_calls": 1}
     runner._atomic_json(root / "selection.json", selection, replace=False)
     print(json.dumps(selection), flush=True)
     print("Artifacts: " + str(root), flush=True)
@@ -399,7 +400,11 @@ def run(args):
         config = {"backend_kwargs": {
             "initial_repo": str(checkout), "base_sha": sha, "runtime_root": str(runtime),
             "state_root": str(root / "state"), "model": model,
-            "harbor_binary": str(harbor), "python_binary": sys.executable}}
+            "harbor_binary": str(harbor), "python_binary": sys.executable,
+            # --approve-live is the explicit outer consent. Pass a finite
+            # initial Explorer approval through the native CLI's own gate;
+            # the Time Only arm remains bounded by its inherited wall clock.
+            "approve_up_to_calls": 1}}
         print("Preflight passed; starting one real Full arm", flush=True)
         launch_full_arm(
             manifest_path=root / "manifest.json", preflight_path=root / "preflight.json",

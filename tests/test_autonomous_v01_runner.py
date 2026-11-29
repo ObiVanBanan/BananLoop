@@ -761,6 +761,23 @@ def test_all_catalogue_candidates_exist_in_repository():
         compile(candidate.read_bytes(), str(candidate), "exec")
 
 
+def test_full_backend_explicit_explorer_approval_is_bounded_and_default_safe(tmp_path):
+    kwargs = {
+        "initial_repo": tmp_path,
+        "base_sha": "0" * 40,
+        "runtime_root": tmp_path,
+        "state_root": tmp_path / "state",
+        "jobs_root": tmp_path / "jobs",
+        "manifest_sha256": "0" * 64,
+    }
+    default = BananLoopFullBackend(**kwargs)
+    assert default._exploration_approval_args() == ["--approve-up-to-calls", "0"]
+    approved = BananLoopFullBackend(**kwargs, approve_up_to_calls=1)
+    assert approved._exploration_approval_args() == ["--approve-up-to-calls", "1"]
+    with pytest.raises(ValueError, match="approve_up_to_calls"):
+        BananLoopFullBackend(**kwargs, approve_up_to_calls=True)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX-specific")
 def test_full_backend_kills_process_group_after_term_leader_exits(monkeypatch):
     """A terminated group leader can exit while its grandchild keeps running."""

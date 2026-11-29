@@ -1198,7 +1198,8 @@ class BananLoopFullBackend:
     def __init__(self, *, initial_repo: Path, base_sha: str, runtime_root: Path,
                  state_root: Path, jobs_root: Path, manifest_sha256: str,
                  model: str = "gpt-6-luna", harbor_binary: Path = HARBOR_BINARY,
-                 python_binary: str = sys.executable, docker_binary: str = "docker"):
+                 python_binary: str = sys.executable, docker_binary: str = "docker",
+                 approve_up_to_calls: int = 0):
         self.initial_repo = initial_repo.expanduser().resolve(strict=True)
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True)
@@ -1209,6 +1210,10 @@ class BananLoopFullBackend:
         self.harbor_binary = harbor_binary
         self.python_binary = python_binary
         self.docker_binary = docker_binary
+        if (isinstance(approve_up_to_calls, bool) or not isinstance(approve_up_to_calls, int)
+                or not 0 <= approve_up_to_calls <= 100):
+            raise ValueError("approve_up_to_calls must be an integer from 0 to 100")
+        self.approve_up_to_calls = approve_up_to_calls
         if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
             raise ValueError("BananLoop Full backend requires the frozen series manifest SHA")
 
@@ -1254,6 +1259,10 @@ class BananLoopFullBackend:
         if not isinstance(value, dict) or value.get("task_id") != task_id:
             raise ValueError(f"Full runtime descriptor task identity differs for {task_id}")
         return value
+
+    def _exploration_approval_args(self) -> list[str]:
+        """Preserve the campaign's explicit initial Explorer call approval."""
+        return ["--approve-up-to-calls", str(self.approve_up_to_calls)]
 
     @staticmethod
     def _fill(value: Any, replacements: dict[str, str]) -> Any:
@@ -1551,6 +1560,7 @@ class BananLoopFullBackend:
             "--deadline-seconds", str(remaining_seconds),
             "--task-deadline-epoch", str(deadline_epoch),
             "--timeout-seconds", "3600",
+            *self._exploration_approval_args(),
         ]
         if attestation is not None:
             explore_command.extend(["--protocol-review-attestation", local_attestation])
