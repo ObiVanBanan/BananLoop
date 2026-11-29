@@ -1,0 +1,85 @@
+{
+  "schema": "bl044-sopcc-unlimited-budget-and-dev-run-evidence-v1",
+  "source_fix_commit": "e12fcb14bbdbb6d1cb2650ed6447141e22a8449a",
+  "prior_review_snapshot": "35f5de9c266d26e104f3df001daef9f5afdb1115",
+  "prior_review_snapshot_modified": false,
+  "baseline_approval_fix_commit": "66788621811c952f3332956f509102b60f8d7168",
+  "bl054_comparison": {
+    "role_context_unlimited_fix": "7d8af03872759767b6cd52a94e64ec6b71718cb4",
+    "queue_unlimited_sentinel_fixes": ["38a5e93", "42d3f3b"],
+    "scope": "Compared only relevant RoleContextV1 and queue boundaries; confirmed against local SOPCC enqueue reproduction before porting."
+  },
+  "pre_dispatch_reproduction": {
+    "source_campaign_id": "c-598180dc9585c3a56bb7d5b38da6a148",
+    "source_fixture_sha256": "7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977",
+    "method": "SQLite read-only connections plus backup API to temporary campaign and registry copies; loaded frozen public fixture and role registry; invoked EvidenceOnlyAttemptAdapter.enqueue(node_id='explore-initial', visible_paths=('benchmarks/autoresearchexam/solutions/sopcc/policy.py','.benchmark-task-instruction.md')).",
+    "exception": {
+      "outer": "EvidenceAdapterError",
+      "outer_message": "cannot build isolated researcher context: ValidationError",
+      "cause": "pydantic.ValidationError: RoleContextV1 rejected None for budget_remaining.agent_calls, attempts, evaluator_calls, experiments, model_tokens; unlimited values were represented as null but schema allowed only integers",
+      "safe_frames": [["exploration.py", "enqueue", 345]],
+      "copied_queue_job_count": 0
+    },
+    "original_sqlite_files_mutated": false,
+    "private_grader_or_holdout_accessed": false
+  },
+  "fix": {
+    "role_context": "budget_remaining now accepts int|null, where null explicitly means unbounded",
+    "queue_boundary": "unbounded calls/tokens translate to queue sentinel 0; missing per-call token upper bound uses valid minimum 1",
+    "regression": "tests/test_exploration_adapter.py::test_time_only_unlimited_budget_survives_evidence_enqueue_and_queue"
+  },
+  "checks": {
+    "profile_command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q tests/test_are_sopcc_runner.py tests/test_are_sopcc_fixture.py tests/test_exploration_adapter.py tests/test_roles.py",
+    "profile_result": "37 passed in 0.44s",
+    "preflight_status": "READY_NON_RPDI_DIAGNOSTIC",
+    "preflight_blockers": [],
+    "preflight_harbor_started": false,
+    "preflight_live_models_started": false,
+    "preflight_sha256": "6fdcbcff3fdfaf6b27ad2a5bf7299680a88b92201a9a0f27d6aeb3502c5a28b6"
+  },
+  "live_attempt": {
+    "command": "env -u OPENAI_API_KEY PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m benchmarks.autonomous_v01.live_e2e run --case full --task sopcc-online-chance-constrained-policy --model gpt-6-luna --reasoning medium --runtime-root /home/sonik/bananloop-benchmark-env/runs/bl044-safe-20261123/runtime --harbor /home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor --out /home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-rootfix-e12fcb1-20261129 --seconds 300 --approve-live",
+    "source_sha": "e12fcb14bbdbb6d1cb2650ed6447141e22a8449a",
+    "campaign_id": "c-50c1a2cbeeba77a96ce58baa18cbd7c8",
+    "fixture_sha256": "7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977",
+    "included_tiers": ["dev"],
+    "terminal_status": "EXPLORATION_FAILED",
+    "failure_type": "TypeError",
+    "failure_detail_persisted": false,
+    "failure_diagnostics": [],
+    "provider_calls": 1,
+    "request_status": "COMPLETED",
+    "request_id": "resp_01725b62fae25bd2016b0bd58bf1ac87d2a9239e8d798f6aa8",
+    "usage_known": true,
+    "input_tokens": 5175,
+    "output_tokens": 918,
+    "total_tokens": 6093,
+    "usd_cost_reported": false,
+    "protocol_approved": false,
+    "pivot_created": false,
+    "optimization_started": false,
+    "evaluator_or_harbor_receipt": false,
+    "holdout_accessed": false,
+    "private_grader_accessed": false,
+    "automatic_retry": false,
+    "prior_clean_checkout_rejection": "One launcher invocation before committing the source fix exited 2 with 'Run from a clean checkout'; no campaign/provider call was made. It is not counted as a live arm."
+  },
+  "artifact_sha256": {
+    "selection.json": "faa87a9b715b92a1dfd52029a6927dc518b82bb1faefa5affb80e31dd9fd57d4",
+    "manifest.json": "62997bdb777240dbe592ca468f8ee3a37e6db15931546e7e8e6890ceff663eca",
+    "preflight.json": "a01f6e65f924f7f25bb4d716523ccc25cc045c213a234c826e2117b71301d7ea",
+    "live-e2e-report.json": "7dda7b110948c6c268f9f13ea1bfda841578559b2462a9ad4a794927f6d15b1e",
+    "arm/result.json": "fe41540b1f258b12f9e433221bc91c4a98fb6111e8033347e4c5d2a80109b026",
+    "arm/worker-result.json": "126864c7671c3c3c5974e3e2958a2e9c012ff15c53576d74545f80624e37e4dd",
+    "arm/evaluator-scope.json": "e4d7d982a472e9602dda927cebec33de715c90611a18e0b96b894861e2e467f8",
+    "arm/benchmark-public-dev-fixture.json": "7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977",
+    "arm/bananloop-exploration.jsonl": "4106f8af1ff6be75b7ff9e9f529dd74aa5438d0f51b7b2cb503ce0950d362a12",
+    "arm/bananloop-exploration.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "acceptance": {
+    "confirmed_pre_dispatch_product_defect_fixed": true,
+    "pre_dispatch_regression_passed": true,
+    "sopcc_controlled_cycle_complete": false,
+    "remaining_blocker": "The one completed live Exploration response is followed by a local TypeError, but current production artifacts retain only its class and no safe frames/detail. Diagnose via deterministic no-provider replay or improve safe error diagnostics, then get regression and fresh authorization for a new arm; do not replay/retry the existing arm."
+  }
+}

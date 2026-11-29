@@ -330,3 +330,46 @@ verified only through its external archived launcher/receipt because this
 checkout lacks the continuation scorer; SOPCC has a valid offline public DEV
 score and overlay, but no controlled model/verifier child. Those statuses are
 not transferred from Newton's run.
+
+### SOPCC Time Only unlimited-budget diagnosis · 29.11.2026 · `e12fcb14bbdbb6d1cb2650ed6447141e22a8449a`
+
+The pre-dispatch SOPCC failure from campaign `c-598180dc9585c3a56bb7d5b38da6a148`
+was reproduced without touching its SQLite files: a read-only SQLite backup of
+both campaign and registry databases was passed to the standard
+`EvidenceOnlyAttemptAdapter.enqueue` path in a temporary directory. The exact
+cause was Pydantic `ValidationError` in `RoleContextV1`: five unbounded resource
+values (`agent_calls`, `attempts`, `evaluator_calls`, `experiments`,
+`model_tokens`) were serialized as `None` although the model accepted only
+integers. `EvidenceAdapterError` wrapped it at `exploration.py:345`; the copied
+queue remained empty. This is a confirmed product defect, not an external
+provider blocker.
+
+The fix preserves `None` in the role context as an explicit unlimited value and
+converts `None` to the durable queue's existing `0` unlimited sentinel only at
+the role-allocation storage boundary; missing per-call token bounds now use the
+queue's minimum valid bound of `1`. Regression
+`test_time_only_unlimited_budget_survives_evidence_enqueue_and_queue` checks the
+Time Only spec, all unlimited ledger resources, role context, and READY queue
+job. This matches the independently inspected BL-054 change
+`7d8af03872759767b6cd52a94e64ec6b71718cb4` for context semantics and
+`38a5e93`/`42d3f3b` for queue sentinel handling; the actual SOPCC enqueue was
+reproduced before porting. Existing live approval propagation is retained from
+`66788621811c952f3332956f509102b60f8d7168` (explicit one-call approval; backend
+default stays zero).
+
+After the fix, the same public fixture (DEV-only SHA
+`7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977`) passed a
+fresh offline preflight (`READY_NON_RPDI_DIAGNOSTIC`, no blockers; no Harbor or
+model started); 37 focused tests passed. One fresh production Full arm was
+started at source SHA `e12fcb14bbdbb6d1cb2650ed6447141e22a8449a`, with a 300-second
+wall deadline, `gpt-6-luna`, and the normal `--approve-live` route. It dispatched
+one completed model call (5,175 input + 918 output = 6,093 tokens; usage known,
+USD cost not reported) and then returned `EXPLORATION_FAILED` / `TypeError`.
+There is no retained safe traceback or exception detail (`failure_diagnostics`
+empty), so the TypeError's source is **BLOCKED / undiagnosed**. The campaign has
+one initial graph mutation and one provider-call event; no protocol approval,
+pivot, Optimization, evaluator/Harbor receipt or candidate evaluation followed.
+No holdout or private grader was accessed; no retry was made. The baseline policy
+was captured unchanged. See
+[`bl044-sopcc-unlimited-budget-and-dev-run-20261129.md`](bl044-sopcc-unlimited-budget-and-dev-run-20261129.md)
+and its evidence JSON for commands, hashes, and reproduction details.
