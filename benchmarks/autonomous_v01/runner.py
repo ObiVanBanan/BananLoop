@@ -50,6 +50,11 @@ def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str
     agree on the complete regular-file set and safety limits.
     """
     root = Path(root)
+    # A missing output directory means the worker produced no deliverable. Keep
+    # that distinct from an unsafe root (symlink/non-directory), which remains
+    # an invalid archive input.
+    if not root.exists() and not root.is_symlink():
+        return [], []
     if root.is_symlink() or not root.is_dir():
         return [], ["output_root_missing_or_unsafe"]
     files: list[tuple[Path, str]] = []

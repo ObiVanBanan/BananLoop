@@ -766,6 +766,29 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(tmp_path, monk
         task=task, repo=timeout_root / "missing-repo", arm_root=timeout_root / "missing-snapshot",
     )
     assert missing["status"] == "MISSING_OUTPUT"
+    assert missing["files"] == []
+    assert missing["violations"] == []
+
+
+def test_snapshot_missing_output_root_is_missing_but_symlink_root_is_invalid(tmp_path):
+    from benchmarks.autonomous_v01.runner import CodexDirectBackend, inventory_output_files
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    arm = tmp_path / "arm"
+    arm.mkdir()
+    task = {"adapter": {"candidate_path": "generated/answer.py"}}
+
+    absent = CodexDirectBackend.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm)
+    assert absent["status"] == "MISSING_OUTPUT"
+    assert absent["violations"] == []
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / "generated").symlink_to(outside, target_is_directory=True)
+    files, violations = inventory_output_files(repo / "generated")
+    assert files == []
+    assert violations == ["output_root_missing_or_unsafe"]
 
 
 def test_full_backend_deadline_polling_uses_inherited_monotonic_deadline(tmp_path, monkeypatch):
