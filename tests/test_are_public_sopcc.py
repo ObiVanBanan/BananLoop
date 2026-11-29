@@ -3,6 +3,7 @@ from __future__ import annotations
 import subprocess
 
 import pytest
+from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
 
 from benchmarks.autoresearchexam import public_sopcc_dev
 
@@ -56,6 +57,20 @@ def test_public_sopcc_runner_reserves_cleanup_inside_callback_timeout(monkeypatc
             b"candidate", image=IMAGE, expected_image_id=IMAGE_ID,
             timeout_seconds=25,
         )
+
+
+def test_public_sopcc_timeout_is_typed_and_contains_no_candidate_or_process_output(monkeypatch):
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output=b"candidate secret")
+
+    monkeypatch.setattr(public_sopcc_dev.subprocess, "run", timeout)
+    with pytest.raises(TrustedPublicEvaluatorFailure) as raised:
+        public_sopcc_dev.run_public_sopcc_dev(
+            b"candidate secret", image=IMAGE, expected_image_id=IMAGE_ID,
+            timeout_seconds=60,
+        )
+    assert raised.value.failure_detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+    assert "candidate secret" not in str(raised.value)
 
 
 def test_public_sopcc_runner_rejects_panel_mismatch(monkeypatch):

@@ -18,7 +18,11 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .public_devkit import PublicDevkitError, _run_bounded_container, _stop_container
+from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
+
+from .public_devkit import (
+    PublicDevkitError, PublicDevkitTimeoutError, _run_bounded_container, _stop_container,
+)
 
 
 _IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -87,7 +91,9 @@ def run_public_sopcc_dev(
             [docker_binary, "image", "inspect", "--format", "{{.Id}}", image],
             capture_output=True, text=True, timeout=min(20, inspection_budget), check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT") from None
+    except OSError:
         raise PublicSOPCCError("could not inspect pinned public SOPCC DEV image") from None
     if inspected.returncode != 0 or inspected.stdout.strip() != expected_image_id:
         raise PublicSOPCCError("public SOPCC DEV image ID differs from the protocol pin")
@@ -152,6 +158,8 @@ def run_public_sopcc_dev(
             return result
     except OSError:
         raise PublicSOPCCError("could not prepare isolated public SOPCC DEV candidate") from None
+    except PublicDevkitTimeoutError:
+        raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT") from None
     except PublicDevkitError as exc:
         raise PublicSOPCCError(str(exc)) from None
 

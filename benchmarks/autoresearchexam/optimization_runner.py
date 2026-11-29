@@ -18,7 +18,7 @@ from typing import Any, Callable, Mapping
 from bananloop.contracts import CaseMeasurement, EvaluationResult, MetricValue
 from bananloop.evaluator_verification import EvaluatorProtocolV1
 from bananloop.trusted_evaluator import (
-    EvaluatorExecutionV1, TrustedEvaluatorError, _case_protocol_digest,
+    EvaluatorExecutionV1, TrustedEvaluatorError, TrustedPublicEvaluatorFailure, _case_protocol_digest,
     _manifest_from_bytes,
 )
 
@@ -146,9 +146,6 @@ class AREPublicEvaluatorRunner:
                 raise TrustedEvaluatorError("candidate snapshot lacks the approved task output file")
             if self.clock() >= self.deadline_epoch:
                 raise PublicGraderError("campaign deadline expired before public DEV evaluation")
-            remaining = int(self.deadline_epoch - self.clock())
-            if remaining <= 25:
-                raise PublicGraderError("campaign deadline is too close for safe public DEV cleanup")
             dev_ref = next((item for item in protocol.tiers if item.tier == "dev"), None)
             if dev_ref is None:
                 raise TrustedEvaluatorError("approved evaluator protocol lacks public DEV")
@@ -161,10 +158,18 @@ class AREPublicEvaluatorRunner:
             self._validate_aggregate_case(
                 manifest.cases, case_inputs, tier="dev",
             )
+            # The task-specific callback owns any cleanup reserve. Pass it the
+            # full remaining campaign budget so it can preserve its own bounded
+            # cleanup time while enforcing its absolute callback deadline.
+            remaining = int(self.deadline_epoch - self.clock())
+            if remaining <= 0:
+                raise PublicGraderError("campaign deadline expired before public DEV dispatch")
             try:
                 response = self.evaluate_dev(
-                    candidate, min(3600, remaining - 25),
+                    candidate, min(3600, remaining),
                 )
+            except TrustedPublicEvaluatorFailure:
+                raise
             except Exception:
                 raise TrustedEvaluatorError("public ARE DEV evaluation failed; details withheld") from None
             if not isinstance(response, Mapping) or response.get("status") != "GRADED":
