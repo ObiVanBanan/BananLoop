@@ -113,6 +113,28 @@ def test_time_only_unlimited_budget_survives_evidence_enqueue_and_queue(tmp_path
     assert allocation["upper_bound"] == 1
     assert queue.get_job(job["job_id"])["state"] == "READY"
 
+    def synthetic_success(_request, gateway, **_pin):
+        content = b"synthetic SOPCC dispatch evidence\n"
+        digest = hashlib.sha256(content).hexdigest()
+        gateway.write_artifact("synthetic.txt", content)
+        return {"node_id": "explore", "evidence_refs": ["synthetic:1"],
+                "artifacts": [{"path": "synthetic.txt", "sha256": digest}],
+                "limitations": ["synthetic no-provider regression"],
+                "next_experiment": "none",
+                "research_findings": []}
+
+    _, _, executor = _pinned_executor(queue, graph, "campaign-time-only", roles, job, synthetic_success)
+    completion = adapter.run_one(job_id=job["job_id"], worker_id="synthetic-worker", executor=executor)
+    assert completion["budget_breached"] is False
+    assert completion["budget_breached_by_resource"] == {"agent_calls": False}
+    assert queue.get_job(job["job_id"])["state"] == "COMPLETED"
+    assert queue.get_result(job["job_id"])["result"]["node_id"] == "explore"
+    settled = BudgetLedger(registry_path)
+    assert settled.snapshot("campaign-time-only")["agent_calls"] == {
+        "cap": None, "spent": 1, "reserved": 0, "unknown": 0, "revision": 2,
+    }
+    settled.close()
+
 
 def _pinned_executor(queue, graph, campaign_id, roles, job, invoke):
     spec = graph.campaign_spec()

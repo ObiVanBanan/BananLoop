@@ -11,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import time
+import traceback
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -1204,7 +1205,20 @@ def _safe_failure_diagnostics(exc: Exception) -> list[dict[str, Any]]:
                  "message": str(exc)[:400]}]
     errors = getattr(exc, "errors", None)
     if not callable(errors):
-        return []
+        repo_root = Path(__file__).resolve().parents[2]
+        safe_frames = []
+        for frame in traceback.extract_tb(exc.__traceback__ or None)[-8:]:
+            try:
+                relative_file = Path(frame.filename).resolve().relative_to(repo_root).as_posix()
+            except (OSError, ValueError):
+                continue
+            safe_frames.append({
+                "file": relative_file[:240], "line": int(frame.lineno),
+                "function": str(frame.name)[:120],
+            })
+        return ([{"location": [], "type": "python_exception",
+                  "message": "exception message omitted", "frames": safe_frames}]
+                if safe_frames else [])
     try:
         records = errors(include_input=False, include_context=False, include_url=False)
     except TypeError:

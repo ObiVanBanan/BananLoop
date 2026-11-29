@@ -355,6 +355,36 @@ def test_actual_provider_overrun_is_recorded_and_blocks_future_claims(tmp_path):
     queue.close()
 
 
+def test_complete_unlimited_campaign_records_usage_without_cap_type_error(tmp_path):
+    path = tmp_path / "unlimited-complete.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("root", {"agent_calls": None})
+    ledger.close()
+    queue = DurableWorkerQueue(path)
+    queue.enqueue(
+        job_id="job-unlimited", enqueue_key="enqueue:unlimited",
+        campaign_id="root", action_id="action:unlimited",
+        resource="agent_calls", upper_bound=1,
+        request={"operation": "research", "job": "unlimited"},
+    )
+    lease = queue.claim("job-unlimited", "worker-unlimited", lease_seconds=30, now=100)
+    queue.mark_dispatched("job-unlimited", "worker-unlimited", lease["fence"], now=101)
+
+    result = queue.complete(
+        "job-unlimited", "worker-unlimited", lease["fence"],
+        output_digest="a" * 64, receipt_digest="b" * 64,
+        actual_amount=1, actual_usage={"agent_calls": 1}, now=102,
+    )
+
+    assert result["budget_breached"] is False
+    assert result["budget_breached_by_resource"] == {"agent_calls": False}
+    assert queue.get_job("job-unlimited")["state"] == "COMPLETED"
+    assert BudgetLedger(path).snapshot("root")["agent_calls"] == {
+        "cap": None, "spent": 1, "reserved": 0, "unknown": 0, "revision": 2,
+    }
+    queue.close()
+
+
 def test_secondary_usage_over_reservation_is_reported_even_below_campaign_cap(tmp_path):
     path = tmp_path / "campaign-registry.sqlite3"
     ledger = BudgetLedger(path)
