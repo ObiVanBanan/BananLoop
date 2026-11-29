@@ -161,7 +161,11 @@ def test_timeout_without_promotions_returns_only_proven_baseline(tmp_path):
     assert outcome == "NO_IMPROVEMENT"
 
 
-def test_pivot_child_recovers_parent_approved_baseline_through_bound_handoff(tmp_path):
+@pytest.mark.parametrize("damage", [
+    "none", "missing_handoff", "bad_handoff", "bad_approval", "bad_lineage",
+    "bad_baseline_sha", "promotion_without_pointer",
+])
+def test_pivot_child_recovers_parent_approved_baseline_through_bound_handoff(tmp_path, damage):
     from bananloop.contracts import parse_campaign_spec_document
     from bananloop.evaluator_verification import (
         EvaluatorProtocolV1, EvaluatorTierManifestV1, MetricDiscoveryProposalV1,
@@ -277,9 +281,54 @@ def test_pivot_child_recovers_parent_approved_baseline_through_bound_handoff(tmp
              json.dumps(handoff_payload, sort_keys=True, separators=(",", ":"))),
         )
 
-    selected, outcome = resolve_champion(child_root, CAMPAIGN)
+    with sqlite3.connect(db_path) as conn:
+        # The interrupted pivot arm has not created a child pointer yet.
+        conn.execute("DELETE FROM champion_state")
+        if damage == "missing_handoff":
+            conn.execute("DELETE FROM evaluator_protocol_handoffs")
+        elif damage == "bad_handoff":
+            conn.execute(
+                "UPDATE evaluator_protocol_handoffs SET protocol_digest=?",
+                ("f" * 64,),
+            )
+        elif damage == "bad_approval":
+            conn.execute(
+                "UPDATE evaluator_protocol_handoffs SET approval_digest=?",
+                ("f" * 64,),
+            )
+        elif damage == "bad_lineage":
+            conn.execute(
+                "UPDATE evaluator_protocol_handoffs SET allocation_id=?",
+                ("wrong-allocation",),
+            )
+        elif damage == "bad_baseline_sha":
+            from bananloop.evaluator_verification import _digest
+            row = conn.execute(
+                "SELECT handoff_digest,payload_json FROM evaluator_protocol_handoffs",
+            ).fetchone()
+            payload = json.loads(row[1])
+            payload["source_snapshot_id"] = "0" * 40
+            damaged_digest = _digest(payload)
+            conn.execute(
+                "UPDATE evaluator_protocol_handoffs SET handoff_digest=?,payload_json=?",
+                (damaged_digest, json.dumps(payload, sort_keys=True, separators=(",", ":"))),
+            )
+        elif damage == "promotion_without_pointer":
+            conn.execute(
+                "INSERT INTO champion_promotion_history VALUES(1,?,?,?)",
+                (CAMPAIGN, baseline, "missing-integration-receipt"),
+            )
+
+    if damage != "none":
+        with pytest.raises(ChampionRecoveryError):
+            resolve_champion(child_root, CAMPAIGN)
+        return
+
+    diagnostics = {}
+    selected, outcome = resolve_champion(child_root, CAMPAIGN, diagnostics=diagnostics)
     assert selected == baseline
     assert outcome == "NO_IMPROVEMENT"
+    assert diagnostics["recovered_from"] == "validated_parent_protocol_handoff"
     recovered = materialize_snapshot(child_root, CAMPAIGN, selected, arm_root / "recovered")
     assert _git(recovered, "rev-parse", "HEAD") == baseline
     assert _git(recovered, "status", "--porcelain") == ""
