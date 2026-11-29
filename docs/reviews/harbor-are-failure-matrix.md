@@ -373,3 +373,40 @@ No holdout or private grader was accessed; no retry was made. The baseline polic
 was captured unchanged. See
 [`bl044-sopcc-unlimited-budget-and-dev-run-20261129.md`](bl044-sopcc-unlimited-budget-and-dev-run-20261129.md)
 and its evidence JSON for commands, hashes, and reproduction details.
+
+### SOPCC post-dispatch completion follow-up · 29.11.2026 · source `7154c32c834f4217871dfa74ab3c2dc4238290b3`
+
+A no-provider end-to-end reproduction using the standard SOPCC-shaped Time Only
+spec, role registry, `EvidenceOnlyAttemptAdapter.enqueue`, a synthetic successful
+pinned role response, and `EvidenceOnlyAttemptAdapter.run_one` reproduced the
+post-dispatch failure from run `c-50c1a2cbeeba77a96ce58baa18cbd7c8`. The trace was
+`TypeError: '>' not supported between instances of 'int' and 'NoneType'`, through
+`exploration.py:run_one:554` to `worker_queue.py:complete:619`: the queue compared
+spent+reserved+unknown to a `None` campaign cap. The live response in that prior
+run was COMPLETED with 6,093 known tokens; no protocol approval, pivot,
+Optimization, evaluator, or Harbor receipt followed. The synthetic regression
+now settles the same queue job as COMPLETED with a null cap and records one unit
+spent.
+
+The integrated BL-054 branch at `46f1f480767eb29b2d8c8992cad47c51b1473c92`
+shares merge base `82b84306c3f96afad4a865fc86cd6cb95a79ad89` with this branch. It
+already includes the equivalent source fixes in `7d8af03` (RoleContext null for
+unlimited), `38a5e93`/`42d3f3b` (queue sentinel handling), and `28d6dd2` (nullable
+cap completion plus sanitized relative traceback frames). This branch's source
+commit `7154c32c834f4217871dfa74ab3c2dc4238290b3` ports the latter guard and
+sanitized diagnostics, and adds both a direct queue regression and a full
+synthetic SOPCC adapter-to-queue regression. Do not replay `e12fcb1`'s RoleContext
+or sentinel hunks onto that BL-054 head. For integrating BL-044 behavior into
+BL-054, retain the already-present `7d8af03`, `38a5e93`, `42d3f3b`, `28d6dd2`;
+port/cherry-pick the still-absent `6678862` explicit approval propagation for
+`live_e2e --approve-live`, then bring the full adapter regression from
+`7154c32` (the direct queue and sanitized diagnostics tests already exist there).
+No BL-054 files were changed in this task.
+
+Offline checks at source `7154c32`:
+
+- `PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q tests/test_are_sopcc_runner.py tests/test_are_sopcc_fixture.py tests/test_exploration_adapter.py tests/test_worker_queue.py tests/test_roles.py tests/test_v2_campaign_cli.py` — **123 passed**.
+- Normal autonomous preflight — **READY_NON_RPDI_DIAGNOSTIC**, no blockers, Harbor 0.25.0; no Harbor process or live model started. Preflight SHA-256: `25622e712a9a09c8ba6228eedd8608386bfeeea7910c0c9d9d5d05f95a03c274`.
+
+**SOPCC controlled-cycle status remains BLOCKED/incomplete:** the previous single live response got past dispatch but its campaign had no durable success because nullable-cap completion raised; this source fix is now covered offline but no new live attempt was made. A fresh bounded run can now use the previously approved one-call DEV path; its exact command and merge sequence are in
+[`bl044-sopcc-completion-diagnostic-20261129.md`](bl044-sopcc-completion-diagnostic-20261129.md).
