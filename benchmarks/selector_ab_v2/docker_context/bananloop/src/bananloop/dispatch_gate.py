@@ -47,6 +47,9 @@ def _read_json(path: Path, label: str) -> dict[str, Any]:
 def validate_pins(pins: Any) -> dict[str, Any]:
     if not isinstance(pins, dict) or pins.get("schema_version") != 1:
         raise PreflightError("unsupported or missing runtime pins schema")
+    status = pins.get("status")
+    if status not in {"READY", "BLOCKED"}:
+        raise PreflightError("manifest status must be READY or BLOCKED")
     model = pins.get("model")
     if not isinstance(model, dict):
         raise PreflightError("model pin is missing")
@@ -54,11 +57,13 @@ def validate_pins(pins: Any) -> dict[str, Any]:
         raise PreflightError("model.provider must be pinned")
     if not isinstance(model.get("id"), str) or not model["id"].strip():
         raise PreflightError("model.id must be pinned")
-    _sha(model.get("revision_sha256"), "model.revision_sha256")
+    if "revision_sha256" not in model:
+        raise PreflightError("model.revision_sha256 is required")
+    revision = model["revision_sha256"]
+    if status == "READY" or revision is not None:
+        _sha(revision, "model.revision_sha256")
     if not isinstance(model.get("reasoning_effort"), str) or not model["reasoning_effort"]:
         raise PreflightError("model.reasoning_effort must be pinned")
-    if pins.get("status") != "READY":
-        raise PreflightError("manifest status is not READY for model dispatch")
 
     evaluator = pins.get("evaluator")
     if not isinstance(evaluator, dict):
@@ -161,6 +166,8 @@ def validate_runtime(
 ) -> dict[str, Any]:
     """Validate static inputs, trusted image provenance, then fail on opaque model identity."""
     expected = validate_pins(pins)
+    if expected["status"] != "READY":
+        raise PreflightError("manifest status is BLOCKED; model dispatch is not allowed")
     if not isinstance(observed, dict):
         raise PreflightError("runtime observations are missing")
     if "model" in observed or "image" in observed:
@@ -299,6 +306,8 @@ def campaign_preflight_main(argv: list[str] | None = None) -> int:
 def launch_container(manifest_path: Path, image_ref: str, *, seed: int, arm: str, ordinal: int) -> int:
     """Inspect the selected image on the host and execute only by its immutable ID."""
     pins = validate_pins(_read_json(manifest_path, "runtime manifest"))
+    if pins["status"] != "READY":
+        raise PreflightError("manifest status is BLOCKED; container launch is not allowed")
     if seed not in pins["seeds"] or arm not in {"llm", "deterministic"} or ordinal not in {1, 2}:
         raise PreflightError("requested trial slot is not pinned")
     if pins["arm_order_by_seed"][str(seed)][ordinal - 1] != arm:

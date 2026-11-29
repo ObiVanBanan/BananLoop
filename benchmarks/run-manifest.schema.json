@@ -25,7 +25,7 @@
       "properties": {
         "provider": {"type": "string", "minLength": 1},
         "id": {"type": "string", "minLength": 1},
-        "revision_sha256": {"$ref": "#/$defs/sha256"},
+        "revision_sha256": {"oneOf": [{"$ref": "#/$defs/sha256"}, {"type": "null"}]},
         "reasoning_effort": {"type": "string", "minLength": 1}
       },
       "additionalProperties": false
@@ -53,9 +53,13 @@
       "additionalProperties": false
     },
     "flags": {
-      "type": "array",
-      "minItems": 1,
-      "items": {"type": "string", "minLength": 1}
+      "type": "object",
+      "required": ["init", "run"],
+      "properties": {
+        "init": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "run": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      },
+      "additionalProperties": false
     },
     "seeds": {
       "type": "array",
@@ -77,6 +81,12 @@
     "blockers": {"type": "array", "items": {"type": "string"}}
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"const": "READY"}}, "required": ["status"]},
+      "then": {"properties": {"model": {"properties": {"revision_sha256": {"$ref": "#/$defs/sha256"}}}}}
+    }
+  ],
   "$defs": {
     "sha256": {"type": "string", "pattern": "^(sha256:)?[0-9a-f]{64}$"}
   }

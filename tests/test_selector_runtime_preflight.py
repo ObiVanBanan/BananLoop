@@ -207,11 +207,86 @@ def test_cli_command_argv_tampering_never_reaches_handler(bindings, monkeypatch,
     assert calls == []
 
 
-def test_null_model_revision_is_rejected_without_inventing_a_pin(bindings):
+@pytest.mark.parametrize("command", ["init", "run"])
+@pytest.mark.parametrize("revision", [None, _sha("known revision")])
+def test_cli_blocked_revision_never_reaches_handler(bindings, monkeypatch, command, revision):
+    from benchmarks.selector_ab_v2.docker_context.bananloop.src.bananloop import cli
+
+    pins, _, attestation = bindings
+    pins["status"] = "BLOCKED"
+    pins["model"]["revision_sha256"] = revision
+    assert preflight.validate_pins(pins)["status"] == "BLOCKED"
+    gate = sys.modules[cli.enforce_cli_dispatch.__globals__["__name__"]]
+    monkeypatch.setattr(gate, "_load_fixed_inputs", lambda: (pins, attestation))
+    monkeypatch.setattr(gate, "_runtime_observations", lambda _pins, selected, flags: {
+        "command": selected,
+        "evaluator": pins["evaluator"],
+        "dataset": pins["dataset"],
+        "flags": flags,
+        "seeds": pins["seeds"],
+        "arm_order_by_seed": pins["arm_order_by_seed"],
+        "codex_cli_version": pins["codex_cli_version"],
+    })
+    calls = []
+    monkeypatch.setattr(cli, "cmd_init", lambda _args: calls.append("init") or 0)
+    monkeypatch.setattr(cli, "cmd_run", lambda _args, resume=False: calls.append("run") or 0)
+    monkeypatch.setattr(sys, "argv", ["bananloop", *pins["flags"][command]])
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main()
+    assert exit_info.value.code == 2
+    assert calls == []
+
+
+def test_blocked_manifest_accepts_null_revision_without_becoming_ready(bindings):
+    pins, _, _ = bindings
+    pins["status"] = "BLOCKED"
+    pins["model"]["revision_sha256"] = None
+    assert preflight.validate_pins(pins)["status"] == "BLOCKED"
+    calls = []
+    with pytest.raises(PreflightError, match="manifest status is BLOCKED"):
+        preflight.dispatch_after_preflight(
+            pins, {}, seed=503, arm="llm", ordinal=1,
+            dispatch=lambda: calls.append("called"),
+        )
+    assert calls == []
+
+
+def test_ready_manifest_cannot_have_null_revision(bindings):
     pins, _, _ = bindings
     pins["model"]["revision_sha256"] = None
     with pytest.raises(PreflightError, match="model.revision_sha256"):
         preflight.validate_pins(pins)
+
+
+@pytest.mark.parametrize("status", ["READY", "BLOCKED"])
+def test_missing_revision_is_rejected(bindings, status):
+    pins, _, _ = bindings
+    pins["status"] = status
+    del pins["model"]["revision_sha256"]
+    with pytest.raises(PreflightError, match="model.revision_sha256"):
+        preflight.validate_pins(pins)
+
+
+def test_blocked_manifest_rejects_malformed_revision(bindings):
+    pins, _, _ = bindings
+    pins["status"] = "BLOCKED"
+    pins["model"]["revision_sha256"] = "invalid"
+    with pytest.raises(PreflightError, match="model.revision_sha256"):
+        preflight.validate_pins(pins)
+
+
+@pytest.mark.parametrize("revision", [None, _sha("known revision")])
+def test_blocked_manifest_never_launches_container(bindings, tmp_path, monkeypatch, revision):
+    pins, _, _ = bindings
+    pins["status"] = "BLOCKED"
+    pins["model"]["revision_sha256"] = revision
+    path = tmp_path / "blocked.json"
+    path.write_text(json.dumps(pins), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(preflight._gate.subprocess, "run", lambda *args, **kwargs: calls.append(args))
+    with pytest.raises(PreflightError, match="manifest status is BLOCKED"):
+        preflight.launch_container(path, "local:tag", seed=503, arm="llm", ordinal=1)
+    assert calls == []
 
 
 def test_host_launcher_uses_docker_inspect_not_caller_image_json(bindings, tmp_path, monkeypatch):
