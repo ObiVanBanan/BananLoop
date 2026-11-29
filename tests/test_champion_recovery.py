@@ -108,6 +108,150 @@ def _database(child_root: Path, baseline: str, champion: str | None = None,
     return path
 
 
+def _child_handoff_database(child_root: Path, baseline: str) -> Path:
+    from bananloop.contracts import OptimizationCampaignSpecV2
+    from bananloop.evaluator_verification import (
+        EvaluatorProtocolV1, EvaluatorTierManifestV1,
+        MetricDiscoveryProposalV1, VerifierReceiptV1, _digest,
+    )
+
+    parent_id, campaign_id = "parent-campaign", CAMPAIGN
+    parent_spec_hash = "a" * 64
+    allocation_id = "allocation-1"
+    protocol = EvaluatorProtocolV1(
+        protocol_id="newton-public-dev", version=1,
+        source_snapshot_id=baseline, evaluator_bundle_sha256="b" * 64,
+        entrypoint=("python", "evaluator.py"), metric_id="task_score",
+        metric_field="task_score", direction="MAXIMIZE", aggregation="MEAN",
+        tiers=(EvaluatorTierManifestV1(
+            tier="dev", manifest_sha256="c" * 64, case_count=1,
+        ),),
+    )
+    protocol_digest = protocol.content_digest()
+    proposal_payload = {
+        "schema_version": 1, "campaign_id": parent_id,
+        "spec_hash": parent_spec_hash, "source_snapshot_id": baseline,
+        "source_node_id": "research", "source_job_id": "research-job",
+        "source_fence": 1, "source_request_hash": "d" * 64,
+        "source_output_digest": "e" * 64, "source_event_cursor": 1,
+        "proposer_role_id": "researcher",
+        "proposer_role_instance_id": "researcher-instance",
+        "proposer_binding_digest": "f" * 64,
+        "protocol": protocol.model_dump(mode="json"),
+        "evidence_refs": ["artifact://sha256/" + "1" * 64],
+    }
+    proposal_payload["proposal_digest"] = _digest(proposal_payload)
+    proposal = MetricDiscoveryProposalV1.model_validate(proposal_payload)
+    receipt_payload = {
+        "proposal_digest": proposal.proposal_digest, "campaign_id": parent_id,
+        "spec_hash": parent_spec_hash, "source_snapshot_id": baseline,
+        "protocol_id": protocol.protocol_id, "protocol_version": protocol.version,
+        "protocol_digest": protocol_digest, "proposer_job_id": "research-job",
+        "proposer_fence": 1, "proposer_role_instance_id": "researcher-instance",
+        "verifier_job_id": "verifier-job", "verifier_fence": 1,
+        "verifier_role_id": "independent_verifier",
+        "verifier_role_instance_id": "verifier-instance",
+        "verifier_binding_digest": "2" * 64, "verifier_request_hash": "3" * 64,
+        "verifier_output_digest": "4" * 64, "review_material_digest": "5" * 64,
+        "decision": "APPROVE", "checks": ["protocol_identity"],
+    }
+    receipt_digest = _digest(receipt_payload)
+    approval_digest = _digest({
+        "receipt_digest": receipt_digest, "protocol_digest": protocol_digest,
+    })
+    receipt = VerifierReceiptV1.model_validate({
+        **receipt_payload, "receipt_digest": receipt_digest,
+        "approval_digest": approval_digest,
+    })
+    handoff_payload = {
+        "schema_version": 2, "parent_campaign_id": parent_id,
+        "parent_spec_hash": parent_spec_hash, "allocation_id": allocation_id,
+        "proposal_digest": proposal.proposal_digest,
+        "receipt_digest": receipt.receipt_digest,
+        "approval_digest": receipt.approval_digest,
+        "protocol_id": protocol.protocol_id, "protocol_version": protocol.version,
+        "protocol_digest": protocol_digest, "source_snapshot_id": baseline,
+        "assets": [],
+    }
+    handoff_digest = _digest(handoff_payload)
+    spec = OptimizationCampaignSpecV2.model_validate({
+        "schema_version": 2, "mode": "OPTIMIZATION", "goal": "Time-only DEV child",
+        "source_repo": str(child_root), "base_commit": baseline,
+        "autonomy": {"mode": "FULL_AUTO", "scope_digest": "6" * 64,
+                      "scope_version": 1},
+        "budget": {"max_experiments": None, "max_attempts": None,
+                    "max_agent_calls": None, "max_evaluator_calls": None,
+                    "deadline_seconds": 300, "plateau_experiments": None,
+                    "max_model_tokens": None, "model_token_reserve": None},
+        "time_only": True, "role_registry_digest": "7" * 64,
+        "evaluator_fixture_digest": "8" * 64,
+        "parent": {"parent_campaign_id": parent_id, "allocation_id": allocation_id,
+                   "parent_spec_hash": parent_spec_hash,
+                   "pivot_proposal_id": "pivot-" + "9" * 24,
+                   "pivot_proposal_digest": "a" * 64,
+                   "pivot_decision_id": "pivot-decision",
+                   "protocol_handoff_digest": handoff_digest},
+        "evaluation": {"protocol_id": protocol.protocol_id,
+                       "version": protocol.version,
+                       "content_sha256": protocol_digest,
+                       "approval_digest": approval_digest},
+        "benchmark_integration_tier": "dev",
+    })
+    path = child_root / "campaign.sqlite3"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as conn:
+        conn.execute("PRAGMA user_version=5")
+        conn.executescript("""
+            CREATE TABLE graph_campaign_identity(id INTEGER PRIMARY KEY, campaign_id TEXT);
+            CREATE TABLE champion_state(id INTEGER PRIMARY KEY, campaign_id TEXT,
+                                        snapshot_id TEXT, revision INTEGER);
+            CREATE TABLE champion_promotion_history(revision INTEGER, campaign_id TEXT,
+                promoted_snapshot_id TEXT, integration_receipt_digest TEXT);
+            CREATE TABLE campaigns(id INTEGER PRIMARY KEY, spec_json TEXT, spec_hash TEXT);
+            CREATE TABLE evaluator_protocol_handoffs(handoff_digest TEXT, child_campaign_id TEXT,
+                child_spec_hash TEXT, parent_campaign_id TEXT, parent_spec_hash TEXT,
+                allocation_id TEXT, approval_digest TEXT, receipt_digest TEXT,
+                protocol_id TEXT, protocol_version INTEGER, protocol_digest TEXT,
+                payload_json TEXT);
+            CREATE TABLE evaluator_protocol_proposals(proposal_digest TEXT, campaign_id TEXT,
+                spec_hash TEXT, source_snapshot_id TEXT, protocol_id TEXT,
+                protocol_version INTEGER, protocol_digest TEXT, proposal_json TEXT);
+            CREATE TABLE evaluator_verifier_receipts(receipt_digest TEXT, proposal_digest TEXT,
+                campaign_id TEXT, spec_hash TEXT, source_snapshot_id TEXT,
+                protocol_digest TEXT, decision TEXT, approval_digest TEXT, receipt_json TEXT);
+            CREATE TABLE evaluator_integration_receipts(receipt_digest TEXT, campaign_id TEXT,
+                candidate_snapshot_id TEXT, decision TEXT, receipt_json TEXT,
+                core_evidence_digest TEXT);
+            CREATE TABLE evaluator_integration_evidence(evidence_digest TEXT, evidence_json TEXT);
+        """)
+        conn.execute("INSERT INTO graph_campaign_identity VALUES(1,?)", (campaign_id,))
+        conn.execute("INSERT INTO champion_state VALUES(1,?,?,0)", (campaign_id, baseline))
+        conn.execute("INSERT INTO campaigns VALUES(1,?,?)",
+                     (spec.model_dump_json(), spec.approved_hash()))
+        conn.execute(
+            "INSERT INTO evaluator_protocol_handoffs VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (handoff_digest, campaign_id, spec.approved_hash(), parent_id,
+             parent_spec_hash, allocation_id, approval_digest, receipt.receipt_digest,
+             protocol.protocol_id, protocol.version, protocol_digest,
+             json.dumps(handoff_payload, sort_keys=True, separators=(",", ":"))),
+        )
+        conn.execute(
+            "INSERT INTO evaluator_protocol_proposals VALUES(?,?,?,?,?,?,?,?)",
+            (proposal.proposal_digest, parent_id, parent_spec_hash, baseline,
+             protocol.protocol_id, protocol.version, protocol_digest,
+             json.dumps(proposal.model_dump(mode="json"), sort_keys=True,
+                        separators=(",", ":"))),
+        )
+        conn.execute(
+            "INSERT INTO evaluator_verifier_receipts VALUES(?,?,?,?,?,?,?,?,?)",
+            (receipt.receipt_digest, proposal.proposal_digest, parent_id,
+             parent_spec_hash, baseline, protocol_digest, receipt.decision,
+             receipt.approval_digest, json.dumps(receipt.model_dump(mode="json"),
+                                                  sort_keys=True, separators=(",", ":"))),
+        )
+    return path
+
+
 def _repo(root: Path) -> tuple[Path, str]:
     repo = root / "source"
     repo.mkdir()
@@ -151,6 +295,34 @@ def test_timeout_without_promotions_returns_only_proven_baseline(tmp_path):
 
     assert selected == baseline
     assert outcome == "NO_IMPROVEMENT"
+
+
+def test_timeout_recovers_child_baseline_from_parent_approved_time_only_handoff(tmp_path):
+    repo, baseline = _repo(tmp_path)
+    child_root = tmp_path / "campaigns" / CAMPAIGN
+    _snapshot(child_root, baseline, repo)
+    _child_handoff_database(child_root, baseline)
+
+    diagnostics = {}
+    selected, outcome = resolve_champion(child_root, CAMPAIGN, diagnostics=diagnostics)
+
+    assert (selected, outcome) == (baseline, "NO_IMPROVEMENT")
+    assert diagnostics["baseline_approval_source"] == "PARENT_PROTOCOL_HANDOFF"
+
+
+def test_timeout_rejects_tampered_child_protocol_handoff(tmp_path):
+    repo, baseline = _repo(tmp_path)
+    child_root = tmp_path / "campaigns" / CAMPAIGN
+    _snapshot(child_root, baseline, repo)
+    database = _child_handoff_database(child_root, baseline)
+    with sqlite3.connect(database) as conn:
+        conn.execute(
+            "UPDATE evaluator_protocol_handoffs SET payload_json=?",
+            (json.dumps({"schema_version": 2, "source_snapshot_id": "0" * 40}),),
+        )
+
+    with pytest.raises(ChampionRecoveryError, match="handoff"):
+        resolve_champion(child_root, CAMPAIGN)
 
 
 @pytest.mark.parametrize("damage", ["bad_receipt", "missing_snapshot", "missing_pointer"])

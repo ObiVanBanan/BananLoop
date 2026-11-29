@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import json
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,101 @@ from typing import Any
 
 class ChampionRecoveryError(ValueError):
     """The durable Champion cannot be proven safe to return."""
+
+
+def _canonical_digest(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"),
+                         ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _approved_handoff_source(conn: sqlite3.Connection, campaign_id: str,
+                             snapshot_id: str) -> bool:
+    """Check a child baseline against its installed, parent-approved protocol handoff."""
+    tables = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {"campaigns", "evaluator_protocol_handoffs"} <= tables:
+        return False
+    rows = conn.execute(
+        "SELECT h.*,c.spec_json,c.spec_hash AS campaign_spec_hash "
+        "FROM evaluator_protocol_handoffs h JOIN campaigns c ON c.id=1 "
+        "WHERE h.child_campaign_id=?", (campaign_id,),
+    ).fetchall()
+    if not rows:
+        return False
+    if len(rows) != 1:
+        raise ChampionRecoveryError("child campaign has ambiguous approved protocol handoffs")
+    handoff = rows[0]
+    try:
+        from bananloop.contracts import (
+            OptimizationCampaignSpecV2, parse_campaign_spec_document,
+        )
+        from bananloop.evaluator_verification import (
+            MetricDiscoveryProposalV1, VerifierReceiptV1,
+        )
+
+        child_spec = parse_campaign_spec_document(handoff["spec_json"])
+        if not isinstance(child_spec, OptimizationCampaignSpecV2):
+            raise ValueError("child spec is not an optimization spec")
+        parent = child_spec.parent
+        if (parent is None or child_spec.approved_hash() != handoff["campaign_spec_hash"]
+                or handoff["child_spec_hash"] != child_spec.approved_hash()
+                or parent.protocol_handoff_digest != handoff["handoff_digest"]
+                or parent.parent_campaign_id != handoff["parent_campaign_id"]
+                or parent.parent_spec_hash != handoff["parent_spec_hash"]
+                or parent.allocation_id != handoff["allocation_id"]
+                or child_spec.evaluation.approval_digest != handoff["approval_digest"]
+                or child_spec.evaluation.protocol_id != handoff["protocol_id"]
+                or child_spec.evaluation.version != handoff["protocol_version"]
+                or child_spec.evaluation.content_sha256 != handoff["protocol_digest"]):
+            raise ValueError("child spec does not bind the approved protocol handoff")
+        payload = json.loads(handoff["payload_json"])
+        if (not isinstance(payload, dict)
+                or _canonical_digest(payload) != handoff["handoff_digest"]
+                or payload.get("schema_version") != 2
+                or payload.get("parent_campaign_id") != handoff["parent_campaign_id"]
+                or payload.get("parent_spec_hash") != handoff["parent_spec_hash"]
+                or payload.get("allocation_id") != handoff["allocation_id"]
+                or payload.get("approval_digest") != handoff["approval_digest"]
+                or payload.get("receipt_digest") != handoff["receipt_digest"]
+                or payload.get("protocol_id") != handoff["protocol_id"]
+                or payload.get("protocol_version") != handoff["protocol_version"]
+                or payload.get("protocol_digest") != handoff["protocol_digest"]
+                or payload.get("source_snapshot_id") != snapshot_id):
+            raise ValueError("protocol handoff does not bind this baseline")
+        proposal_row = conn.execute(
+            "SELECT * FROM evaluator_protocol_proposals WHERE proposal_digest=?",
+            (payload.get("proposal_digest"),),
+        ).fetchone()
+        receipt_row = conn.execute(
+            "SELECT * FROM evaluator_verifier_receipts WHERE receipt_digest=?",
+            (handoff["receipt_digest"],),
+        ).fetchone()
+        if proposal_row is None or receipt_row is None:
+            raise ValueError("protocol handoff is missing its copied approval records")
+        proposal = MetricDiscoveryProposalV1.model_validate_json(proposal_row["proposal_json"])
+        receipt = VerifierReceiptV1.model_validate_json(receipt_row["receipt_json"])
+        if (proposal.proposal_digest != payload.get("proposal_digest")
+                or proposal.campaign_id != handoff["parent_campaign_id"]
+                or proposal.spec_hash != handoff["parent_spec_hash"]
+                or proposal.source_snapshot_id != snapshot_id
+                or proposal.protocol.protocol_id != handoff["protocol_id"]
+                or proposal.protocol.version != handoff["protocol_version"]
+                or proposal.protocol.content_digest() != handoff["protocol_digest"]
+                or receipt.receipt_digest != handoff["receipt_digest"]
+                or receipt.proposal_digest != proposal.proposal_digest
+                or receipt.campaign_id != handoff["parent_campaign_id"]
+                or receipt.spec_hash != handoff["parent_spec_hash"]
+                or receipt.source_snapshot_id != snapshot_id
+                or receipt.protocol_digest != handoff["protocol_digest"]
+                or receipt.decision != "APPROVE"
+                or receipt.approval_digest != handoff["approval_digest"]):
+            raise ValueError("copied approval records do not bind the handed-off baseline")
+    except ChampionRecoveryError:
+        raise
+    except Exception as exc:
+        raise ChampionRecoveryError("child protocol handoff is invalid or incomplete") from exc
+    return True
 
 
 def locate_campaign(child_state_root: Path) -> tuple[Path, str]:
@@ -66,6 +162,7 @@ def resolve_champion(child_root: Path, campaign_id: str, *,
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True,
                                      timeout=1)) as conn:
+            conn.row_factory = sqlite3.Row
             conn.execute("BEGIN")
             if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise ChampionRecoveryError("campaign database integrity check failed")
@@ -101,7 +198,11 @@ def resolve_champion(child_root: Path, campaign_id: str, *,
                     "WHERE v.campaign_id=? AND p.campaign_id=? AND v.decision='APPROVE'",
                     (campaign_id, campaign_id),
                 ).fetchall()
-                if not any(row[0] == snapshot for row in approved_sources):
+                if any(row[0] == snapshot for row in approved_sources):
+                    detail["baseline_approval_source"] = "LOCAL_PROTOCOL_APPROVAL"
+                elif _approved_handoff_source(conn, campaign_id, snapshot):
+                    detail["baseline_approval_source"] = "PARENT_PROTOCOL_HANDOFF"
+                else:
                     raise ChampionRecoveryError("baseline pointer is not bound to approved campaign source")
                 outcome = "NO_IMPROVEMENT"
             else:

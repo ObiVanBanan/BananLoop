@@ -115,6 +115,45 @@ independent holdout for ACT Tensor, CausalPFN, or HiCard.
 | Shortest-CI fixture optimizes a different metric | The currently selected runtime fixture SHA-256 is `243fcda802333b9a5b4de2322757a538b9354373705c05d474f3d6dca5d424e2`; its DEV case declares `relative_interval_length`, field `metric`, `MINIMIZE`, and the public validation semantics `public_are.validation_score=relative_interval_length.lower_is_better.v1`. Runtime descriptor SHA-256: `ade2dd7685a45f4a312d092fc6dde2af3ca7b754114ae03bc979e91ace30b927`. | PASS for the pinned fixture's metric semantics. |
 | Newton/SOPCC Full optimization fails | Current safe runtime descriptors and overlays pass offline preflight. A fresh public DEV score of the checked-in Newton starter returned `GRADED`, one cell, `dev_score=-1.0`; SOPCC returned `GRADED`, four episodes, `dev_score=3.3136`. The image IDs matched the pins. For Newton, three actual independent-verifier runs were made with bounded live DEV scope. The initial fixture SHA-256 `7571c1e6f2a4b94ae19e499d9686558cb42d33c50ab7515680f1201094fc260` had 18 ZIP entries and omitted `public_dev_cli.py`; the second fixture SHA-256 `733ea5a984678e60eb6a97e4a5de4360547f636d54b200b1159d4f6e597ee633` was rebuilt from the current pinned inputs and includes 19 entries, including that file. Its genuine verifier rejected the proposed `metric`/`MINIMIZE` protocol against backend `task_score`/`MAXIMIZE`; attaching the existing public attestation in a third run did not approve the protocol because the numerical DEV/VALIDATION score mapping and comparison scope remain unestablished. The three attempts used 153,086 live model tokens total and created no Optimization child. | BLOCKED: no human choice can make the incorrect metric acceptable; the fixed two-tier contract requires an exact source-backed score mapping and a reviewed campaign comparison budget. DEV-only would require a new backend/fixture contract and explicit scope change. SOPCC has offline public DEV and overlay evidence only; no controlled model/verifier run or Optimization child was made. See the detailed packet at [`bl044-newton-protocol-decision-20261129.md`](bl044-newton-protocol-decision-20261129.md) and digests in [`evidence/bl044-newton-verifier-82b8430.json`](evidence/bl044-newton-verifier-82b8430.json). |
 
+### Newton native public Time Only follow-up · 29.11.2026
+
+The previous BLOCKED disposition incorrectly treated the standard DEV-only
+Time Only arm as requiring a new fixture/backend contract. Source tracing and
+the preserved BL-054 run show that `benchmarks/autonomous_v01/runner.py`
+generates an arm-scoped DEV-only fixture from the pinned two-tier source,
+records both fixture digests and excluded `validation`, and the regular v2
+CLI binds its approved one-tier protocol to `dev`. This is the task card's
+offline/DEV cycle; it makes no external VALIDATION score-equivalence claim.
+Evidence and exact fixture SHA values are in
+[`evidence/bl044-newton-timeonly-7398.json`](evidence/bl044-newton-timeonly-7398.json).
+
+The preserved run `bl054-timeonly-600s-sketched-newton-rerun4-20261129`
+created three candidate snapshots and four evaluator receipts (baseline plus
+three candidates), all against public DEV; each candidate scored
+`task_score=-1.0`, `MAXIMIZE`, so no promotion was warranted. It terminated
+with a provider `ChatGPTPlanResponseError` (`RUN_FAILED`), no public
+submission, and a separate baseline recovery defect: the child was approved
+through a validated parent protocol handoff, while recovery only searched
+child-local approval rows. `champion_recovery.resolve_champion` now validates
+that immutable handoff against the frozen child spec, source snapshot and
+copied verifier/metric receipts, recovering the original baseline as
+`NO_IMPROVEMENT`; a tampered-handoff regression is included. The replay is
+deterministic and read-only against that public DEV campaign database.
+
+**Status: BLOCKED for controlled-cycle completion** because the retained live
+campaign ended at the provider error before the worker/deadline finalized;
+fixing baseline recovery does not turn that failed run into a completed
+campaign. The recovery defect and regression are PASS. Newton DEV baseline
+and SOPCC DEV baseline both grade locally (`-1.0` and `3.3136` respectively),
+and the current offline preflight was `READY_NON_RPDI_DIAGNOSTIC` with no
+blockers. No additional live calls were made during this follow-up (the
+preserved run records 9 model turns, 56,766 input and 4,879 output tokens;
+the optimization/Harbor bridge records 7 calls and 8,143 tokens). No
+VALIDATION or holdout was opened. The distinct two-tier external VALIDATION
+score mapping remains BLOCKED because public documentation does not prove
+that its returned reward is numerically equivalent to the local DEV
+`task_score` transform.
+
 The label-risk and shortest-CI PASS results establish compatibility of the
 selected pinned fixture metrics with their public backend semantics. They do
 not themselves grant campaign approval; no campaign was run with a mismatched

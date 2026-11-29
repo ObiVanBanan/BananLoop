@@ -1,0 +1,105 @@
+{
+  "schema": "bl044-newton-timeonly-review-evidence-v1",
+  "review_base_sha": "7398d3b9a08386337f337b47bd030652bf9803c5",
+  "scope": {
+    "task_card": "BL-044: offline/DEV preparation and one controlled Newton/SOPCC cycle",
+    "accepted_native_mode": "public DEV-only Time Only",
+    "excluded_tiers": ["validation"],
+    "holdout_opened": false,
+    "private_grader_opened": false,
+    "llm_as_acceptance_judge": false,
+    "external_validation_equivalence_claimed": false
+  },
+  "source_trace": {
+    "fixture_generation": "benchmarks/autonomous_v01/runner.py creates an arm-scoped fixture selecting tier=dev, records source/effective fixture digests and excluded validation in arm/evaluator-scope.json",
+    "evaluator_binding": "src/bananloop/v2_campaign_cli.py binds benchmark_integration_tier=dev for the approved one-tier DEV protocol",
+    "metric_contract": "public Newton DEV backend returns task_score = -absolute_relative_variance_error; catalogue/Time Only uses task_score, MAXIMIZE, MEAN",
+    "campaign_scope": "Time Only uses the inherited deadline and max_candidate_iterations=None; only public DEV fixture enters the arm",
+    "official_public_validation_attestation": "Available through --protocol-review-attestation, but does not establish that public VALIDATION reward is numerically identical to the local DEV task_score transform; preserved two-tier verifier outcome remains PROTOCOL_REJECTED"
+  },
+  "preserved_campaign": {
+    "run": "/home/sonik/bananloop-benchmark-env/runs/bl054-timeonly-600s-sketched-newton-rerun4-20261129",
+    "campaign_id": "c-bb91f8700a7137a67bfb6d2e344cd8da",
+    "harbor_job_id": "9ac5ac6f-95b0-4ed7-8f55-a1b67d9d9d40",
+    "harbor_trial_id": "e93a5475-c54c-40db-aafb-4657450edb2e",
+    "run_status": "RUN_FAILED",
+    "harbor_trial_status": "COMPLETED",
+    "provider_failure": "ChatGPTPlanResponseError",
+    "public_submission_count": 0,
+    "observed_model_turns": 9,
+    "live_token_usage": {
+      "input_tokens": 56766,
+      "output_tokens": 4879,
+      "total_tokens": 61645,
+      "unknown_usage_events": 0,
+      "optimization_bridge_calls": 7,
+      "optimization_bridge_tokens": 8143
+    },
+    "effective_fixture_sha256": "3dcd3055dfdda0435c08024565b160fd354635cbc2c40d78f300ad5429753df6",
+    "source_fixture_sha256": "2fb071515272b91b3fd7384361e4d86133481d4495ab000f7cb18f72a20112bb",
+    "scope_policy": "PUBLIC_DEV_ONLY_DURING_ARM",
+    "included_tiers": ["dev"],
+    "excluded_tiers": ["validation"],
+    "candidate_evaluations": 3,
+    "evaluator_receipts_including_baseline": 4,
+    "candidate_dev_task_score": -1.0,
+    "candidate_metric_direction": "MAXIMIZE",
+    "candidate_outcome": "No candidate improved the baseline; no promotion was warranted",
+    "pre_fix_recovery": "CHAMPION_RECOVERY_FAILED: baseline pointer is not bound to approved campaign source",
+    "post_fix_recovery_reproduction": {
+      "command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -c 'from pathlib import Path; from benchmarks.autonomous_v01.champion_recovery import resolve_champion; d={}; print(resolve_champion(Path(\"/home/sonik/bananloop-benchmark-env/runs/bl054-timeonly-600s-sketched-newton-rerun4-20261129/state/are-08-bananloop_full/campaigns/c-bb91f8700a7137a67bfb6d2e344cd8da\"),\"c-bb91f8700a7137a67bfb6d2e344cd8da\",diagnostics=d)); print(d)'",
+      "result": ["79152269d07656272bd4318dabd83307f04a6342", "NO_IMPROVEMENT"],
+      "baseline_approval_source": "PARENT_PROTOCOL_HANDOFF",
+      "selected_revision": 0,
+      "writes_to_campaign_db": false
+    }
+  },
+  "offline_preflight": {
+    "command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m benchmarks.autonomous_v01.runner preflight --runtime-root /home/sonik/bananloop-benchmark-env/runs/bl054-baseline-timing-sketched-newton-20261129/fixture-rebuild/runtime --codex-auth-status 'Logged in using ChatGPT' --codex-version 'codex-cli 0.171.0' --out /home/sonik/bananloop-benchmark-env/runs/bl044-timeonly-preflight-7398.json",
+    "status": "READY_NON_RPDI_DIAGNOSTIC",
+    "blockers": [],
+    "live_models_started": false,
+    "harbor_started": false,
+    "output_sha256": "6a3ef01473365f43c9a1adfea55c20032a6326d2d709487c18b2a6202e8e1e62"
+  },
+  "profile_tests": {
+    "command_group_1": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q tests/test_champion_recovery.py tests/test_v2_campaign_cli.py tests/test_v2_pivot_saga.py tests/test_v2_optimization_runtime.py tests/test_are_public_fixture_builder.py tests/test_newton_paired_dev_contract.py tests/test_are_sopcc_runner.py tests/test_are_sopcc_fixture.py tests/test_are_safe_harbor_overlay.py tests/test_prepare_sketched_newton_job.py tests/test_shortest_ci_runner.py tests/test_are_public_task_evaluator.py",
+    "command_group_1_result": "207 passed in 5.53s",
+    "command_group_2": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q tests/test_autonomous_v01_runner.py tests/test_autonomous_v01_full_arm_worker.py tests/test_autonomous_v01_full_arm_launch.py tests/test_autonomous_v01_harbor_trial_projects.py",
+    "command_group_2_result": "59 passed in 34.51s",
+    "new_regressions": [
+      "test_timeout_recovers_child_baseline_from_parent_approved_time_only_handoff",
+      "tampered parent handoff is rejected"
+    ]
+  },
+  "public_dev_scores": {
+    "newton": {
+      "status": "GRADED",
+      "cells": 1,
+      "dev_score": -1.0,
+      "image": "bananloop-are-newton-public-dev:1.1.0",
+      "image_id": "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8"
+    },
+    "sopcc": {
+      "status": "GRADED",
+      "cells": 4,
+      "dev_score": 3.3136,
+      "image": "bananloop-are-sopcc-public-dev:2026-11-12",
+      "image_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e"
+    }
+  },
+  "artifact_sha256": {
+    "live-e2e-report.json": "5cf10aaa175535fffba9a6c38dc376c59969228b0c4bf97c05fb6e8612a89434",
+    "arm/result.json": "aac15dead33c9176a71b7a376ceab02ede4af359597b9aacceae9476f5a7a1b9",
+    "arm/worker-result.json": "64f8558a998ac32664e533b3ba376bd1fdf5a489ab9a042d16090f82be1ec4e3",
+    "arm/evaluator-scope.json": "8a207831b9204dfd7222b6993a63a217a7fc138927d324b4919f7cf4ab41a6f0",
+    "preflight.json": "6a3ef01473365f43c9a1adfea55c20032a6326d2d709487c18b2a6202e8e1e62"
+  },
+  "disposition": {
+    "recovery_fix": "PASS",
+    "public_dev_setup": "PASS",
+    "controlled_cycle": "BLOCKED: preserved run ended in provider ChatGPTPlanResponseError before worker/deadline finalized; a clean bounded rerun is still needed to satisfy cycle completion",
+    "two_tier_validation_score_equivalence": "BLOCKED: official public attestation does not prove numeric identity with local DEV task_score",
+    "additional_live_calls_in_this_followup": 0
+  }
+}
