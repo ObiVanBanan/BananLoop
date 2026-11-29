@@ -388,14 +388,21 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
 
 
 def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champion",
-                               cleanup_status="CLEANED", corrupt_state=False):
+                               cleanup_status="CLEANED", corrupt_state=False,
+                               extra_output_file=False):
     from tests.test_champion_recovery import _database, _snapshot
 
     checkout, mp, pp, manifest, _ = evidence(tmp_path)
     candidate = checkout / "output" / "answer.py"
     candidate.parent.mkdir()
     candidate.write_text("approved baseline\n")
+    if extra_output_file:
+        extra = checkout / "output" / "nested" / "helper.py"
+        extra.parent.mkdir()
+        extra.write_text("def helper(): return 1\n")
     subprocess.run(["git", "-C", str(checkout), "add", "output/answer.py"], check=True)
+    if extra_output_file:
+        subprocess.run(["git", "-C", str(checkout), "add", "output/nested/helper.py"], check=True)
     subprocess.run(["git", "-C", str(checkout), "-c", "user.email=t@e.test", "-c",
                     "user.name=Test", "commit", "-m", "baseline"], check=True,
                    capture_output=True)

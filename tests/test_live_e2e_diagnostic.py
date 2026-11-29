@@ -92,6 +92,15 @@ def _produced_deadline(tmp_path, monkeypatch):
     return record, arm, checkout, baseline, champion
 
 
+def _produced_deadline_with_sidecar(tmp_path, monkeypatch):
+    from tests.test_autonomous_v01_full_arm_launch import _launch_synthetic_deadline
+
+    record, arm, checkout, baseline, champion = _launch_synthetic_deadline(
+        tmp_path, monkeypatch, mode="cooperative", extra_output_file=True,
+    )
+    return record, arm, checkout, baseline, champion
+
+
 def test_deadline_diagnosis_proves_producer_git_checkout_and_archive(tmp_path, monkeypatch):
     record, _arm, _checkout, _baseline, champion = _produced_deadline(tmp_path, monkeypatch)
     report = diagnose(tmp_path)
@@ -102,7 +111,24 @@ def test_deadline_diagnosis_proves_producer_git_checkout_and_archive(tmp_path, m
     assert report["selected_snapshot_provenance"]["materialized_head"] == champion
 
 
-@pytest.mark.parametrize("tamper", ["missing_path", "wrong_head", "archive_mismatch"])
+def test_deadline_diagnosis_allows_complete_multifile_git_output(tmp_path, monkeypatch):
+    _record, arm, _checkout, _baseline, _champion = _produced_deadline_with_sidecar(
+        tmp_path, monkeypatch,
+    )
+    report = diagnose(tmp_path)
+    assert report["selected_snapshot_provenance"]["status"] == "PROVEN"
+    assert set(report["selected_snapshot_provenance"]["archive_files"]) == {
+        "answer.py", "nested/helper.py",
+    }
+    assert (arm / "final-artifacts" / "nested" / "helper.py").read_text() == (
+        "def helper(): return 1\n"
+    )
+
+
+@pytest.mark.parametrize("tamper", [
+    "missing_path", "wrong_head", "archive_mismatch", "extra_nested", "symlink",
+    "missing_archive_file", "duplicate_archive_record",
+])
 def test_deadline_diagnosis_fails_closed_on_broken_snapshot_provenance(
         tmp_path, monkeypatch, tamper):
     record, arm, _checkout, baseline, _champion = _produced_deadline(tmp_path, monkeypatch)
@@ -115,6 +141,19 @@ def test_deadline_diagnosis_fails_closed_on_broken_snapshot_provenance(
         import subprocess
         subprocess.run(["git", "-C", str(recovered), "checkout", "--detach", baseline],
                        check=True, capture_output=True)
+    elif tamper == "extra_nested":
+        (arm / "final-artifacts" / "nested").mkdir()
+        (arm / "final-artifacts" / "nested" / "unlisted.txt").write_text("not in Git\n")
+    elif tamper == "symlink":
+        (arm / "final-artifacts" / "linked.txt").symlink_to(tmp_path / "outside.txt")
+    elif tamper == "missing_archive_file":
+        archive.chmod(0o600)
+        archive.unlink()
+    elif tamper == "duplicate_archive_record":
+        record["result"]["final_artifact"]["files"].append(
+            dict(record["result"]["final_artifact"]["files"][0])
+        )
+        (arm / "result.json").write_text(json.dumps(record))
     else:
         payload = b"forged archive bytes\n"
         archive.chmod(0o600)
@@ -125,3 +164,25 @@ def test_deadline_diagnosis_fails_closed_on_broken_snapshot_provenance(
     report = diagnose(tmp_path)
     assert report["deadline_checks"]["selected_best_verified"] is False
     assert report["selected_snapshot_provenance"]["status"] == "NOT_PROVEN"
+
+
+def test_artifact_producer_does_not_follow_output_symlinks(tmp_path):
+    from benchmarks.autonomous_v01.runner import CodexDirectBackend
+
+    repo = tmp_path / "repo"
+    output = repo / "output"
+    output.mkdir(parents=True)
+    (output / "answer.py").write_text("candidate\n")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("must not be copied\n")
+    (output / "linked.txt").symlink_to(outside)
+    arm_root = tmp_path / "arm"
+    arm_root.mkdir()
+    artifact = CodexDirectBackend.snapshot_final_artifacts(
+        task={"adapter": {"candidate_path": "output/answer.py"}},
+        repo=repo, arm_root=arm_root,
+    )
+    assert artifact["status"] == "PARTIAL_INVALID"
+    assert artifact["violations"] == ["symlink:linked.txt"]
+    assert {entry["path"] for entry in artifact["files"]} == {"answer.py"}
+    assert not (tmp_path / "arm" / "final-artifacts" / "linked.txt").exists()

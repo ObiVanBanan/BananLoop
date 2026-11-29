@@ -41,6 +41,57 @@ from benchmarks.autonomous_v01.arm_watchdog import (
 
 CATALOGUE = Path(__file__).with_name("task-catalogue.json")
 SOURCE_ACCESS_DECLARATION = Path(__file__).with_name("source-access-declaration.json")
+
+
+def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str]]:
+    """Inventory candidate output without following symlinks.
+
+    Shared by artifact production and read-only provenance diagnosis so both
+    agree on the complete regular-file set and safety limits.
+    """
+    root = Path(root)
+    if root.is_symlink() or not root.is_dir():
+        return [], ["output_root_missing_or_unsafe"]
+    files: list[tuple[Path, str]] = []
+    violations: list[str] = []
+    entries_seen = 0
+    total_bytes = 0
+
+    def visit(directory: Path) -> None:
+        nonlocal entries_seen, total_bytes
+        try:
+            entries = sorted(os.scandir(directory), key=lambda item: item.name)
+        except OSError:
+            violations.append(f"unreadable_directory:{directory.relative_to(root).as_posix()}")
+            return
+        for entry in entries:
+            entries_seen += 1
+            rel = Path(entry.path).relative_to(root).as_posix()
+            if entries_seen > 256:
+                violations.append("too_many_output_entries")
+                return
+            if "\\" in rel:
+                violations.append(f"unsafe_path:{rel}")
+                continue
+            try:
+                metadata = entry.stat(follow_symlinks=False)
+            except OSError:
+                violations.append(f"unreadable:{rel}")
+                continue
+            if stat.S_ISLNK(metadata.st_mode):
+                violations.append(f"symlink:{rel}")
+            elif stat.S_ISDIR(metadata.st_mode):
+                visit(Path(entry.path))
+            elif not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                violations.append(f"nonregular_or_hardlinked:{rel}")
+            elif metadata.st_size > 64_000_000 or total_bytes + metadata.st_size > 128_000_000:
+                violations.append(f"oversized:{rel}")
+            else:
+                files.append((Path(entry.path), rel))
+                total_bytes += metadata.st_size
+
+    visit(root)
+    return files, violations
 HARBOR_BINARY = Path("/home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor")
 EXPECTED_TASK_COUNT = 12
 TASK_IDS = (
@@ -1143,19 +1194,10 @@ class CodexDirectBackend:
         target.mkdir(mode=0o700)
         entry_exists = False
         files: list[dict[str, Any]] = []
-        violations: list[str] = []
+        source_files, violations = inventory_output_files(output_dir)
         total_bytes = 0
-        source_files = sorted(output_dir.rglob("*")) if output_dir.is_dir() else []
-        if len(source_files) > 256:
-            violations.append("too_many_output_entries")
-            source_files = source_files[:256]
-        for path in source_files:
-            if path.is_dir() and not path.is_symlink():
-                continue
-            rel = path.relative_to(output_dir)
-            if path.is_symlink():
-                violations.append(f"symlink:{rel.as_posix()}")
-                continue
+        for path, relative_path in source_files:
+            rel = Path(relative_path)
             try:
                 metadata = path.stat(follow_symlinks=False)
             except OSError:

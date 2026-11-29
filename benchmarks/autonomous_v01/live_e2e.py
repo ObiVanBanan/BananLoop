@@ -101,7 +101,8 @@ def _selected_snapshot_provenance(*, arm: Path, launcher: dict, result: dict,
     if (not isinstance(candidate, str) or not candidate or "\\" in candidate):
         return {"status": "NOT_PROVEN", "reason": "manifest_candidate_path_invalid"}
     candidate_rel = Path(candidate)
-    if candidate_rel.is_absolute() or any(p in {"", ".", ".."} for p in candidate_rel.parts):
+    if (candidate_rel.is_absolute() or candidate_rel.as_posix() != candidate
+            or any(p in {"", ".", ".."} for p in candidate_rel.parts)):
         return {"status": "NOT_PROVEN", "reason": "manifest_candidate_path_invalid"}
     output_dir = Path(*candidate_rel.parts[:-1])
     files = artifact.get("files") if isinstance(artifact, dict) else None
@@ -110,19 +111,19 @@ def _selected_snapshot_provenance(*, arm: Path, launcher: dict, result: dict,
     archive_root = arm / "final-artifacts"
     if archive_root.is_symlink() or not archive_root.is_dir():
         return {"status": "NOT_PROVEN", "reason": "archive_root_unsafe"}
-
-    def no_symlink_components(path: Path, base: Path) -> bool:
-        current = base
-        try:
-            for part in path.relative_to(base).parts:
-                current = current / part
-                if current.is_symlink():
-                    return False
-            return True
-        except ValueError:
-            return False
-
+    from .runner import inventory_output_files
+    try:
+        actual_files, violations = inventory_output_files(archive_root)
+    except (OSError, ValueError):
+        return {"status": "NOT_PROVEN", "reason": "archive_inventory_failed"}
+    if violations:
+        return {"status": "NOT_PROVEN", "reason": "archive_contains_unsafe_entries",
+                "violations": violations}
+    actual_paths = {rel for _path, rel in actual_files}
+    if len(actual_paths) != len(actual_files):
+        return {"status": "NOT_PROVEN", "reason": "archive_path_duplicate"}
     archived = set()
+    declared_by_path = {}
     for item in files:
         if not isinstance(item, dict) or not isinstance(item.get("path"), str):
             return {"status": "NOT_PROVEN", "reason": "archive_file_record_invalid"}
@@ -131,26 +132,64 @@ def _selected_snapshot_provenance(*, arm: Path, launcher: dict, result: dict,
             return {"status": "NOT_PROVEN", "reason": "archive_path_invalid"}
         if rel in archived:
             return {"status": "NOT_PROVEN", "reason": "archive_path_duplicate"}
+        if rel.as_posix() != item["path"]:
+            return {"status": "NOT_PROVEN", "reason": "archive_path_noncanonical"}
         archived.add(rel)
-        source = checkout / output_dir / rel
-        destination = archive_root / rel
+        declared_by_path[rel.as_posix()] = item
+
+    if archived != {Path(path) for path in actual_paths}:
+        return {"status": "NOT_PROVEN", "reason": "archive_manifest_file_set_mismatch"}
+
+    prefix = "" if output_dir == Path(".") else output_dir.as_posix().rstrip("/") + "/"
+    pathspec = "." if not prefix else output_dir.as_posix()
+    try:
+        tree = subprocess.check_output(
+            ["git", "-C", str(checkout), "ls-tree", "-r", "-z", "--full-tree",
+             "HEAD", "--", pathspec], timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"status": "NOT_PROVEN", "reason": "selected_git_tree_unreadable"}
+    git_paths = set()
+    git_blobs = {}
+    try:
+        for record in tree.split(b"\0"):
+            if not record:
+                continue
+            metadata, raw_path = record.split(b"\t", 1)
+            mode, object_type, _object_id = metadata.decode("ascii").split()
+            full_path = raw_path.decode("utf-8")
+            if mode not in {"100644", "100755"} or object_type != "blob":
+                return {"status": "NOT_PROVEN", "reason": "selected_git_tree_has_unsafe_entry"}
+            if prefix:
+                if not full_path.startswith(prefix):
+                    return {"status": "NOT_PROVEN", "reason": "git_tree_path_outside_candidate_root"}
+                rel_path = full_path[len(prefix):]
+            else:
+                rel_path = full_path
+            if not rel_path or rel_path in git_paths:
+                return {"status": "NOT_PROVEN", "reason": "git_tree_path_invalid_or_duplicate"}
+            git_paths.add(rel_path)
+            git_blobs[rel_path] = full_path
+    except (UnicodeDecodeError, ValueError):
+        return {"status": "NOT_PROVEN", "reason": "selected_git_tree_unparseable"}
+    if not git_paths or git_paths != actual_paths or git_paths != set(declared_by_path):
+        return {"status": "NOT_PROVEN", "reason": "git_manifest_archive_file_set_mismatch"}
+    expected_entry = candidate_rel.name
+    if expected_entry not in git_paths:
+        return {"status": "NOT_PROVEN", "reason": "allowlisted_candidate_not_archived"}
+    for path, rel in actual_files:
+        item = declared_by_path[rel]
         try:
-            if (not no_symlink_components(source, checkout) or not source.is_file()
-                    or destination.is_symlink() or not destination.is_file()
-                    or not no_symlink_components(destination, archive_root)
-                    or not destination.resolve().is_relative_to(archive_root.resolve())
-                    or source.read_bytes() != destination.read_bytes()
-                    or source.read_bytes() != subprocess.check_output(
-                        ["git", "-C", str(checkout), "show", f"HEAD:{(output_dir / rel).as_posix()}"],
-                        timeout=15,
-                    )
-                    or hashlib.sha256(source.read_bytes()).hexdigest() != item.get("sha256")):
+            content = path.read_bytes()
+            git_content = subprocess.check_output(
+                ["git", "-C", str(checkout), "show", f"HEAD:{git_blobs[rel]}"], timeout=15,
+            )
+            if (content != git_content
+                    or hashlib.sha256(content).hexdigest() != item.get("sha256")
+                    or len(content) != item.get("size_bytes")):
                 return {"status": "NOT_PROVEN", "reason": "archive_differs_from_selected_git_tree"}
         except (OSError, subprocess.SubprocessError):
             return {"status": "NOT_PROVEN", "reason": "archive_or_candidate_unreadable"}
-    expected_entry = Path(candidate_rel.name)
-    if expected_entry not in archived:
-        return {"status": "NOT_PROVEN", "reason": "allowlisted_candidate_not_archived"}
     return {"status": "PROVEN", "snapshot_id": selected,
             "materialized_head": head, "candidate_path": candidate,
             "archive_files": sorted(path.as_posix() for path in archived)}
