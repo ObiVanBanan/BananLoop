@@ -422,3 +422,15 @@ The run used 2 completed provider turns (researcher 6,178 tokens; independent pr
 and its evidence JSON.
 
 The BL-054 worktree's HEAD later advanced independently to `f49a88f8741c7382baad90edb1db7cb4e210df27` while final evidence was being recorded; the B044 merge/run source remains bound to requested `46f1f48`, and this worker made no change to BL-054.
+
+### SOPCC protocol receipt diagnosis and current CARPS no-model reproduction · 29.11.2026 · source `d10738e22e1167ad48ac8e177aa3a3786aef15bc`
+
+The SOPCC REJECT receipt was traced read-only through the durable verifier result, append-only receipt and CLI `protocol_reviews`. `public_diagnostics` is empty at all three layers; the verifier output itself contains `[]`, so diagnostics were not dropped by receipt persistence or report projection. The saved 1,120-character rationale is preserved and its digest is recorded in evidence. It states that an external/public attestation or other independent evidence for the task/score contract is missing and that the one-draw/one-instance/four-episode DEV panel's representativeness is unestablished. The receipt's `checks` array identifies dimensions reviewed, not per-check outcomes; no more specific machine-verifiable failed bit is present.
+
+The proposal itself matches the pinned public backend contract for `sopcc_score` / `MAXIMIZE` / `MEAN`, four repeats, 3600-second evaluator timeout, public DEV backend and image. Its fixture and arm scope are DEV-only; the proposal has one DEV aggregate case corresponding to the pinned public panel. The 300-second wall deadline and Time Only unlimited call/token/evaluation budgets are separate; the arm ended at protocol rejection, before pivot, Optimization or any evaluator receipt. The evidence gap is therefore an independent-attestation/representativeness requirement from the recorded verifier rationale, not a metric/direction/scope mismatch. No safe-diagnostic code defect is established and no diagnostic code was changed.
+
+CARPS public prerequisites were usable at the same source SHA. A fresh no-approval public CARPS `v2 explore` returned `READY_FOR_OWNER_APPROVAL`, `live_model_called=false`; its fresh registry had zero jobs, worker events, results and reservations, and the campaign DB had one initial graph event and zero provider-call events. The pinned public DEV scorer independently returned `GRADED`, eight DEV cells, score `-0.3746940097424377`, with no provider or holdout call. This reproduces the current clean zero-dispatch gate and public scorer path; it does not recover the initiating exception absent from historical DB SHA `5709bed76b1c8a54c0eb7e1c1fb68679dcf02285845b9a998088ae4cb8513a08`. Historical CARPS zero-dispatch cause remains **BLOCKED**.
+
+Commands, status, checks, digests and evidence hashes are in
+[`bl044-sopcc-receipt-and-carps-current-repro-20261129.md`](bl044-sopcc-receipt-and-carps-current-repro-20261129.md)
+and its evidence JSON. No SOPCC retry, new live model call, holdout/private grader access, or validation submission occurred.
