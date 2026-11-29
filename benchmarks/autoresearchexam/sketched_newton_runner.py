@@ -62,7 +62,6 @@ _BUNDLE_NAMES = {
 
 
 class AREPublicSketchedNewtonEvaluatorRunner(AREPublicEvaluatorRunner):
-    supports_dispatch_checkpoint = True
     backend_id = BACKEND_ID
     default_dev_image = newton_dev.DEFAULT_IMAGE
     default_dev_image_id = newton_dev.DEFAULT_IMAGE_ID

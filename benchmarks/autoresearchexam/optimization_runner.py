@@ -35,7 +35,12 @@ class AREPublicEvaluatorRunner:
     dev_aggregate_case_id = "public-dev-aggregate"
     validation_aggregate_case_id = "public-validation-aggregate"
     validation_score_bounds: tuple[float, float] | None = None
-    supports_dispatch_checkpoint = False
+    @property
+    def supports_dispatch_checkpoint(self) -> bool:
+        # Only runners using this implementation can honor its callback.
+        # ARE task adapters that override run() keep the conservative eager
+        # dispatch behavior unless they explicitly implement the checkpoint.
+        return type(self).run is AREPublicEvaluatorRunner.run
 
     @classmethod
     def aggregate_case_input(
