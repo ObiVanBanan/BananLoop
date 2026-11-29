@@ -436,6 +436,28 @@ def test_optimizer_model_bridge_exposes_only_allowlisted_text_and_gateway_writes
     assert result["model_tokens"] == 12
 
 
+def test_optimizer_receives_pinned_task_contract_read_only_outside_candidate_write_scope():
+    from types import SimpleNamespace
+
+    from bananloop.contracts import CapabilityPolicyV2
+    from bananloop.v2_optimization_runtime import _validate_optimizer_paths
+
+    instruction_path = ".benchmark-task-instruction.md"
+    candidate_path = "benchmarks/autoresearchexam/solutions/sketched_newton/estimator.py"
+    spec = SimpleNamespace(autonomy=SimpleNamespace(
+        capability_policy=CapabilityPolicyV2(
+            tools=("read_file", "write_file"),
+            read_paths=(instruction_path, candidate_path),
+            write_paths=(candidate_path,), backend="LOCAL", network_access=False,
+        ),
+        scope=SimpleNamespace(allowed_paths=(candidate_path,)),
+    ))
+
+    _validate_optimizer_paths(spec, (instruction_path, candidate_path), (candidate_path,))
+    with pytest.raises(V2OptimizationError, match="write policy"):
+        _validate_optimizer_paths(spec, (instruction_path, candidate_path), (instruction_path,))
+
+
 def test_optimizer_can_read_training_data_without_write_capability():
     class Gateway:
         def __init__(self):
@@ -443,7 +465,8 @@ def test_optimizer_can_read_training_data_without_write_capability():
 
         def read_file(self, path):
             return {"data/train.csv": "sex,survived\nfemale,1\n",
-                    "src/model.json": '{"schema":"titanic-linear-v1"}'}[path]
+                    "src/model.json": '{"schema":"titanic-linear-v1"}',
+                    ".benchmark-task-instruction.md": "records use g and H"}[path]
 
         def write_file(self, path, content):
             self.writes[path] = content
@@ -466,7 +489,7 @@ def test_optimizer_can_read_training_data_without_write_capability():
             "prompt_digest": "a" * 64,
         },
         "capability_manifest": {
-            "visible_paths": ["data/train.csv", "src/model.json"],
+            "visible_paths": [".benchmark-task-instruction.md", "data/train.csv", "src/model.json"],
             "write_paths": ["src/model.json"],
         },
         "role_context": {"public_task": "improve Titanic accuracy"},
@@ -476,6 +499,7 @@ def test_optimizer_can_read_training_data_without_write_capability():
            model_version="pin-1", prompt_digest="a" * 64, max_model_tokens=500)
 
     assert "female,1" in seen["input"]["visible_documents"]["data/train.csv"]
+    assert seen["input"]["visible_documents"][".benchmark-task-instruction.md"] == "records use g and H"
     assert seen["input"]["writable_paths"] == ["src/model.json"]
     assert gateway.writes == {
         "src/model.json": '{"schema":"titanic-linear-v1","weights":{}}',

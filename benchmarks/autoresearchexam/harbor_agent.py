@@ -394,12 +394,16 @@ class AREBananLoopOptimizationAgent(BaseAgent):
             raise RuntimeError("status-only probe must have a zero model-call limit")
         if any(not isinstance(path, str) for path in (*raw["visible_path"], *raw["write_path"])):
             raise RuntimeError("visible_path and write_path entries must be strings")
+        expected_visible = (
+            [".benchmark-task-instruction.md", expected_candidate]
+            if benchmark_time_only else [expected_candidate]
+        )
         if (raw.get("candidate_path", expected_candidate) != expected_candidate
                 or raw.get("public_output_path", expected_output) != expected_output
-                or raw["visible_path"] != [expected_candidate]
+                or raw["visible_path"] != expected_visible
                 or raw["write_path"] != [expected_candidate]
                 or raw.get("public_dev_cell_count", expected_cells) != expected_cells):
-            raise RuntimeError("Harbor bridge must expose and allow writes to only the pinned task output")
+            raise RuntimeError("Harbor bridge must expose the pinned instruction and allow writes only to the task output")
         # CARPS can use a rebuilt, public-only image whose identity is pinned
         # inside the approved evaluator bundle. The runner verifies that bundle
         # against the frozen protocol before executing DEV; comparing here to

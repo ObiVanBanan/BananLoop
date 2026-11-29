@@ -6,6 +6,17 @@ from unittest.mock import patch
 
 import pytest
 from benchmarks.autoresearchexam import public_dev_cli, sketched_newton_runner
+from benchmarks.autoresearchexam.sketched_newton_runner import _BUNDLE_NAMES
+from benchmarks.autoresearchexam.prepare_autonomous_task_job import optimizer_visible_paths
+
+
+def test_newton_fixture_and_optimizer_context_keep_public_instruction_pinned():
+    assert len(_BUNDLE_NAMES) == 19
+    assert "public_dev_cli.py" in _BUNDLE_NAMES
+    assert "task-instruction.md" in _BUNDLE_NAMES
+    assert optimizer_visible_paths(sketched_newton_runner.CANDIDATE_PATH) == [
+        ".benchmark-task-instruction.md", sketched_newton_runner.CANDIDATE_PATH,
+    ]
 
 
 def test_newton_direct_and_full_forward_same_scoring_inputs(tmp_path, monkeypatch):
@@ -48,5 +59,6 @@ def test_newton_direct_and_full_forward_same_scoring_inputs(tmp_path, monkeypatc
         direct=cli.score(task_id=task_id,candidate_path=Path(nr.CANDIDATE_PATH),source_task=source,
             image=runner.default_dev_image,image_id=runner.default_dev_image_id,timeout_seconds=3600)
     assert calls[0] == calls[1]
+    assert calls[0][1]["timeout_seconds"] == nr.PUBLIC_DEV_RUN_TIMEOUT_SECONDS == 90
     assert full['dev_score'] == direct['dev_score']
     assert full['dev_cells'] == direct['dev_cells']

@@ -129,6 +129,24 @@ def _format_report_metric(metric: dict[str, Any] | None) -> str:
     return f"{value} {unit}" if unit else str(value)
 
 
+def _validate_optimizer_paths(spec: Any, paths: tuple[str, ...],
+                              writes: tuple[str, ...]) -> None:
+    """Keep read visibility governed by the read policy and edits by write scope."""
+    policy = spec.autonomy.capability_policy
+    scope = getattr(spec.autonomy, "scope", None)
+    for path in paths:
+        if not any(fnmatch.fnmatchcase(path, pattern) for pattern in policy.read_paths):
+            raise V2OptimizationError("source visibility exceeds the campaign read policy")
+    for path in writes:
+        if not any(fnmatch.fnmatchcase(path, pattern) for pattern in policy.write_paths):
+            raise V2OptimizationError("candidate writes exceed the campaign write policy")
+        if scope is not None and not any(
+            path == prefix or path.startswith(prefix.rstrip("/") + "/")
+            for prefix in scope.allowed_paths
+        ):
+            raise V2OptimizationError("candidate writes exceed the approved autonomy scope")
+
+
 def _provider_call_summaries(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     calls = []
     for row in conn.execute(
@@ -480,20 +498,7 @@ class V2OptimizationCandidateAdapter:
         if _run_git(["rev-parse", "--verify", "--end-of-options",
                      f"{source_snapshot_id}^{{commit}}"], repo).lower() != source_snapshot_id:
             raise V2OptimizationError("approved evaluator source snapshot is unavailable")
-        for path in paths:
-            if not any(fnmatch.fnmatchcase(path, pattern)
-                       for pattern in spec.autonomy.capability_policy.read_paths):
-                raise V2OptimizationError("source visibility exceeds the campaign read policy")
-            scope = getattr(spec.autonomy, "scope", None)
-            if scope is not None and not any(
-                path == prefix or path.startswith(prefix.rstrip("/") + "/")
-                for prefix in scope.allowed_paths
-            ):
-                raise V2OptimizationError("source visibility exceeds the approved autonomy scope")
-        for path in writes:
-            if not any(fnmatch.fnmatchcase(path, pattern)
-                       for pattern in spec.autonomy.capability_policy.write_paths):
-                raise V2OptimizationError("candidate writes exceed the campaign write policy")
+        _validate_optimizer_paths(spec, paths, writes)
 
         spec_hash = spec.approved_hash()
         budget = BudgetLedger(self.queue.path)

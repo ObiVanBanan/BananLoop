@@ -38,6 +38,7 @@ VALIDATION_CASE_ID = "public-sketched-newton-validation-aggregate"
 METRIC_FIELD = "task_score"
 METRIC_DIRECTION = "MAXIMIZE"
 METRIC_AGGREGATION = "MEAN"
+PUBLIC_DEV_RUN_TIMEOUT_SECONDS = 90
 VALIDATION_METRIC_SEMANTICS = "public_are.validation_score=higher_is_better_task_reward.v1"
 
 _RUNTIME_FILES = {
@@ -88,7 +89,7 @@ class AREPublicSketchedNewtonEvaluatorRunner(AREPublicEvaluatorRunner):
             result = newton_dev.run_public_newton_dev(
                 candidate, task_root=self.source_task_root,
                 image=dev_image, expected_image_id=dev_image_id,
-                timeout_seconds=min(1200, timeout_seconds),
+                timeout_seconds=min(PUBLIC_DEV_RUN_TIMEOUT_SECONDS, timeout_seconds),
             )
             return {"status": result["status"], "dev_score": result["metric"],
                     "dev_cells": result["panel_count"]}

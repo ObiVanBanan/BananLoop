@@ -98,9 +98,10 @@ def score(*, task_id: str, candidate_path: Path, source_task: Path,
         result = {"dev_score": raw["metric"], "dev_cells": raw["panel_count"]}
     elif task_id == "sketched-newton-cov-estimator":
         from .public_sketched_newton_dev import run_public_newton_dev
+        from .sketched_newton_runner import PUBLIC_DEV_RUN_TIMEOUT_SECONDS
         raw = run_public_newton_dev(candidate, task_root=source_task, image=image,
                                     expected_image_id=image_id,
-                                    timeout_seconds=min(1200, timeout_seconds),
+                                    timeout_seconds=min(PUBLIC_DEV_RUN_TIMEOUT_SECONDS, timeout_seconds),
                                     docker_binary=docker_binary)
         result = {"dev_score": raw["metric"], "dev_cells": raw["panel_count"]}
     elif task_id == "sopcc-online-chance-constrained-policy":

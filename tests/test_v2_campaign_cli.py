@@ -1513,11 +1513,13 @@ def test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection(t
     binding = dict(deadline_seconds=3600, evaluator_fixture_sha256=fixture.content_digest(),
                    evaluator_bundle_sha256=hashlib.sha256(bundle).hexdigest(),
                    execution_backend_id=fixture.execution_backend_id,
-                   permissions={'read': ['candidate.py'], 'write': ['candidate.py']},
+                   permissions={'read': ['.benchmark-task-instruction.md', 'candidate.py'],
+                                'write': ['candidate.py']},
                    candidate_path='candidate.py', adapter_id='sketched-newton-public-v1',
                    metric_field='task_score', metric_direction='MAXIMIZE', model='fake')
     spec = SimpleNamespace(time_only=True, autonomy=SimpleNamespace(mode='FULL_AUTO',
-        capability_policy=SimpleNamespace(network_access=False, read_paths=('candidate.py',)),
+        capability_policy=SimpleNamespace(network_access=False,
+            read_paths=('.benchmark-task-instruction.md', 'candidate.py')),
         scope=SimpleNamespace(allowed_paths=('candidate.py',), max_child_depth=1, max_child_campaigns=1)),
         max_candidate_iterations=None, budget=SimpleNamespace(max_experiments=None, max_attempts=None,
         deadline_seconds=3600), goal='fake', evaluator_fixture_digest=fixture.content_digest())
@@ -1531,7 +1533,8 @@ def test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection(t
         repo=tmp_path, state_root=tmp_path, registry_root=tmp_path, campaign_id='fake', parent_spec=spec,
         graph=SimpleNamespace(conn=None), queue=None,
         roles=SimpleNamespace(role=lambda name: SimpleNamespace(model='fake')),
-        visible_paths=('candidate.py',), write_paths=('candidate.py',),
+        visible_paths=('.benchmark-task-instruction.md', 'candidate.py'),
+        write_paths=('candidate.py',),
         approval_digest='a'*64, deadline_epoch=time.time()+3600)
     assert result['status'] == 'NO_EXECUTABLE_RESEARCH_HYPOTHESIS'
 
