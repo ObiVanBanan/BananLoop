@@ -55,7 +55,9 @@ class DurableWorkerQueue:
     """Project-wide queue with transactional claim, budget hold, and event log."""
 
     def __init__(self, registry_path: str | Path):
-        self.path = Path(registry_path)
+        # Resolve once at the API boundary: systemd services do not inherit the
+        # caller's working directory, so every process must name the same DB.
+        self.path = Path(registry_path).expanduser().resolve()
         bootstrap = BudgetLedger(self.path)
         bootstrap.close()
         self.conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
@@ -619,8 +621,28 @@ class DurableWorkerQueue:
         # The process survives this worker and must be ready before dispatch is
         # made durable. Injected timestamps are a deterministic test seam.
         if now is None:
-            self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
-            self._start_lease_reaper(job_id, fence)
+            try:
+                self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
+            except WorkerQueueError:
+                # If the lease already expired, resolve its pre-dispatch hold even
+                # though no reaper was started. A live or newer lease is untouched.
+                self.expire(now=effective_now, job_id=job_id, fence=fence)
+                raise
+            try:
+                self._start_lease_reaper(job_id, fence)
+            except Exception as startup_error:
+                # Dispatch is still provably absent. Release the reservation
+                # immediately so a failed supervisor handshake cannot strand it.
+                current = self.get_job(job_id)
+                if current is not None and int(current["fence"]) == fence and current["state"] == "LEASED":
+                    try:
+                        cutoff = max(time.time(), float(current["lease_until"]))
+                        self.expire(now=cutoff, job_id=job_id, fence=fence)
+                    except Exception as release_error:
+                        raise WorkerQueueError(
+                            f"lease supervisor startup failed and pre-dispatch release failed: {release_error}"
+                        ) from startup_error
+                raise
         with self._transaction():
             job = self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
             unresolved = self.conn.execute(
@@ -659,12 +681,18 @@ class DurableWorkerQueue:
         command = [
             "systemd-run", "--user", "--quiet", "--unit", unit, "--collect",
             "--property=Restart=on-failure", "--property=RestartSec=1s",
-            "--property=StartLimitIntervalSec=60s", "--property=StartLimitBurst=5",
+            "--property=RestartSteps=4", "--property=RestartMaxDelaySec=5s",
+            "--property=RestartPreventExitStatus=2",
+            # Disable only this transient unit's burst limiter; recovery remains
+            # delegated to systemd and backs off to a fixed maximum interval.
+            "--property=StartLimitIntervalSec=0",
             f"--setenv=PYTHONPATH={module_root}",
             sys.executable, "-m", "bananloop.worker_reaper", str(self.path), job_id,
             str(fence), str(_REAPER_INTERVAL_SECONDS),
         ]
+        start_requested = False
         try:
+            start_requested = True
             subprocess.run(command, check=True, timeout=_REAPER_STARTUP_TIMEOUT_SECONDS,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.PIPE, text=True)
@@ -678,8 +706,24 @@ class DurableWorkerQueue:
                     return
                 time.sleep(0.02)
             raise WorkerQueueError("systemd-managed worker lease reaper did not become ready")
+        except WorkerQueueError:
+            if start_requested:
+                self._stop_lease_unit(unit)
+            raise
         except (OSError, subprocess.SubprocessError) as exc:
+            if start_requested:
+                self._stop_lease_unit(unit)
             raise WorkerQueueError("cannot start systemd-managed worker lease reaper") from exc
+
+    @staticmethod
+    def _stop_lease_unit(unit: str) -> None:
+        """Do not leave a late-starting unit polling a pre-dispatch lease."""
+        try:
+            subprocess.run(["systemctl", "--user", "stop", unit], check=False,
+                           timeout=2, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def renew(self, job_id: str, worker_id: str, fence: int, *, lease_seconds: int,
               now: float | None = None) -> float:

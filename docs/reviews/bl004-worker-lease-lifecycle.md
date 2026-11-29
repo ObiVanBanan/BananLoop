@@ -25,15 +25,23 @@ candidate build also use the managed launcher while the lease guard is active.
 `mark_dispatched` first validates the current fence, starts a transient
 `bananloop.worker_reaper` systemd user service for that exact job/fence, and waits
 up to five seconds for its DB-ready row before committing the dispatch event.
+The queue resolves and stores the registry path as an absolute path before any
+database connection, and passes that same path to systemd. If readiness fails
+before the durable dispatch boundary, it releases the pre-dispatch reservation
+back to `READY`; an expired lease encountered before startup is also reconciled
+without waiting for a reaper.
 The service uses `Restart=on-failure`, so systemd restarts it after SIGKILL while
 the user manager remains available. The reaper polls only that fence every 100 ms,
 runs targeted expiry, records heartbeat/error state, and exits after the job
 becomes terminal or the fence changes. If service startup or readiness fails,
 `mark_dispatched` fails before the provider boundary; a job that cannot obtain a
-ready supervisor is not dispatched. systemd's start limit bounds repeated reaper
-crashes. A reaper that cannot clean a scope stays alive with bounded backoff up to
-30 seconds and stores a single capped error string instead of emitting an
-unbounded error log.
+ready supervisor is not dispatched. The transient unit sets
+`StartLimitIntervalSec=0` locally and uses systemd's exponential restart backoff
+from one to five seconds; no manager-wide settings change. This permits recovery
+after arbitrarily many reaper process crashes without a busy loop or a second
+watchdog. A reaper that cannot clean a scope stays alive with bounded exponential
+backoff up to 30 seconds and stores a single capped error string instead of
+emitting an unbounded error log.
 
 ## Policy and guarantees
 
@@ -67,14 +75,20 @@ unbounded error log.
 
 ## Explicit limits
 
-Reaper restart depends on a running systemd user manager that can start transient
-services and apply `Restart=on-failure`. Systems without that manager fail closed
-before dispatch. Transient units are not enabled across host reboot, and a
-systemd start-limit hit after repeated reaper crashes requires manager/operator
-intervention. Process-tree cleanup also depends on Linux cgroup v2 and a delegated
-writable subtree exposing `cgroup.kill` and `cgroup.events`. Windows Job Objects
-and macOS process groups are not implemented as equivalent backends; managed
-subprocess launch fails closed there while inside a lease guard.
+Reaper restart depends on a running systemd user manager (systemd 254 or newer for
+`RestartSteps` and `RestartMaxDelaySec`) that can start transient services. Systems
+without that manager or policy support fail closed before dispatch and return the
+pre-dispatch lease to `READY`. Transient units are not enabled across host reboot;
+host shutdown or loss of the entire user manager can leave persisted work awaiting
+recovery; restoring the manager alone does not recreate its transient unit, so an
+application/operator recovery action is required. A persistently crashing reaper
+restarts at the configured five-second cap while the manager remains alive; a
+stable cleanup failure preserves the registered scope and reservation and blocks
+new dispatch until cleanup is confirmed. Process-tree cleanup also depends on
+Linux cgroup v2 and a delegated writable subtree exposing `cgroup.kill` and
+`cgroup.events`. Windows Job Objects and macOS process groups are not implemented
+as equivalent backends; managed subprocess launch fails closed there while inside
+a lease guard.
 The cgroup guarantee applies to processes that remain in the registered subtree;
 host-run workload code with permission to write to the parent cgroup hierarchy
 could move itself out. Isolated Bubblewrap execution does not mount host `/sys`,
@@ -86,11 +100,14 @@ repeated. Exactly-once remote effects still require provider idempotency or an
 authoritative receipt.
 
 The reaper is not itself a kernel-level guarantee. Recovery after its SIGKILL is
-provided by the external systemd user service manager; host shutdown, loss of that
-manager, or its start-limit policy can still stop polling. If the manager is
-unavailable at dispatch time, dispatch fails closed. If it becomes unavailable
+provided by the external systemd user service manager; host shutdown or loss of
+that manager can stop polling, and the transient unit is not restored automatically
+when the manager returns. If the manager is unavailable at dispatch time,
+dispatch fails closed and the reservation is released. If it becomes unavailable
 after dispatch, the persisted lease and heartbeat remain evidence but cannot
-trigger recovery until the manager is available again.
+trigger recovery until an application/operator re-arms the unit. A persistent inability to
+kill or inspect a cgroup intentionally leaves the job `DISPATCHED` and blocks later
+dispatches rather than claiming isolation or recording `UNKNOWN` prematurely.
 
 ## Verification
 
@@ -105,16 +122,19 @@ uv run --locked --extra test pytest -o addopts='' \
   tests/test_evaluator_verification.py tests/test_v2_research_runtime.py
 ```
 
-Result: `179 passed in 46.52s` on Linux with systemd user manager and writable
+Result: `181 passed in 76.91s` on Linux with systemd 261 user manager and writable
 delegated cgroup v2 scopes. The focused lifecycle suite verifies normal expiry,
-then sends SIGKILL to both the
-worker and systemd-managed reaper and observes systemd restart the reaper and expire
-the lease without a test-side `expire()` call. The managed child stops, the row is
-classified `UNKNOWN` once, and usage moves from reserved to unknown once. A
-persistent invalid-scope cleanup fault retains the scope and reservation, stores a
-capped diagnostic, and prevents a second job from crossing the dispatch boundary.
-The suite also covers standalone reaper recovery, startup failure, race/fencing,
-and late-result rejection.
+then sends SIGKILL to both the worker and systemd-managed reaper and observes systemd
+restart the reaper and expire the lease without a test-side `expire()` call. It
+forces six sequential reaper SIGKILL/restarts, observes the unit restart counter
+and SQLite state, then observes natural expiry, cleanup, and one `UNKNOWN`
+settlement without `reset-failed` or manual expiry. It starts a relative-path
+registry from one working directory and dispatches after changing directories,
+and verifies failed startup returns a pre-dispatch lease to `READY`. A persistent
+invalid-scope fault retains scope/reservation, stores a capped diagnostic, and
+blocks another dispatch. Race/fencing and late-result rejection are also covered.
+After the final worker changes, the lifecycle file passed `10 passed in 36.89s`;
+Ruff and `git diff --check` passed.
 
 Command:
 

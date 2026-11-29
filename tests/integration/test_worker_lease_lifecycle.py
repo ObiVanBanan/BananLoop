@@ -276,6 +276,82 @@ def test_systemd_restarts_killed_reaper_and_expires_without_manual_expire(tmp_pa
 
 
 @pytest.mark.skipif(os.name != "posix", reason="systemd user service recovery is POSIX-specific")
+def test_reaper_survives_six_restarts_then_expires_automatically(tmp_path):
+    if subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode:
+        pytest.skip("systemd user manager is unavailable")
+    path, queue = _queue(tmp_path, "six-restarts")
+    lease = queue.claim("six-restarts", "worker-a", lease_seconds=30)
+    queue.mark_dispatched("six-restarts", "worker-a", lease["fence"])
+    unit = _lease_unit(path, "six-restarts", lease["fence"])
+    previous = queue.conn.execute(
+        "SELECT pid FROM worker_lease_reapers WHERE job_id=? AND fence=? AND state='RUNNING'",
+        ("six-restarts", lease["fence"]),
+    ).fetchone()["pid"]
+    for restart_number in range(1, 7):
+        subprocess.run(["systemctl", "--user", "kill", "--signal=SIGKILL", unit], check=True)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            current = queue.conn.execute(
+                "SELECT pid,state FROM worker_lease_reapers WHERE job_id=? AND fence=? "
+                "AND state='RUNNING' ORDER BY started_at DESC LIMIT 1",
+                ("six-restarts", lease["fence"]),
+            ).fetchone()
+            if current is not None and current["pid"] != previous:
+                break
+            time.sleep(0.05)
+        assert current is not None and current["pid"] != previous, (
+            f"reaper restart {restart_number} did not occur"
+        )
+        previous = current["pid"]
+    restart_count = int(subprocess.run(
+        ["systemctl", "--user", "show", unit, "--property=NRestarts", "--value"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip())
+    assert restart_count >= 6
+    assert queue.get_job("six-restarts")["state"] == "DISPATCHED"
+    assert subprocess.run(["systemctl", "--user", "is-active", unit],
+                          capture_output=True, text=True).stdout.strip() == "active"
+
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline and queue.get_job("six-restarts")["state"] != "UNKNOWN":
+        time.sleep(0.05)
+    assert queue.get_job("six-restarts")["state"] == "UNKNOWN"
+    assert [event["event_type"] for event in queue.events("six-restarts")].count("JOB_UNKNOWN") == 1
+    assert queue.ledger.snapshot("campaign")["agent_calls"]["unknown"] == 3
+    with pytest.raises(WorkerQueueError, match="not READY"):
+        queue.claim("six-restarts", "worker-retry", lease_seconds=10)
+    queue.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="systemd user service recovery is POSIX-specific")
+def test_systemd_reaper_uses_absolute_registry_from_other_working_directory(tmp_path, monkeypatch):
+    if subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode:
+        pytest.skip("systemd user manager is unavailable")
+    caller_cwd = tmp_path / "caller"
+    manager_cwd = tmp_path / "manager"
+    caller_cwd.mkdir()
+    manager_cwd.mkdir()
+    monkeypatch.chdir(caller_cwd)
+    ledger = BudgetLedger("relative-registry.sqlite3")
+    ledger.create_root("campaign", {"agent_calls": 10})
+    ledger.close()
+    queue = DurableWorkerQueue("relative-registry.sqlite3")
+    assert queue.path == (caller_cwd / "relative-registry.sqlite3").resolve()
+    queue.enqueue(job_id="relative", enqueue_key="relative", campaign_id="campaign",
+                  action_id="action:relative", resource="agent_calls", upper_bound=3,
+                  request={"job": "relative"})
+    lease = queue.claim("relative", "worker-a", lease_seconds=30)
+    monkeypatch.chdir(manager_cwd)
+    queue.mark_dispatched("relative", "worker-a", lease["fence"])
+    assert queue.get_job("relative")["state"] == "DISPATCHED"
+    assert queue.conn.execute(
+        "SELECT COUNT(*) FROM worker_lease_reapers WHERE job_id='relative' AND state='RUNNING'",
+    ).fetchone()[0] == 1
+    queue.cancel("relative", reason="test complete")
+    queue.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="systemd user service recovery is POSIX-specific")
 def test_cleanup_failure_is_bounded_and_blocks_new_dispatch(tmp_path):
     if subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode:
         pytest.skip("systemd user manager is unavailable")
@@ -374,11 +450,11 @@ def test_dispatch_does_not_cross_boundary_when_reaper_startup_fails(tmp_path, mo
     monkeypatch.setattr(queue, "_start_lease_reaper", fail_start)
     with pytest.raises(WorkerQueueError, match="supervisor startup failure"):
         queue.mark_dispatched("reaper-start-failure", "worker-start-failure", lease["fence"])
-    assert queue.get_job("reaper-start-failure")["state"] == "LEASED"
+    assert queue.get_job("reaper-start-failure")["state"] == "READY"
     assert not any(event["event_type"] == "JOB_DISPATCHED"
                    for event in queue.events("reaper-start-failure"))
     assert queue.conn.execute(
         "SELECT COUNT(*) FROM worker_lease_reapers WHERE job_id='reaper-start-failure'",
     ).fetchone()[0] == 0
-    assert queue.cancel("reaper-start-failure", reason="supervisor unavailable") == "CANCELLED"
+    assert queue.ledger.snapshot("campaign")["agent_calls"]["reserved"] == 0
     queue.close()
