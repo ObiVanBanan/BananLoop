@@ -62,6 +62,43 @@ def _preserve_candidate(root: Path, candidate_path: str | Path | None) -> dict[s
             "sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)}]}
 
 
+def _deadline_outcome(worker: dict[str, Any], receipt: dict[str, Any], deadline: Any) -> str | None:
+    """Identify a shared-deadline stop without inferring it from resource errors."""
+    if worker.get("status") in {"TIMED_OUT", "TIMED_OUT_BEFORE_START"}:
+        return "WATCHDOG_HARD_STOP"
+    statuses = {receipt.get("status")}
+    bridge = receipt.get("harbor_bridge_receipt")
+    if isinstance(bridge, dict):
+        statuses.add(bridge.get("bananloop_status"))
+    if statuses & {"DEADLINE_REACHED", "DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION",
+                   "DEADLINE_EXCEEDED"} and deadline.remaining() <= 0:
+        return "COOPERATIVE_DEADLINE"
+    return None
+
+
+def _preserve_worker_artifacts(arm_root: Path) -> None:
+    """Keep worker output separate from the selected final-artifact archive."""
+    artifact_dir = arm_root / "final-artifacts"
+    preserved_dir = arm_root / "worker-final-artifacts"
+    if artifact_dir.exists() or artifact_dir.is_symlink():
+        if artifact_dir.is_symlink() or not artifact_dir.is_dir():
+            raise ValueError("existing worker artifact archive is unsafe")
+        if preserved_dir.exists() or preserved_dir.is_symlink():
+            raise ValueError("worker artifact preservation destination already exists")
+        os.replace(artifact_dir, preserved_dir)
+
+
+def _capture_recovered_artifact(*, task: dict[str, Any], repo: Path,
+                                arm_root: Path) -> dict[str, Any]:
+    """Snapshot only the exact recovered Git tree in the selected artifact archive."""
+    _preserve_worker_artifacts(arm_root)
+    from .runner import CodexDirectBackend
+
+    return CodexDirectBackend.snapshot_final_artifacts(
+        task=task, repo=repo, arm_root=arm_root,
+    )
+
+
 def _worker_code(package_root: str) -> str:
     return ("import json,sys; sys.path.insert(0, " + repr(package_root) + "); "
             "from pathlib import Path; from benchmarks.autonomous_v01.full_arm_launch import _restore_backend_path_types; "
@@ -158,17 +195,18 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
 
     result_path = root / "worker-result.json"
     try:
-        receipt = _read_object(result_path, "worker receipt") if worker.get("status") == "COMPLETED" else {}
+        receipt = (_read_object(result_path, "worker receipt")
+                   if result_path.exists() and not result_path.is_symlink() else {})
         if receipt and (not isinstance(receipt.get("status"), str) or any(receipt.get(key) != value for key, value in {
             "arm_id": arm_id, "task_id": task_id, "manifest_sha256": expected_manifest_sha256,
             "deadline_epoch": deadline.epoch}.items())):
             raise ValueError("worker receipt identity differs from launch")
     except ValueError:
         receipt = {}
-    timeout_recovery: dict[str, Any] | None = None
-    timeout_recovery_attempted = worker.get("status") in {"TIMED_OUT", "TIMED_OUT_BEFORE_START"}
+    deadline_outcome = _deadline_outcome(worker, receipt, deadline)
+    deadline_recovery: dict[str, Any] | None = None
     partial: dict[str, Any] = {"status": "UNKNOWN", "files": []}
-    if not timeout_recovery_attempted:
+    if deadline_outcome is None:
         # The worker owns artifact capture. Re-copying its source into the same
         # exclusive destination can turn a valid CAPTURED receipt into UNKNOWN.
         worker_artifact = receipt.get("final_artifact") if receipt else None
@@ -244,25 +282,25 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
                                         stop_timeout=stop_budget,
                                         arm_deadline_epoch=deadline.epoch)
     cleanup_ok = cleanup.get("status") == "CLEANED"
-    if not cleanup_ok:
-        if receipt:
-            result["worker_status"] = receipt["status"]
-        result["status"] = "INTERRUPTED_UNKNOWN"
-        result["usage_unknown"] = True
-        result["cleanup_unknown"] = True
-    if timeout_recovery_attempted:
+    if deadline_outcome is not None:
+        result["deadline_outcome"] = "DEADLINE_REACHED"
+        result["deadline_stop_source"] = deadline_outcome
+        result["worker_result_status"] = result.get("status", "UNKNOWN")
         if not cleanup_ok:
-            # Recovery reads durable campaign state, so do not inspect or
-            # materialize it while a Docker creator may still be active.
-            timeout_recovery = {
+            # A surviving or unaccounted container can still touch the campaign
+            # workspace; keep the verified cleanup result separate and do not
+            # claim a terminal selection.
+            deadline_recovery = {
                 "status": "NOT_ATTEMPTED", "reason": "CLEANUP_NOT_CONFIRMED",
             }
+            result["final_artifact"] = {"status": "UNKNOWN", "files": []}
         else:
             from .champion_recovery import (
                 ChampionRecoveryError, locate_campaign, materialize_snapshot, resolve_champion,
             )
 
             try:
+                _preserve_worker_artifacts(root)
                 configured_state_root = Path(kwargs["state_root"]).expanduser().absolute()
                 if configured_state_root.is_symlink() or Path(arm_id).name != arm_id:
                     raise ChampionRecoveryError("arm campaign state root or ID is unsafe")
@@ -274,43 +312,55 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
                 recovered_project = materialize_snapshot(
                     child_root, campaign_id, snapshot_id, root / "recovered-project",
                 )
-                from .runner import CodexDirectBackend
-
-                recovered_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                recovered_artifact = _capture_recovered_artifact(
                     task=task, repo=recovered_project, arm_root=root,
                 )
-                timeout_recovery = {
+                if recovered_artifact.get("status") != "CAPTURED":
+                    raise ValueError("durable deadline snapshot could not be archived")
+                deadline_recovery = {
                     **diagnostics, "status": outcome, "campaign_id": campaign_id,
                     "materialized_path": str(recovered_project),
                     "final_artifact_status": recovered_artifact.get("status", "UNKNOWN"),
+                    "snapshot_id": snapshot_id,
                 }
                 result["final_artifact"] = recovered_artifact
             except (ChampionRecoveryError, OSError, ValueError, subprocess.SubprocessError) as exc:
-                timeout_recovery = {
+                deadline_recovery = {
                     "status": "RECOVERY_FAILED", "error_type": type(exc).__name__,
                     "error": str(exc) if isinstance(exc, ChampionRecoveryError) else None,
                 }
-                # A hard timeout never returns an unverified worker candidate
-                # as a substitute for a missing/corrupt durable Champion.
                 result["final_artifact"] = {"status": "UNKNOWN", "files": []}
-        result["champion_recovery"] = timeout_recovery
-        if timeout_recovery["status"] in {"CHAMPION_RECOVERED", "NO_IMPROVEMENT"}:
-            result["result_status"] = timeout_recovery["status"]
-        elif timeout_recovery["status"] == "RECOVERY_FAILED":
+        result["champion_recovery"] = deadline_recovery
+        result["deadline_finalization"] = deadline_recovery["status"]
+        if deadline_recovery["status"] in {"CHAMPION_RECOVERED", "NO_IMPROVEMENT"}:
+            result["result_status"] = deadline_recovery["status"]
+        elif deadline_recovery["status"] == "RECOVERY_FAILED":
             result["result_status"] = "RECOVERY_FAILED"
         else:
             result["result_status"] = "RECOVERY_NOT_ATTEMPTED"
-        if (timeout_recovery["status"] == "CHAMPION_RECOVERED"
+        if (deadline_recovery["status"] in {"CHAMPION_RECOVERED", "NO_IMPROVEMENT"}
                 and result.get("final_artifact", {}).get("status") == "CAPTURED"):
-            result["champion_snapshot_id"] = timeout_recovery.get("snapshot_id")
-            result["final_artifact_source"] = "VERIFIED_CHAMPION"
-        elif timeout_recovery["status"] == "NO_IMPROVEMENT":
-            result["final_artifact_source"] = "BASELINE"
+            selected_snapshot_id = deadline_recovery["snapshot_id"]
+            result.update({
+                "status": "DEADLINE_FINALIZED",
+                "selected_snapshot_id": selected_snapshot_id,
+                "selection_policy": "BEST_DURABLE_VERIFIED_CHAMPION_OR_BASELINE",
+                "selection_source": "EXTERNAL_LAUNCHER_SQLITE_RECOVERY",
+            })
+            if deadline_recovery["status"] == "CHAMPION_RECOVERED":
+                result["champion_snapshot_id"] = selected_snapshot_id
+                result["final_artifact_source"] = "VERIFIED_CHAMPION"
+            else:
+                result["baseline_snapshot_id"] = selected_snapshot_id
+                result["final_artifact_source"] = "BASELINE"
+        elif deadline_recovery["status"] == "RECOVERY_FAILED":
+            result["status"] = "DEADLINE_RECOVERY_FAILED"
     record = {**identity, "gate": gate, "worker": worker, "result": result,
               "harbor_inventory": inventory, "cleanup": cleanup,
               "cleanup_status": "CLEANED" if cleanup_ok else "UNKNOWN"}
-    if timeout_recovery_attempted:
-        record["champion_recovery"] = timeout_recovery
+    if deadline_outcome is not None:
+        record["deadline_finalization"] = deadline_recovery
+        record["champion_recovery"] = deadline_recovery
     _atomic_json(root / "result.json", record)
     if pending_base_exception is not None:
         raise pending_base_exception

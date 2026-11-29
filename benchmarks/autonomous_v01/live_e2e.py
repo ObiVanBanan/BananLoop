@@ -220,6 +220,7 @@ def diagnose(root, *, arm=None, state=None):
         if child and e["campaign_id"] == child
     }.values())
     artifact = result.get("final_artifact") or {}
+    recovered_snapshot = (result.get("champion_recovery") or {}).get("snapshot_id")
     artifact_ok = isinstance(artifact, dict) and artifact.get("status") == "CAPTURED"
     if artifact_ok:
         files = artifact.get("files", [])
@@ -255,11 +256,15 @@ def diagnose(root, *, arm=None, state=None):
     deadline_checks = {
         **{k: v for k, v in full_checks.items()
            if k not in {"worker_completed", "harbor_completed"}},
-        "worker_deadline_finalized": result.get("status") == "DEADLINE_FINALIZED",
-        "harbor_deadline_finalized": bridge.get("bananloop_status") == "DEADLINE_FINALIZED",
-        "selected_best_verified": report.get("selection_policy") == "BEST_VERIFIED_PUBLIC_DEV_PROMOTION"
-                                  and (result.get("champion_recovery") or {}).get("lookup")
-                                  == "BEST_VERIFIED_PROMOTION_FOUND",
+        "launcher_deadline_finalized": result.get("status") == "DEADLINE_FINALIZED",
+        "selected_best_verified": (
+            result.get("selection_policy") == "BEST_DURABLE_VERIFIED_CHAMPION_OR_BASELINE"
+            and result.get("selection_source") == "EXTERNAL_LAUNCHER_SQLITE_RECOVERY"
+            and (result.get("champion_recovery") or {}).get("lookup")
+            in {"CHAMPION_RECOVERED", "NO_IMPROVEMENT"}
+            and isinstance(artifact, dict) and artifact.get("status") == "CAPTURED"
+            and result.get("selected_snapshot_id") == recovered_snapshot
+        ),
     }
     checkpoints = {
         "deadline": "PASS" if all(deadline_checks.values()) else "NOT_PASSED",

@@ -1,6 +1,7 @@
 """Offline unit checks for the diagnostic reader only, not live qualification."""
 import json
 import sqlite3
+import hashlib
 
 from benchmarks.autonomous_v01.live_e2e import diagnose, read_db
 
@@ -79,3 +80,34 @@ def test_failed_comparison_does_not_make_full_run_pass(tmp_path):
     assert result["checks"]["dev_comparison_verified"] is True
     assert result["checks"]["worker_completed"] is False
     assert result["scenario_results"]["full"] == "NOT_PASSED"
+
+
+def test_deadline_selection_is_read_from_launcher_sqlite_recovery(tmp_path):
+    arm = tmp_path / "arm"
+    artifacts = arm / "final-artifacts"
+    artifacts.mkdir(parents=True)
+    payload = b"selected durable Champion\n"
+    (artifacts / "answer.py").write_bytes(payload)
+    sha = "a" * 40
+    record = {
+        "cleanup_status": "CLEANED",
+        "result": {
+            "status": "DEADLINE_FINALIZED", "deadline_outcome": "DEADLINE_REACHED",
+            "child_campaign_id": "c-1", "usage_unknown": False,
+            "selection_policy": "BEST_DURABLE_VERIFIED_CHAMPION_OR_BASELINE",
+            "selection_source": "EXTERNAL_LAUNCHER_SQLITE_RECOVERY",
+            "selected_snapshot_id": sha,
+            "champion_recovery": {"lookup": "CHAMPION_RECOVERED", "snapshot_id": sha},
+            "final_artifact": {"status": "CAPTURED", "files": [{
+                "path": "answer.py", "sha256": hashlib.sha256(payload).hexdigest(),
+            }]},
+            "final_artifact_source": "VERIFIED_CHAMPION",
+        },
+    }
+    (arm / "result.json").write_text(json.dumps(record))
+
+    report = diagnose(tmp_path)
+
+    assert report["deadline_checks"]["selected_best_verified"] is True
+    assert report["deadline_checks"]["launcher_deadline_finalized"] is True
+    assert report["checks"]["verified_champion_archived"] is True

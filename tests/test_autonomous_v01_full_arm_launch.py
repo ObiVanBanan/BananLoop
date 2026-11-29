@@ -364,6 +364,11 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
     assert not (root / "worker-result.json").exists()
     assert not (root / "harbor-jobs").exists()
     assert record["result"]["result_status"] == "CHAMPION_RECOVERED"
+    assert record["result"]["status"] == "DEADLINE_FINALIZED"
+    assert record["result"]["deadline_outcome"] == "DEADLINE_REACHED"
+    assert record["result"]["usage_unknown"] is True
+    assert record["result"]["selection_source"] == "EXTERNAL_LAUNCHER_SQLITE_RECOVERY"
+    assert record["result"]["selected_snapshot_id"] == champion
     assert lifecycle == ["cleanup", "recovery"]
     assert record["cleanup_status"] == "CLEANED"
     assert record["result"]["champion_recovery"]["status"] == "CHAMPION_RECOVERED"
@@ -380,6 +385,195 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
     discovered_root, discovered_id = locate_campaign(state_root / arm_id)
     assert discovered_id == campaign_id
     assert resolve_champion(discovered_root, discovered_id)[0] == champion
+
+
+def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champion",
+                               cleanup_status="CLEANED", corrupt_state=False):
+    from tests.test_champion_recovery import _database, _snapshot
+
+    checkout, mp, pp, manifest, _ = evidence(tmp_path)
+    candidate = checkout / "output" / "answer.py"
+    candidate.parent.mkdir()
+    candidate.write_text("approved baseline\n")
+    subprocess.run(["git", "-C", str(checkout), "add", "output/answer.py"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "-c", "user.email=t@e.test", "-c",
+                    "user.name=Test", "commit", "-m", "baseline"], check=True,
+                   capture_output=True)
+    baseline = _git(checkout, "rev-parse", "HEAD")
+    candidate.write_text("earlier verified Champion\n")
+    subprocess.run(["git", "-C", str(checkout), "add", "output/answer.py"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "-c", "user.email=t@e.test", "-c",
+                    "user.name=Test", "commit", "-m", "verified champion"], check=True,
+                   capture_output=True)
+    champion = _git(checkout, "rev-parse", "HEAD")
+    subprocess.run(["git", "-C", str(checkout), "checkout", "--detach", baseline], check=True,
+                   capture_output=True)
+    manifest["candidate_source_sha"] = baseline
+    task = next(item["task"] for item in manifest["tasks"] if item["task"]["task_id"] == "task-4")
+    task.update({
+        "task_sha256": "a" * 64, "instruction_sha256": "b" * 64,
+        "public_dev_image_id": "sha256:" + "c" * 64,
+        "adapter": {"adapter_id": "fixture-adapter", "candidate_path": "output/answer.py"},
+    })
+    manifest["manifest_sha256"] = runner.canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"})
+    mp.write_text(json.dumps(manifest))
+    pp.write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-preflight-v1",
+        "status": "READY_NON_RPDI_DIAGNOSTIC", "blockers": [],
+        "manifest_sha256": manifest["manifest_sha256"], "candidate_source_sha": baseline,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }))
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    (runtime_root / "task-4.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": "task-4",
+        "adapter_id": "fixture-adapter", "candidate_path": "output/answer.py",
+        "task_sha256": task["task_sha256"], "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": task["public_dev_image_id"],
+    }))
+    arm_root = tmp_path / "arm"
+    state_root = tmp_path / "state"
+    arm_id = "pair-4-bananloop_full"
+    campaign_id = "campaign-launch-deadline"
+    config = {"backend_kwargs": {
+        "initial_repo": str(checkout), "base_sha": baseline, "model": "fixture-model",
+        "runtime_root": str(runtime_root), "state_root": str(state_root),
+        "jobs_root": str(arm_root / "harbor-jobs"), "harbor_binary": "/bin/false",
+        "manifest_sha256": manifest["manifest_sha256"],
+    }}
+    if mode == "before":
+        deadline = ArmDeadline(time.time() + 60, time.monotonic() + 60)
+    else:
+        deadline = ArmDeadline(time.time(), time.monotonic())
+
+    def worker(_command, *, arm_root, deadline, **_kwargs):
+        campaign_root = state_root / arm_id / "campaigns" / campaign_id
+        campaign_root.mkdir(parents=True)
+        if corrupt_state:
+            (campaign_root / "campaign.sqlite3").write_text("not a SQLite recovery DB")
+        else:
+            _snapshot(campaign_root, champion, checkout, campaign_id)
+            _snapshot(campaign_root, baseline, checkout, campaign_id)
+            if selected == "champion":
+                _database(campaign_root, baseline, champion, revision=1, campaign_id=campaign_id)
+            else:
+                _database(campaign_root, baseline, revision=0, campaign_id=campaign_id)
+        if mode == "cooperative" or mode == "before":
+            artifacts = arm_root / "final-artifacts"
+            artifacts.mkdir()
+            (artifacts / "answer.py").write_text("unverified worker artifact\n")
+            bridge_status = "DEADLINE_REACHED" if mode == "cooperative" else "ALL_NODES_COMPLETE"
+            (arm_root / "worker-result.json").write_text(json.dumps({
+                "status": "COMPLETED", "arm_id": arm_id, "task_id": "task-4",
+                "manifest_sha256": manifest["manifest_sha256"],
+                "deadline_epoch": deadline.epoch,
+                "usage_unknown": False,
+                "final_artifact": {"status": "CAPTURED", "files": [{
+                    "path": "answer.py", "sha256": "0" * 64, "size_bytes": 25,
+                }]},
+                "harbor_bridge_receipt": {"bananloop_status": bridge_status},
+            }))
+            return {"status": "COMPLETED", "returncode": 0,
+                    "deadline_epoch": deadline.epoch, "creator_quiescence": "PROVEN"}
+        return {"status": "TIMED_OUT", "returncode": -9,
+                "deadline_epoch": deadline.epoch, "creator_quiescence": "PROVEN"}
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", worker)
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_trial_projects.identify_trial_compose_projects",
+                        lambda _root: {"status": "KNOWN", "projects": [], "configs_seen": 0,
+                                       "inventory_complete": True, "error": None})
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
+                        lambda *_args, **_kwargs: {"status": cleanup_status, "arm_id": arm_id,
+                            "found": [], "stopped": [], "removed": [],
+                            **({"error": "synthetic cleanup failure"} if cleanup_status != "CLEANED" else {})})
+    record = launch.launch_full_arm(
+        manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
+        expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4",
+        candidate_source_sha=baseline, arm_id=arm_id, backend_config=config,
+        arm_root=arm_root, candidate_path=candidate, deadline=deadline,
+    )
+    return record, arm_root, checkout, baseline, champion
+
+
+@pytest.mark.parametrize("mode", ["cooperative", "watchdog"])
+def test_launcher_owns_deadline_selection_from_sqlite_for_both_stop_modes(
+        tmp_path, monkeypatch, mode):
+    record, arm_root, _checkout, baseline, champion = _launch_synthetic_deadline(
+        tmp_path, monkeypatch, mode=mode,
+    )
+
+    assert record["result"]["status"] == "DEADLINE_FINALIZED"
+    assert record["result"]["deadline_outcome"] == "DEADLINE_REACHED"
+    assert record["result"]["deadline_finalization"] == "CHAMPION_RECOVERED"
+    assert record["result"]["worker_result_status"] == (
+        "COMPLETED" if mode == "cooperative" else "INTERRUPTED_UNKNOWN")
+    assert record["result"]["usage_unknown"] is (mode == "watchdog")
+    assert record["result"]["champion_snapshot_id"] == champion
+    assert record["result"]["selected_snapshot_id"] == champion
+    assert record["result"]["selection_source"] == "EXTERNAL_LAUNCHER_SQLITE_RECOVERY"
+    assert record["result"]["final_artifact_source"] == "VERIFIED_CHAMPION"
+    assert record["cleanup_status"] == "CLEANED"
+    assert _git(Path(record["result"]["champion_recovery"]["materialized_path"]),
+                "rev-parse", "HEAD") == champion
+    assert (arm_root / "final-artifacts" / "answer.py").read_text() == "earlier verified Champion\n"
+    if mode == "cooperative":
+        assert (arm_root / "worker-final-artifacts" / "answer.py").read_text() == "unverified worker artifact\n"
+    assert baseline != champion
+
+
+def test_launcher_selects_approved_baseline_without_verified_promotions(tmp_path, monkeypatch):
+    record, arm_root, _checkout, baseline, champion = _launch_synthetic_deadline(
+        tmp_path, monkeypatch, mode="cooperative", selected="baseline",
+    )
+
+    assert record["result"]["status"] == "DEADLINE_FINALIZED"
+    assert record["result"]["result_status"] == "NO_IMPROVEMENT"
+    assert record["result"]["baseline_snapshot_id"] == baseline
+    assert record["result"]["selected_snapshot_id"] == baseline
+    assert record["result"]["final_artifact_source"] == "BASELINE"
+    assert (arm_root / "final-artifacts" / "answer.py").read_text() == "approved baseline\n"
+    assert champion != baseline
+
+
+def test_deadline_before_absolute_end_does_not_trigger_launcher_finalization(tmp_path, monkeypatch):
+    record, _arm_root, _checkout, _baseline, _champion = _launch_synthetic_deadline(
+        tmp_path, monkeypatch, mode="before",
+    )
+
+    assert record["worker"]["status"] == "COMPLETED"
+    assert "deadline_finalization" not in record
+    assert record["result"]["status"] == "COMPLETED"
+    assert "selected_snapshot_id" not in record["result"]
+
+
+def test_deadline_finalization_keeps_cleanup_failure_separate_and_does_not_select(tmp_path, monkeypatch):
+    record, _arm_root, _checkout, _baseline, _champion = _launch_synthetic_deadline(
+        tmp_path, monkeypatch, mode="watchdog", cleanup_status="UNKNOWN",
+    )
+
+    assert record["result"]["deadline_outcome"] == "DEADLINE_REACHED"
+    assert record["result"]["status"] == "INTERRUPTED_UNKNOWN"
+    assert record["result"]["worker_result_status"] == "INTERRUPTED_UNKNOWN"
+    assert record["result"]["usage_unknown"] is True
+    assert record["cleanup_status"] == "UNKNOWN"
+    assert record["cleanup"]["error"] == "synthetic cleanup failure"
+    assert record["deadline_finalization"]["reason"] == "CLEANUP_NOT_CONFIRMED"
+    assert "selected_snapshot_id" not in record["result"]
+
+
+def test_corrupt_campaign_state_fails_closed_at_deadline(tmp_path, monkeypatch):
+    record, arm_root, _checkout, _baseline, _champion = _launch_synthetic_deadline(
+        tmp_path, monkeypatch, mode="cooperative", corrupt_state=True,
+    )
+
+    assert record["result"]["status"] == "DEADLINE_RECOVERY_FAILED"
+    assert record["result"]["deadline_finalization"] == "RECOVERY_FAILED"
+    assert record["result"]["final_artifact"]["status"] == "UNKNOWN"
+    assert "selected_snapshot_id" not in record["result"]
+    assert record["cleanup_status"] == "CLEANED"
+    assert not (arm_root / "final-artifacts" / "answer.py").exists()
+    assert (arm_root / "worker-final-artifacts" / "answer.py").read_text() == "unverified worker artifact\n"
 
 
 @pytest.mark.parametrize("worker_status", ["PROTOCOL_REJECTED", "READY_FOR_OWNER_APPROVAL"])
