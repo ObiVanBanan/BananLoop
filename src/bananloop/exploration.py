@@ -495,18 +495,20 @@ class EvidenceOnlyAttemptAdapter:
                 raise RoleContractError("executor was not built from the pinned role manifest member")
         except (RoleContractError, KeyError, TypeError) as exc:
             raise EvidenceAdapterError("executor does not match the pinned team manifest") from exc
-        lease = self.queue.claim(job_id, worker_id, lease_seconds=lease_seconds)
+        lease = self.queue.claim(job_id, worker_id, lease_seconds=lease_seconds,
+                                 campaign_id=self.campaign_id)
         fence = int(lease["fence"])
         try:
             workspace, artifacts = self._workspace(lease, fence)
-            self.queue.mark_dispatched(job_id, worker_id, fence)
+            self.queue.mark_dispatched(job_id, worker_id, fence, campaign_id=self.campaign_id)
             grant = CapabilityGrantV1.model_validate(lease["request"]["capability_grant"])
             authority = CapabilityAuthority(self.queue.path)
             try:
                 backend = LocalBackend() if grant.backend == "LOCAL" else BubblewrapBackend()
                 gateway = ToolGateway(queue=self.queue, authority=authority, grant=grant, fence=fence,
                                       workspace=workspace, artifacts=artifacts, backend=backend)
-                with self.queue.process_guard(job_id, worker_id, fence):
+                with self.queue.process_guard(job_id, worker_id, fence,
+                                              campaign_id=self.campaign_id):
                     raw = executor.dispatch(dict(lease["request"]), gateway)
             finally:
                 authority.close()
@@ -553,10 +555,14 @@ class EvidenceOnlyAttemptAdapter:
                 job_id, worker_id, fence, output_digest=output_digest,
                 actual_amount=1, actual_usage=actual_usage,
                 receipt_digest=receipt_digest, result_payload=result,
+                campaign_id=self.campaign_id,
             )
         except Exception as exc:
             try:
-                self.queue.cancel(job_id, reason=f"evidence attempt failed: {type(exc).__name__}")
+                self.queue.cancel(
+                    job_id, reason=f"evidence attempt failed: {type(exc).__name__}",
+                    expected_fence=fence, campaign_id=self.campaign_id,
+                )
             except WorkerQueueError:
                 pass
             raise

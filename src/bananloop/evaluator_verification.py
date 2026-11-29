@@ -1782,11 +1782,14 @@ class EvaluatorVerificationAdapter:
         member = manifest.member(binding["role_instance_id"])
         if executor.manifest_digest != manifest.manifest_digest or executor.member != member:
             raise EvaluatorVerificationError("executor is not the pinned independent verifier")
-        lease = self.queue.claim(verifier_job_id, worker_id, lease_seconds=lease_seconds)
+        lease = self.queue.claim(verifier_job_id, worker_id, lease_seconds=lease_seconds,
+                                 campaign_id=self.campaign_id)
         fence = int(lease["fence"])
         try:
-            self.queue.mark_dispatched(verifier_job_id, worker_id, fence)
-            with self.queue.process_guard(verifier_job_id, worker_id, fence):
+            self.queue.mark_dispatched(verifier_job_id, worker_id, fence,
+                                       campaign_id=self.campaign_id)
+            with self.queue.process_guard(verifier_job_id, worker_id, fence,
+                                          campaign_id=self.campaign_id):
                 raw = executor.dispatch(dict(lease["request"]), None)
             model_tokens = _reported_model_tokens(executor)
             output = ProtocolVerifierOutputV1.model_validate(raw)
@@ -1803,12 +1806,16 @@ class EvaluatorVerificationAdapter:
                 verifier_job_id, worker_id, fence, output_digest=output_digest,
                 actual_amount=1, actual_usage=actual_usage,
                 receipt_digest=queue_receipt, result_payload=payload,
+                campaign_id=self.campaign_id,
             )
         except Exception:
             # Once dispatched, failure is unknown spend; never release it as
             # an unused call. The queue records UNKNOWN under the same fence.
             try:
-                self.queue.cancel(verifier_job_id, reason="protocol verifier failed after dispatch")
+                self.queue.cancel(
+                    verifier_job_id, reason="protocol verifier failed after dispatch",
+                    expected_fence=fence, campaign_id=self.campaign_id,
+                )
             except Exception:
                 pass
             raise
@@ -1984,13 +1991,16 @@ class IntegrationVerificationAdapter:
                 or evidence.candidate_snapshot_id != request.get("candidate_snapshot_id")
                 or evidence.protocol_digest != request.get("protocol_digest")):
             raise EvaluatorVerificationError("integration verifier evidence is stale or cross-bound")
-        lease = self.queue.claim(verifier_job_id, worker_id, lease_seconds=lease_seconds)
+        lease = self.queue.claim(verifier_job_id, worker_id, lease_seconds=lease_seconds,
+                                 campaign_id=self.campaign_id)
         fence = int(lease["fence"])
         stage = "dispatch bookkeeping"
         try:
-            self.queue.mark_dispatched(verifier_job_id, worker_id, fence)
+            self.queue.mark_dispatched(verifier_job_id, worker_id, fence,
+                                       campaign_id=self.campaign_id)
             stage = "provider call"
-            with self.queue.process_guard(verifier_job_id, worker_id, fence):
+            with self.queue.process_guard(verifier_job_id, worker_id, fence,
+                                          campaign_id=self.campaign_id):
                 raw_output = executor.dispatch(dict(lease["request"]), None)
             stage = "response validation"
             model_tokens = _reported_model_tokens(executor)
@@ -2015,10 +2025,15 @@ class IntegrationVerificationAdapter:
                 verifier_job_id, worker_id, fence, output_digest=output_digest,
                 actual_amount=1, actual_usage=actual_usage,
                 receipt_digest=queue_receipt, result_payload=payload,
+                campaign_id=self.campaign_id,
             )
         except Exception as exc:
             try:
-                self.queue.cancel(verifier_job_id, reason=f"integration verifier {stage} failed; {_safe_failure_detail(exc)}")
+                self.queue.cancel(
+                    verifier_job_id,
+                    reason=f"integration verifier {stage} failed; {_safe_failure_detail(exc)}",
+                    expected_fence=fence, campaign_id=self.campaign_id,
+                )
             except Exception:
                 pass
             raise

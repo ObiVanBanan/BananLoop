@@ -66,7 +66,8 @@ def run(registry_path: str, job_id: str, fence: int, interval: float) -> int:
             remaining = float(lease_until) - time.time()
             if remaining <= 0:
                 try:
-                    queue.expire(job_id=job_id, fence=fence)
+                    queue.expire(job_id=job_id, fence=fence,
+                                 campaign_id=job["campaign_id"])
                 except Exception as exc:
                     # UNKNOWN is committed only after process cleanup succeeds.
                     _record(queue, job_id, fence, "RUNNING",

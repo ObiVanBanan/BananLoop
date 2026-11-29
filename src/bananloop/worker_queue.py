@@ -207,7 +207,8 @@ class DurableWorkerQueue:
         self.conn.close()
 
     @contextmanager
-    def process_guard(self, job_id: str, worker_id: str, fence: int):
+    def process_guard(self, job_id: str, worker_id: str, fence: int, *,
+                      campaign_id: str | None = None):
         """Cancel managed subprocesses when this exact lease stops being live.
 
         The guard is observed by ``bananloop.process.run_process`` between
@@ -216,12 +217,22 @@ class DurableWorkerQueue:
         """
         from .process import ProcessCancelled, process_control
 
+        identity = self.conn.execute(
+            "SELECT campaign_id FROM worker_jobs WHERE job_id=?", (job_id,)
+        ).fetchone()
+        if identity is None:
+            raise WorkerQueueError("unknown job")
+        if campaign_id is not None and (
+                not isinstance(campaign_id, str) or identity["campaign_id"] != campaign_id):
+            raise WorkerQueueError("job does not belong to the expected campaign")
+        campaign_id = identity["campaign_id"]
         scope_path = create_process_scope(job_id, fence)
         if scope_path is not None:
             try:
                 with self._transaction():
                     self._owned_job(job_id, worker_id, fence,
-                                    states={"LEASED", "DISPATCHED"}, now=time.time())
+                                    states={"LEASED", "DISPATCHED"}, now=time.time(),
+                                    campaign_id=campaign_id)
                     self.conn.execute(
                         "INSERT INTO worker_process_scopes(job_id,fence,scope_path,created_at) VALUES(?,?,?,?)",
                         (job_id, fence, str(scope_path), utc_now()),
@@ -232,8 +243,9 @@ class DurableWorkerQueue:
 
         def check() -> str | None:
             row = self.conn.execute(
-                "SELECT state,lease_owner,lease_until,fence FROM worker_jobs WHERE job_id=?",
-                (job_id,),
+                "SELECT state,lease_owner,lease_until,fence FROM worker_jobs "
+                "WHERE campaign_id=? AND job_id=?",
+                (campaign_id, job_id),
             ).fetchone()
             if (row is None or row["state"] not in {"LEASED", "DISPATCHED"}
                     or row["lease_owner"] != worker_id or int(row["fence"]) != fence
@@ -538,12 +550,16 @@ class DurableWorkerQueue:
                         {"request_hash": request_hash, "resource_bounds": normalized_bounds})
             return self._job_view(self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone())
 
-    def claim(self, job_id: str, worker_id: str, *, lease_seconds: int, now: float | None = None,
+    def claim(self, job_id: str, worker_id: str, *, lease_seconds: int,
+              campaign_id: str | None = None, now: float | None = None,
               fail_before_commit: bool = False) -> dict[str, Any]:
         """Atomically acquire a lease, reserve budget, and append JOB_LEASED."""
         self._validate_job_id(job_id)
         if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
             raise WorkerQueueError("invalid worker_id")
+        if campaign_id is not None and (not isinstance(campaign_id, str)
+                                        or not _JOB_ID.fullmatch(campaign_id)):
+            raise WorkerQueueError("invalid campaign_id")
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or lease_seconds <= 0:
             raise WorkerQueueError("lease_seconds must be a positive integer")
         effective_now = time.time() if now is None else now
@@ -551,8 +567,9 @@ class DurableWorkerQueue:
             raise WorkerQueueError("now must be a finite timestamp")
         with self._transaction():
             job = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
-            if job is None or job["state"] != "READY":
-                raise WorkerQueueError("job is missing or not READY")
+            if (job is None or job["state"] != "READY"
+                    or (campaign_id is not None and job["campaign_id"] != campaign_id)):
+                raise WorkerQueueError("job is missing, not READY, or belongs to another campaign")
             control = self.conn.execute(
                 "SELECT state FROM worker_campaign_controls WHERE campaign_id=?",
                 (job["campaign_id"],),
@@ -596,10 +613,12 @@ class DurableWorkerQueue:
                 raise WorkerBudgetError(str(exc)) from exc
             reservation_id = reservations[job["resource"]]
             lease_until = effective_now + lease_seconds
+            previous_fence = int(job["fence"])
             changed = self.conn.execute(
                 "UPDATE worker_jobs SET state='LEASED',fence=?,lease_owner=?,lease_until=?,reservation_id=?,updated_at=? "
-                "WHERE job_id=? AND state='READY'",
-                (fence, worker_id, lease_until, reservation_id, utc_now(), job_id),
+                "WHERE campaign_id=? AND job_id=? AND state='READY' AND fence=?",
+                (fence, worker_id, lease_until, reservation_id, utc_now(),
+                 job["campaign_id"], job_id, previous_fence),
             ).rowcount
             if changed != 1:
                 raise WorkerQueueError("job state changed during claim")
@@ -608,25 +627,37 @@ class DurableWorkerQueue:
                          "reservations": reservations, "lease_until": lease_until})
             if fail_before_commit:
                 raise RuntimeError("injected failure before atomic claim commit")
-            return {"job_id": job_id, "worker_id": worker_id, "fence": fence,
+            return {"campaign_id": job["campaign_id"], "job_id": job_id,
+                    "worker_id": worker_id, "fence": fence,
                     "lease_until": lease_until, "reservation_id": reservation_id,
                     "reservations": reservations, "resource_bounds": resource_bounds,
                     "request_hash": job["request_hash"], "request": json.loads(job["request_json"])}
 
-    def mark_dispatched(self, job_id: str, worker_id: str, fence: int, *, now: float | None = None) -> None:
+    def mark_dispatched(self, job_id: str, worker_id: str, fence: int, *,
+                        campaign_id: str | None = None, now: float | None = None) -> None:
         """Commit the dispatch boundary before calling any external worker/provider."""
         effective_now = time.time() if now is None else now
         if isinstance(effective_now, bool) or not isinstance(effective_now, (int, float)) or not math.isfinite(effective_now):
             raise WorkerQueueError("now must be a finite timestamp")
+        if campaign_id is not None and (not isinstance(campaign_id, str)
+                                        or not _JOB_ID.fullmatch(campaign_id)):
+            raise WorkerQueueError("invalid campaign_id")
         # The process survives this worker and must be ready before dispatch is
         # made durable. Injected timestamps are a deterministic test seam.
         if now is None:
             try:
-                self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
+                self._owned_job(job_id, worker_id, fence, state="LEASED",
+                                now=effective_now, campaign_id=campaign_id)
             except WorkerQueueError:
                 # If the lease already expired, resolve its pre-dispatch hold even
                 # though no reaper was started. A live or newer lease is untouched.
-                self.expire(now=effective_now, job_id=job_id, fence=fence)
+                current = self.conn.execute(
+                    "SELECT campaign_id,fence FROM worker_jobs WHERE job_id=?", (job_id,)
+                ).fetchone()
+                if (current is not None and int(current["fence"]) == fence
+                        and (campaign_id is None or current["campaign_id"] == campaign_id)):
+                    self.expire(now=effective_now, job_id=job_id, fence=fence,
+                                campaign_id=current["campaign_id"])
                 raise
             try:
                 self._start_lease_reaper(job_id, fence)
@@ -634,17 +665,21 @@ class DurableWorkerQueue:
                 # Dispatch is still provably absent. Release the reservation
                 # immediately so a failed supervisor handshake cannot strand it.
                 current = self.get_job(job_id)
-                if current is not None and int(current["fence"]) == fence and current["state"] == "LEASED":
+                if (current is not None and int(current["fence"]) == fence
+                        and current["state"] == "LEASED"
+                        and (campaign_id is None or current["campaign_id"] == campaign_id)):
                     try:
                         cutoff = max(time.time(), float(current["lease_until"]))
-                        self.expire(now=cutoff, job_id=job_id, fence=fence)
+                        self.expire(now=cutoff, job_id=job_id, fence=fence,
+                                    campaign_id=current["campaign_id"])
                     except Exception as release_error:
                         raise WorkerQueueError(
                             f"lease supervisor startup failed and pre-dispatch release failed: {release_error}"
                         ) from startup_error
                 raise
         with self._transaction():
-            job = self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
+            job = self._owned_job(job_id, worker_id, fence, state="LEASED",
+                                  now=effective_now, campaign_id=campaign_id)
             unresolved = self.conn.execute(
                 "SELECT j.job_id FROM worker_jobs j JOIN worker_process_scopes s "
                 "ON s.job_id=j.job_id AND s.fence=j.fence "
@@ -656,8 +691,10 @@ class DurableWorkerQueue:
                     f"cannot dispatch while expired worker isolation is unconfirmed: {unresolved['job_id']}"
                 )
             changed = self.conn.execute(
-                "UPDATE worker_jobs SET state='DISPATCHED',updated_at=? WHERE job_id=? AND state='LEASED' AND fence=? AND lease_until>?",
-                (utc_now(), job_id, fence, effective_now),
+                "UPDATE worker_jobs SET state='DISPATCHED',updated_at=? "
+                "WHERE campaign_id=? AND job_id=? AND lease_owner=? AND state='LEASED' "
+                "AND fence=? AND lease_until>?",
+                (utc_now(), job["campaign_id"], job_id, worker_id, fence, effective_now),
             ).rowcount
             if changed != 1:
                 raise WorkerQueueError("lease expired before dispatch")
@@ -724,14 +761,16 @@ class DurableWorkerQueue:
         # A pre-dispatch expiry is safe to release without an external supervisor.
         expired = self.expire()
         rows = self.conn.execute(
-            "SELECT job_id,fence FROM worker_jobs WHERE state IN ('LEASED','DISPATCHED') "
+            "SELECT campaign_id,job_id,fence FROM worker_jobs "
+            "WHERE state IN ('LEASED','DISPATCHED') "
             "ORDER BY job_id,fence"
         ).fetchall()
         started = 0
         for row in rows:
             # Another recovery or a concurrent completion may have changed it.
             current = self.conn.execute(
-                "SELECT state,fence FROM worker_jobs WHERE job_id=?", (row["job_id"],)
+                "SELECT campaign_id,state,fence FROM worker_jobs WHERE campaign_id=? AND job_id=?",
+                (row["campaign_id"], row["job_id"]),
             ).fetchone()
             if (current is None or current["state"] not in {"LEASED", "DISPATCHED"}
                     or int(current["fence"]) != int(row["fence"])):
@@ -786,19 +825,25 @@ class DurableWorkerQueue:
             pass
 
     def renew(self, job_id: str, worker_id: str, fence: int, *, lease_seconds: int,
-              now: float | None = None) -> float:
+              campaign_id: str | None = None, now: float | None = None) -> float:
         """Extend only the current, still-live lease generation."""
         if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, int) or lease_seconds <= 0:
             raise WorkerQueueError("lease_seconds must be a positive integer")
+        if campaign_id is not None and (not isinstance(campaign_id, str)
+                                        or not _JOB_ID.fullmatch(campaign_id)):
+            raise WorkerQueueError("invalid campaign_id")
         effective_now = time.time() if now is None else now
         if isinstance(effective_now, bool) or not isinstance(effective_now, (int, float)) or not math.isfinite(effective_now):
             raise WorkerQueueError("now must be a finite timestamp")
         with self._transaction():
-            job = self._owned_job(job_id, worker_id, fence, states={"LEASED", "DISPATCHED"}, now=effective_now)
+            job = self._owned_job(job_id, worker_id, fence, states={"LEASED", "DISPATCHED"},
+                                  now=effective_now, campaign_id=campaign_id)
             lease_until = max(effective_now + lease_seconds, float(job["lease_until"]))
             changed = self.conn.execute(
-                "UPDATE worker_jobs SET lease_until=?,updated_at=? WHERE job_id=? AND lease_owner=? AND fence=? AND state IN ('LEASED','DISPATCHED') AND lease_until>?",
-                (lease_until, utc_now(), job_id, worker_id, fence, effective_now),
+                "UPDATE worker_jobs SET lease_until=?,updated_at=? WHERE campaign_id=? "
+                "AND job_id=? AND lease_owner=? AND fence=? "
+                "AND state IN ('LEASED','DISPATCHED') AND lease_until>?",
+                (lease_until, utc_now(), job["campaign_id"], job_id, worker_id, fence, effective_now),
             ).rowcount
             if changed != 1:
                 raise WorkerQueueError("lease renewal lost its fence race")
@@ -810,6 +855,7 @@ class DurableWorkerQueue:
         receipt_digest: str, actual_amount: int | None = None,
         actual_usage: dict[str, int | None] | None = None, now: float | None = None,
         result_payload: dict[str, Any] | None = None, fail_before_commit: bool = False,
+        campaign_id: str | None = None,
     ) -> dict[str, Any]:
         """Commit a result and settle its reservation under the active fence.
 
@@ -818,6 +864,9 @@ class DurableWorkerQueue:
         self._validate_job_id(job_id)
         if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
             raise WorkerQueueError("invalid worker_id")
+        if campaign_id is not None and (not isinstance(campaign_id, str)
+                                        or not _JOB_ID.fullmatch(campaign_id)):
+            raise WorkerQueueError("invalid campaign_id")
         if isinstance(fence, bool) or not isinstance(fence, int) or fence < 0:
             raise WorkerQueueError("fence must be a nonnegative integer")
         self._validate_digest(output_digest, "output_digest")
@@ -845,6 +894,8 @@ class DurableWorkerQueue:
             job = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
             if job is None:
                 raise WorkerQueueError("unknown job")
+            if campaign_id is not None and job["campaign_id"] != campaign_id:
+                raise WorkerQueueError("job does not belong to the expected campaign")
             usage = self._normalize_actual_usage(
                 job, actual_amount=actual_amount, actual_usage=actual_usage,
             )
@@ -860,7 +911,8 @@ class DurableWorkerQueue:
                 if expected != actual:
                     raise WorkerQueueError("job already has a different committed result")
                 return json.loads(prior["response_json"])
-            job = self._owned_job(job_id, worker_id, fence, state="DISPATCHED", now=effective_now)
+            job = self._owned_job(job_id, worker_id, fence, state="DISPATCHED",
+                                  now=effective_now, campaign_id=campaign_id)
             try:
                 for item in self._reservation_rows(job):
                     amount = usage[item["resource"]]
@@ -886,8 +938,14 @@ class DurableWorkerQueue:
                         "budget_breached_by_resource": budget_breached_by_resource}
             if result_payload is not None:
                 response["result"] = result_payload
-            self.conn.execute("UPDATE worker_jobs SET state='COMPLETED',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE job_id=?",
-                              (utc_now(), job_id))
+            changed = self.conn.execute(
+                "UPDATE worker_jobs SET state='COMPLETED',lease_owner=NULL,lease_until=NULL,updated_at=? "
+                "WHERE campaign_id=? AND job_id=? AND lease_owner=? AND fence=? "
+                "AND state='DISPATCHED' AND lease_until>?",
+                (utc_now(), job["campaign_id"], job_id, worker_id, fence, effective_now),
+            ).rowcount
+            if changed != 1:
+                raise WorkerQueueError("completion lost its campaign/job/fence transition")
             self.conn.execute("INSERT INTO worker_results VALUES(?,?,?,?,?,?,?)",
                               (job_id, fence, output_digest, primary_amount, receipt_digest, _canonical(response), utc_now()))
             self._event(job_id, "JOB_COMPLETED", fence, response)
@@ -895,15 +953,27 @@ class DurableWorkerQueue:
                 raise RuntimeError("injected failure before atomic result commit")
             return response
 
-    def cancel(self, job_id: str, *, reason: str) -> str:
+    def cancel(self, job_id: str, *, reason: str,
+               expected_fence: int | None = None,
+               campaign_id: str | None = None) -> str:
         """Cancel READY/LEASED jobs; dispatched cancellation becomes UNKNOWN."""
         self._validate_job_id(job_id)
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
             raise WorkerQueueError("cancellation reason must be nonempty and bounded")
+        if expected_fence is not None and (
+                isinstance(expected_fence, bool) or not isinstance(expected_fence, int)
+                or expected_fence < 0):
+            raise WorkerQueueError("expected_fence must be a nonnegative integer")
+        if campaign_id is not None and (
+                not isinstance(campaign_id, str) or not _JOB_ID.fullmatch(campaign_id)):
+            raise WorkerQueueError("campaign_id is invalid")
         with self._transaction():
             job = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
             if job is None:
                 raise WorkerQueueError("unknown job")
+            if (expected_fence is not None and int(job["fence"]) != expected_fence
+                    or campaign_id is not None and job["campaign_id"] != campaign_id):
+                raise WorkerQueueError("cancellation does not match the campaign/job/fence")
             if job["state"] == "CANCELLED":
                 return "CANCELLED"
             if job["state"] == "COMPLETED":
@@ -922,8 +992,13 @@ class DurableWorkerQueue:
                 self._mark_unknown(job)
             else:
                 state = "CANCELLED"
-            self.conn.execute("UPDATE worker_jobs SET state=?,lease_owner=NULL,lease_until=NULL,updated_at=? WHERE job_id=?",
-                              (state, utc_now(), job_id))
+            changed = self.conn.execute(
+                "UPDATE worker_jobs SET state=?,lease_owner=NULL,lease_until=NULL,updated_at=? "
+                "WHERE campaign_id=? AND job_id=? AND fence=? AND state=?",
+                (state, utc_now(), job["campaign_id"], job_id, int(job["fence"]), job["state"]),
+            ).rowcount
+            if changed != 1:
+                raise WorkerQueueError("cancellation lost its campaign/job/fence transition")
             if state == "CANCELLED" and self.conn.execute(
                     "SELECT 1 FROM team_role_call_jobs WHERE job_id=?", (job_id,)).fetchone():
                 self.conn.execute(
@@ -935,7 +1010,7 @@ class DurableWorkerQueue:
             return state
 
     def expire(self, *, now: float | None = None, job_id: str | None = None,
-               fence: int | None = None) -> dict[str, int]:
+               fence: int | None = None, campaign_id: str | None = None) -> dict[str, int]:
         """Release expired pre-dispatch leases; retain dispatched calls as UNKNOWN."""
         effective_now = time.time() if now is None else now
         if isinstance(effective_now, bool) or not isinstance(effective_now, (int, float)) or not math.isfinite(effective_now):
@@ -946,6 +1021,11 @@ class DurableWorkerQueue:
             self._validate_job_id(job_id)
             if isinstance(fence, bool) or not isinstance(fence, int) or fence <= 0:
                 raise WorkerQueueError("targeted expiry fence must be a positive integer")
+            if campaign_id is not None and (
+                    not isinstance(campaign_id, str) or not _JOB_ID.fullmatch(campaign_id)):
+                raise WorkerQueueError("targeted expiry campaign_id is invalid")
+        elif campaign_id is not None:
+            raise WorkerQueueError("campaign_id requires targeted expiry")
         released = unknown = 0
         with self._transaction():
             if job_id is None:
@@ -954,26 +1034,40 @@ class DurableWorkerQueue:
                     "AND lease_until<=? ORDER BY job_id", (effective_now,),
                 ).fetchall()
             else:
-                rows = self.conn.execute(
+                query = (
                     "SELECT * FROM worker_jobs WHERE job_id=? AND fence=? "
-                    "AND state IN ('LEASED','DISPATCHED') AND lease_until<=?",
-                    (job_id, fence, effective_now),
-                ).fetchall()
+                    "AND state IN ('LEASED','DISPATCHED') AND lease_until<=?"
+                )
+                params: tuple[Any, ...] = (job_id, fence, effective_now)
+                if campaign_id is not None:
+                    query += " AND campaign_id=?"
+                    params += (campaign_id,)
+                rows = self.conn.execute(query, params).fetchall()
             for job in rows:
                 if job["state"] == "LEASED":
                     try:
                         self._release_reservations(job, fence=int(job["fence"]))
                     except BudgetLedgerError as exc:
                         raise WorkerBudgetError(str(exc)) from exc
-                    self.conn.execute("UPDATE worker_jobs SET state='READY',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE job_id=? AND fence=?",
-                                      (utc_now(), job["job_id"], job["fence"]))
+                    changed = self.conn.execute(
+                        "UPDATE worker_jobs SET state='READY',lease_owner=NULL,lease_until=NULL,updated_at=? "
+                        "WHERE campaign_id=? AND job_id=? AND fence=? AND state='LEASED' AND lease_until<=?",
+                        (utc_now(), job["campaign_id"], job["job_id"], job["fence"], effective_now),
+                    ).rowcount
+                    if changed != 1:
+                        raise WorkerQueueError("pre-dispatch expiry lost its campaign/job/fence transition")
                     self._event(job["job_id"], "LEASE_EXPIRED_PRE_DISPATCH", int(job["fence"]), {})
                     released += 1
                 else:
                     self._remove_process_scopes_for_job(job)
                     self._mark_unknown(job)
-                    self.conn.execute("UPDATE worker_jobs SET state='UNKNOWN',lease_owner=NULL,lease_until=NULL,updated_at=? WHERE job_id=? AND fence=?",
-                                      (utc_now(), job["job_id"], job["fence"]))
+                    changed = self.conn.execute(
+                        "UPDATE worker_jobs SET state='UNKNOWN',lease_owner=NULL,lease_until=NULL,updated_at=? "
+                        "WHERE campaign_id=? AND job_id=? AND fence=? AND state='DISPATCHED' AND lease_until<=?",
+                        (utc_now(), job["campaign_id"], job["job_id"], job["fence"], effective_now),
+                    ).rowcount
+                    if changed != 1:
+                        raise WorkerQueueError("dispatched expiry lost its campaign/job/fence transition")
                     self._event(job["job_id"], "JOB_UNKNOWN", int(job["fence"]), {"reason": "dispatched lease expired"})
                     unknown += 1
         return {"released": released, "unknown": unknown}
@@ -981,10 +1075,13 @@ class DurableWorkerQueue:
     def reconcile_unknown(
         self, job_id: str, *, actual_amount: int | None = None,
         actual_usage: dict[str, int] | None = None,
-        receipt_digest: str, output_digest: str,
+        receipt_digest: str, output_digest: str, campaign_id: str | None = None,
     ) -> dict[str, Any]:
         """Resolve UNKNOWN only after a trusted provider adapter verifies a receipt."""
         self._validate_job_id(job_id)
+        if campaign_id is not None and (not isinstance(campaign_id, str)
+                                        or not _JOB_ID.fullmatch(campaign_id)):
+            raise WorkerQueueError("invalid campaign_id")
         self._validate_digest(receipt_digest, "receipt_digest")
         self._validate_digest(output_digest, "output_digest")
         if actual_amount is not None and (isinstance(actual_amount, bool)
@@ -994,6 +1091,8 @@ class DurableWorkerQueue:
             job = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
             if job is None:
                 raise WorkerQueueError("unknown job")
+            if campaign_id is not None and job["campaign_id"] != campaign_id:
+                raise WorkerQueueError("job does not belong to the expected campaign")
             bounds = self._resource_bounds(job_id)
             upper_bound_only = actual_usage is None and actual_amount is None
             charged_usage = (dict(bounds) if upper_bound_only else self._normalize_actual_usage(
@@ -1040,8 +1139,13 @@ class DurableWorkerQueue:
                 "budget_breached": any(budget_breached_by_resource.values()),
                 "budget_breached_by_resource": budget_breached_by_resource,
             }
-            self.conn.execute("UPDATE worker_jobs SET state='COMPLETED',updated_at=? WHERE job_id=?",
-                              (utc_now(), job_id))
+            changed = self.conn.execute(
+                "UPDATE worker_jobs SET state='COMPLETED',updated_at=? WHERE campaign_id=? "
+                "AND job_id=? AND fence=? AND state='UNKNOWN'",
+                (utc_now(), job["campaign_id"], job_id, int(job["fence"])),
+            ).rowcount
+            if changed != 1:
+                raise WorkerQueueError("UNKNOWN reconciliation lost its campaign/job/fence transition")
             self.conn.execute("INSERT INTO worker_results VALUES(?,?,?,?,?,?,?)",
                               (job_id, int(job["fence"]), output_digest, primary_amount,
                                receipt_digest, _canonical(response), utc_now()))
@@ -1051,6 +1155,7 @@ class DurableWorkerQueue:
     def reconcile_completed_usage(
         self, job_id: str, *, actual_usage: dict[str, int],
         provider_receipt_digest: str, output_digest: str,
+        campaign_id: str | None = None,
     ) -> dict[str, Any]:
         """Settle secondary resources omitted from an otherwise completed job.
 
@@ -1059,6 +1164,9 @@ class DurableWorkerQueue:
         pinned; this only replaces previously UNKNOWN secondary usage.
         """
         self._validate_job_id(job_id)
+        if campaign_id is not None and (not isinstance(campaign_id, str)
+                                        or not _JOB_ID.fullmatch(campaign_id)):
+            raise WorkerQueueError("invalid campaign_id")
         self._validate_digest(provider_receipt_digest, "provider_receipt_digest")
         self._validate_digest(output_digest, "output_digest")
         if not isinstance(actual_usage, dict) or not actual_usage:
@@ -1072,6 +1180,8 @@ class DurableWorkerQueue:
             prior = self.conn.execute("SELECT * FROM worker_results WHERE job_id=?", (job_id,)).fetchone()
             if job is None or prior is None or job["state"] != "COMPLETED":
                 raise WorkerQueueError("usage reconciliation requires a completed job result")
+            if campaign_id is not None and job["campaign_id"] != campaign_id:
+                raise WorkerQueueError("job does not belong to the expected campaign")
             if int(prior["fence"]) != int(job["fence"]) or prior["output_digest"] != output_digest:
                 raise WorkerQueueError("usage reconciliation does not match the completed result")
             response = json.loads(prior["response_json"])
@@ -1115,10 +1225,13 @@ class DurableWorkerQueue:
             }
             response["budget_breached_by_resource"] = breached
             response["budget_breached"] = any(breached.values())
-            self.conn.execute(
-                "UPDATE worker_results SET response_json=? WHERE job_id=?",
-                (_canonical(response), job_id),
-            )
+            changed = self.conn.execute(
+                "UPDATE worker_results SET response_json=? WHERE job_id=? AND fence=? "
+                "AND output_digest=?",
+                (_canonical(response), job_id, int(job["fence"]), output_digest),
+            ).rowcount
+            if changed != 1:
+                raise WorkerQueueError("usage reconciliation lost its job/fence result")
             self._event(job_id, "USAGE_RECONCILED", int(job["fence"]), {
                 "actual_usage": actual_usage,
                 "provider_receipt_digest": provider_receipt_digest,
@@ -1174,7 +1287,7 @@ class DurableWorkerQueue:
 
     def _owned_job(self, job_id: str, worker_id: str, fence: int, *,
                    state: str | None = None, states: set[str] | None = None,
-                   now: float) -> sqlite3.Row:
+                   now: float, campaign_id: str | None = None) -> sqlite3.Row:
         self._validate_job_id(job_id)
         if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
             raise WorkerQueueError("invalid worker_id")
@@ -1184,7 +1297,8 @@ class DurableWorkerQueue:
             raise WorkerQueueError("now must be a finite timestamp")
         row = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
         valid_states = states if states is not None else ({state} if state is not None else set())
-        if (row is None or row["state"] not in valid_states or row["lease_owner"] != worker_id
+        if (row is None or (campaign_id is not None and row["campaign_id"] != campaign_id)
+                or row["state"] not in valid_states or row["lease_owner"] != worker_id
                 or int(row["fence"]) != fence or row["lease_until"] is None
                 or float(row["lease_until"]) <= now):
             raise WorkerQueueError("worker does not own a live lease at the current fence")

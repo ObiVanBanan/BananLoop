@@ -659,11 +659,13 @@ class V2OptimizationCandidateAdapter:
         member = manifest.member(job["request"]["role_binding"]["role_instance_id"])
         invoke = make_optimizer_invoke(model_reply)
         executor = PinnedRoleExecutorV1.from_manifest(manifest, member.instance_id, invoke)
-        lease = self.queue.claim(job["job_id"], worker_id, lease_seconds=lease_seconds)
+        lease = self.queue.claim(job["job_id"], worker_id, lease_seconds=lease_seconds,
+                                 campaign_id=self.campaign_id)
         fence = int(lease["fence"])
         try:
             workspace, artifacts = self._workspace(lease)
-            self.queue.mark_dispatched(job["job_id"], worker_id, fence)
+            self.queue.mark_dispatched(job["job_id"], worker_id, fence,
+                                       campaign_id=self.campaign_id)
             grant = CapabilityGrantV1.model_validate(lease["request"]["capability_grant"])
             authority = CapabilityAuthority(self.queue.path)
             try:
@@ -672,7 +674,8 @@ class V2OptimizationCandidateAdapter:
                     queue=self.queue, authority=authority, grant=grant, fence=fence,
                     workspace=workspace, artifacts=artifacts, backend=backend,
                 )
-                with self.queue.process_guard(job["job_id"], worker_id, fence):
+                with self.queue.process_guard(job["job_id"], worker_id, fence,
+                                              campaign_id=self.campaign_id):
                     output = executor.dispatch(dict(lease["request"]), gateway)
                     proposal = self._validate_output(output, job["request"], workspace)
                     candidate_id = gateway.commit_candidate(
@@ -710,12 +713,16 @@ class V2OptimizationCandidateAdapter:
                 receipt_digest=receipt_digest, actual_amount=1,
                 actual_usage=actual_usage,
                 result_payload=result,
+                campaign_id=self.campaign_id,
             )
         except Exception as exc:
             # Once dispatched, preserve the reservation as UNKNOWN. In
             # particular, never replay a possibly billed provider request.
             try:
-                self.queue.cancel(job["job_id"], reason=f"optimizer failed: {type(exc).__name__}")
+                self.queue.cancel(
+                    job["job_id"], reason=f"optimizer failed: {type(exc).__name__}",
+                    expected_fence=fence, campaign_id=self.campaign_id,
+                )
             except WorkerQueueError:
                 pass
             raise

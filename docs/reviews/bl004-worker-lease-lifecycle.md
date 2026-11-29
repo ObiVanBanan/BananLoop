@@ -55,6 +55,48 @@ initialization and preserves dispatched work and its reservation. Recovery is
 driven by the next application startup; it is not an independent daemon or a
 recovery deadline.
 
+## Lease state machine
+
+This contract describes durable job state independently of the process
+supervisor. systemd and cgroup v2 provide one implementation of expiry and
+local-process isolation; they do not define which state transitions are valid.
+
+| Current state | Event and guard | Next state | Usage / retry effect |
+| --- | --- | --- | --- |
+| `READY` | Claim wins the transaction; increment fence and reserve usage | `LEASED` | Reservation held; no external dispatch yet |
+| `LEASED` | Lease expires, or supervisor cannot become ready before dispatch | `READY` | Release reservation; dispatch is known absent, so retry is safe |
+| `LEASED` | Durable dispatch boundary commits after supervisor readiness | `DISPATCHED` | Reservation marked dispatched; external effect may now exist |
+| `LEASED` | Owner cancels before dispatch | `CANCELLED` | Release reservation; no retry |
+| `DISPATCHED` | Verified result and receipt commit under live campaign/job/fence | `COMPLETED` | Settle measured usage once |
+| `DISPATCHED` | Lease expires or cancellation arrives without a verified receipt, after registered local scopes are confirmed empty | `UNKNOWN` | Settle reserved usage as unknown once; never automatically retry |
+| `UNKNOWN` | Trusted receipt reconciliation for the same campaign/job/fence | `COMPLETED` | Replace unknown settlement with receipt-backed usage; no new dispatch |
+| `COMPLETED`, `CANCELLED` | Any late completion, expiry, or retry request | unchanged | Terminal classification is immutable |
+
+`UNKNOWN` is terminal for scheduling. Reconciliation updates accounting/result
+evidence only; it does not transition back to `READY` or invoke the provider.
+Where cleanup of a registered local process scope cannot be confirmed, the job
+stays `DISPATCHED` with its reservation held. Direct Python/provider I/O has no
+local scope to kill; a lost response remains uncertain and is not retried.
+
+The durable fencing identity is `(registry database, campaign_id, job_id,
+fence)`. `job_id` is unique in the project registry and `campaign_id` is
+immutable. Execution adapters pass their expected campaign to claim, dispatch,
+process guard, completion, and failure cancellation; those parameters are
+optional at the queue API boundary for compatibility, where omission binds the
+operation to the immutable campaign stored with that unique job ID. State
+changing SQL compares campaign/job with the observed fence and expected state
+(and owner/lease deadline where applicable). The fence is the generation.
+Result replay is accepted only for the same fence and result digests. Late
+results cannot overwrite a terminal row. Worker failure handlers carry their
+claimed fence when cancelling, so a stale worker cannot cancel a newer lease.
+
+Application recovery is idempotent: it expires persisted expired rows through
+the same fenced state transition, skips an already active deterministic unit,
+and starts a missing unit only for a persisted current `LEASED`/`DISPATCHED`
+generation. Cleanup reads only registered scope rows for that job/fence and the
+scope validator rejects paths outside the owned, named cgroup v2 subtree; no
+PID scan or PID-only signal is used to discover/kill workload processes.
+
 ## Policy and guarantees
 
 - Before `mark_dispatched`, expiry proves dispatch absent: release the reservation
@@ -77,9 +119,9 @@ recovery deadline.
 - The database gives one durable terminal classification and one usage settlement
   per job. Idempotent result replay returns the existing result; conflicting writes
   are rejected.
-- Reaper expiry is fenced by both job ID and lease generation. SQLite transaction
-  serialization makes the result-vs-expiry race choose one terminal state; a stale
-  reaper cannot expire a newer generation.
+- Reaper expiry is fenced by campaign ID, job ID, and lease generation. SQLite
+  transaction serialization makes the result-vs-expiry race choose one terminal
+  state; a stale reaper cannot expire a newer generation.
 - Exactly-once remote effects cannot be proved when a provider may have accepted a
   request but its response was lost. This implementation guarantees at-most-once
   automatic dispatch after the durable dispatch boundary, not exactly-once provider
@@ -190,14 +232,21 @@ Final worker verification on this worktree:
 
 ```sh
 uv run --locked --extra test pytest -o addopts='' \
-  tests/integration/test_worker_lease_lifecycle.py tests/test_worker_queue.py -q
+  tests/integration/test_worker_lease_lifecycle.py tests/test_worker_queue.py \
+  tests/test_exploration_adapter.py tests/test_v2_optimization_runtime.py \
+  tests/test_trusted_evaluator.py tests/test_evaluator_verification.py \
+  tests/test_optimization_lifecycle.py tests/test_v2_research_runtime.py \
+  tests/test_capability_gateway.py -q
 uv run --locked ruff check src/bananloop/registry.py src/bananloop/v2_campaign_cli.py \
   src/bananloop/v2_optimization_cli.py src/bananloop/worker_queue.py \
-  src/bananloop/worker_reaper.py tests/integration/test_worker_lease_lifecycle.py
+  src/bananloop/worker_reaper.py src/bananloop/exploration.py \
+  src/bananloop/v2_optimization_runtime.py src/bananloop/trusted_evaluator.py \
+  src/bananloop/evaluator_verification.py tests/integration/test_worker_lease_lifecycle.py \
+  tests/test_worker_queue.py
 git diff --check
 ```
 
-Result: `34 passed`; Ruff and `git diff --check` passed on Linux with a live
+Result: `166 passed in 79.66s`; Ruff and `git diff --check` passed on Linux with a live
 systemd user manager. The test suite does not restart the shared user manager or
 the host.
 
