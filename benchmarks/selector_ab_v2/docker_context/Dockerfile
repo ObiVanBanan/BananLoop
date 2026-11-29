@@ -6,10 +6,11 @@ COPY frozen_portfolio.json /opt/frozen_portfolio.json
 COPY agent-profiles.toml /opt/agent-profiles.toml
 COPY preflight.py /opt/preflight.py
 COPY docker_context/tests /opt/verification_tests
-RUN python3 -m pip install --break-system-packages --no-cache-dir -e /opt/bananloop pytest && PYTHONPATH=/opt/bananloop/src python3 -m pytest -q /opt/verification_tests/test_process.py /opt/verification_tests/test_workspace.py
-RUN mkdir -p /home/node/.codex && chown -R node:node /home/node
+RUN mkdir -p /run/selector && chmod 0555 /run/selector
 COPY docker_context/run_campaign.sh /usr/local/bin/run-campaign
 RUN chmod 755 /usr/local/bin/run-campaign
+RUN python3 -m pip install --break-system-packages --no-cache-dir -e /opt/bananloop pytest && PYTHONPATH=/opt/bananloop/src python3 -m pytest -q /opt/verification_tests/test_process.py /opt/verification_tests/test_workspace.py /opt/verification_tests/test_dispatch_gate_integration.py
+RUN mkdir -p /home/node/.codex && chown -R node:node /home/node
 ENV HOME=/home/node CODEX_HOME=/home/node/.codex
 USER node
 WORKDIR /work

@@ -48,12 +48,20 @@ docker build -f docker_context/Dockerfile -t bananloop-selector-ab:local .
 docker image inspect bananloop-selector-ab:local --format '{{.Id}}'
 ```
 
-Use the inspected digest to prepare a READY run manifest, then launch by that
-digest rather than by the build tag. Mount the READY pin manifest read-only at
-`/run/selector/runtime-pins.json`. The entrypoint takes `seed arm ordinal`
-(for example `503 llm 1`) and runs the fail-closed preflight before `init` or
-`run`. It also requires `BANANLOOP_RUNTIME_OBSERVED_JSON` from the host
-launcher; the preflight itself hashes the evaluator/dataset files and checks
-the actual ordered init arguments and installed Codex CLI version. The checked
-in `runtime-pins.json` is intentionally BLOCKED until the provider revision SHA
-is available; it must not be used to launch a model.
+`launch_container.py` inspects the requested image with Docker and refuses a
+different ID. It then blocks before container creation because the provider's
+immutable revision is unavailable, so there is currently no host attestation
+or live launch. A future READY path must mount the manifest and host image
+attestation read-only at fixed paths and select the container by the inspected
+digest. The entrypoint takes `seed arm ordinal` (for example `503 llm 1`) and
+runs the gate before `init` or `run`.
+The CLI independently applies the same gate to direct `goal`, `start`,
+`prepare`, `init`, `run`, and `resume` commands; environment variables cannot
+replace the gate or its inputs. The gate hashes evaluator/dataset files and
+checks the actual ordered init arguments and installed Codex CLI version.
+
+The current Codex CLI reports a selectable model alias but no immutable
+provider revision. The checked-in `runtime-pins.json` therefore remains
+BLOCKED, and the launch and CLI gates reject model dispatch even when a caller
+provides a plausible revision hash or matching image assertion. Do not set the
+status to READY until a trusted provider revision attestor exists.

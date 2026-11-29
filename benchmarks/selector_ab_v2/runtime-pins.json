@@ -20,7 +20,7 @@
     "agent-profiles.toml": "c56f00804d5ed27b16456905fd34ce0f918efb324a3bee41ff368dc866ada464"
   },
   "image": {
-    "id": "sha256:62ecdf2507c72e6fb5ef5646f114d2ad5b48c1619476e6d35ec6d874912041ec"
+    "id": "sha256:31bbc9b3a499599864170955ab615690cb7153d44cc80e201c5516bdac77d042"
   },
   "flags": [
     "init",

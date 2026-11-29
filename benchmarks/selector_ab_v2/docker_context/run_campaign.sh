@@ -3,10 +3,8 @@ set -u
 label="$1"; arm="$2"; ordinal="$3"; repo=/work/repo; state=/work/state
 init_args=(init --repo "$repo" --state-dir "$state" --goal 'Read TASK.md and improve analog matching on DEV' --eval-cmd 'python evaluator.py' --metric quality --direction maximize --target 0.99 --min-improvement 0.02 --check cases_valid --editable matcher.py --protect evaluator.py --eval-asset evaluator.py --agent-hide evaluator.py --agent codex --model gpt-6-luna --agent-profiles /opt/agent-profiles.toml --codex-arg=--ignore-user-config --codex-arg=--disable --codex-arg=multi_agent --selector-mode "$arm" --frozen-portfolio /opt/frozen_portfolio.json --replicate-label "$label" --max-experiments 1 --max-attempts 2 --max-agent-calls 2 --max-evaluator-calls 2 --evaluator-timeout-seconds 10 --deadline-seconds 1200 --plateau 1)
 # This gate must succeed before init/run can create or dispatch any model call.
-preflight_script="${BANANLOOP_PREFLIGHT_SCRIPT:-/opt/preflight.py}"
-runtime_pins="${BANANLOOP_RUNTIME_PINS:-/run/selector/runtime-pins.json}"
 actual_flags_json=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${init_args[@]}")
-if ! python3 "$preflight_script" --pins "$runtime_pins" --seed "$label" --arm "$arm" --ordinal "$ordinal" --actual-flags-json "$actual_flags_json"; then
+if ! python3 /opt/preflight.py --seed "$label" --arm "$arm" --ordinal "$ordinal" --actual-flags-json "$actual_flags_json"; then
   exit 78
 fi
 mkdir -p "$repo" "$state"

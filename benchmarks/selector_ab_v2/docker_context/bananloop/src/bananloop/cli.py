@@ -12,6 +12,7 @@ from .bootstrap import BootstrapError, bootstrap_campaign
 from .agent_profiles import AgentProfileError, load_agent_profiles
 from .contracts import AgentConfig, BudgetSpec, CampaignSpec, Direction, GuardrailSpec, MetricSpec, NonRegressionSpec, PairedComparison, PivotDecisionCommand, RuntimePaths
 from .codex_hook import main as codex_hook_main
+from .dispatch_gate import PreflightError, enforce_cli_dispatch
 from .engine import ControlledInterruption, Engine, EngineError
 from .export import export_champion
 from .integrity import EvaluationIntegrityError, discover_evaluation_assets, evaluation_fingerprint
@@ -1031,8 +1032,9 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     try:
         code = parser().parse_args()
+        enforce_cli_dispatch(code)
         raise SystemExit(code.func(code))
-    except (BootstrapError, StoreError, WorkspaceError, EvaluationIntegrityError, RegistryError, CampaignLockError, ValueError) as exc:
+    except (BootstrapError, StoreError, WorkspaceError, EvaluationIntegrityError, RegistryError, CampaignLockError, PreflightError, ValueError) as exc:
         print(f"BananLoop error: {exc}", file=sys.stderr)
         raise SystemExit(2)
 

@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib
+import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from benchmarks.selector_ab_v2.preflight import PreflightError, dispatch_after_preflight
+preflight = importlib.import_module("benchmarks.selector_ab_v2.preflight")
+PreflightError = preflight.PreflightError
 
 
 def _sha(value: str) -> str:
@@ -20,83 +24,202 @@ def bindings():
     pins = {
         "schema_version": 1,
         "status": "READY",
-        "model": {"provider": "openai-codex", "id": "gpt-6-luna", "revision_sha256": _sha("model revision"),
-                  "reasoning_effort": "medium"},
+        "model": {"provider": "openai-codex", "id": "gpt-6-luna",
+                  "revision_sha256": _sha("not a real provider attestation"), "reasoning_effort": "medium"},
         "evaluator": {"sha256": _sha("evaluator")},
-        "dataset": {"TASK.md": _sha("task"), "portfolio.json": _sha("portfolio")},
-        "dataset_paths": {"TASK.md": "/fixtures/TASK.md", "portfolio.json": "/fixtures/portfolio.json"},
+        "dataset": {"TASK.md": _sha("task"), "evaluator.py": _sha("evaluator")},
+        "dataset_paths": {"TASK.md": "/fixtures/TASK.md", "evaluator.py": "/fixtures/evaluator.py"},
         "image": {"id": "sha256:" + _sha("image")},
-        "flags": ["--ignore-user-config", "--disable", "multi_agent"],
+        "flags": ["init", "--selector-mode", "{arm}", "--replicate-label", "{seed}"],
         "seeds": [503, 607],
-        "arm_order_by_seed": {"503": ["llm", "deterministic"],
-                              "607": ["deterministic", "llm"]},
+        "arm_order_by_seed": {"503": ["llm", "deterministic"], "607": ["deterministic", "llm"]},
         "codex_cli_version": "codex-cli 0.165.0",
     }
-    return pins, copy.deepcopy(pins)
+    observed = {
+        "evaluator": dict(pins["evaluator"]),
+        "dataset": dict(pins["dataset"]),
+        "flags": ["init", "--selector-mode", "llm", "--replicate-label", "503"],
+        "seeds": list(pins["seeds"]),
+        "arm_order_by_seed": dict(pins["arm_order_by_seed"]),
+        "codex_cli_version": pins["codex_cli_version"],
+    }
+    attestation = {
+        "source": "docker-image-inspect",
+        "image_id": pins["image"]["id"],
+        "manifest_sha256": preflight._gate.manifest_digest(pins),
+        "seed": 503,
+        "arm": "llm",
+        "ordinal": 1,
+    }
+    return pins, observed, attestation
 
 
-@pytest.mark.parametrize("field", ["model", "evaluator", "dataset", "image", "flags", "seeds", "arm_order_by_seed", "codex_cli_version"])
-def test_each_critical_mismatch_blocks_before_model_dispatch(bindings, field):
-    pins, observed = bindings
-    if field == "model":
-        observed[field]["revision_sha256"] = _sha("different model")
-    elif field == "evaluator":
-        observed[field]["sha256"] = _sha("different evaluator")
-    elif field == "dataset":
-        observed[field]["TASK.md"] = _sha("different task")
-    elif field == "image":
-        observed[field]["id"] = "sha256:" + _sha("different image")
-    elif field == "flags":
-        observed[field].append("--unregistered-flag")
-    else:
-        observed[field] = [503]
-
+@pytest.mark.parametrize(
+    "field,change",
+    [
+        ("evaluator", lambda value: value.update(sha256=_sha("other evaluator"))),
+        ("dataset", lambda value: value.update({"TASK.md": _sha("other task")})),
+        ("flags", lambda value: value.append("--unregistered-flag")),
+        ("seeds", lambda value: value.append(919)),
+        ("arm_order_by_seed", lambda value: value.update({"503": ["deterministic", "llm"]})),
+        ("codex_cli_version", lambda _value: "codex-cli 0.172.0"),
+    ],
+)
+def test_static_mismatches_block_before_dispatch(bindings, field, change):
+    pins, observed, attestation = bindings
+    actual = copy.deepcopy(observed)
+    value = actual[field]
+    actual[field] = change(value) if field == "codex_cli_version" else (change(value) or value)
     calls = []
-    with pytest.raises(PreflightError, match=f"{field} mismatch"):
-        dispatch_after_preflight(
-        pins, observed, seed=503, arm="llm", ordinal=1,
-        dispatch=lambda: calls.append("called")
+    with pytest.raises(PreflightError, match=f"runtime {field} mismatch"):
+        preflight.dispatch_after_preflight(
+            pins, actual, seed=503, arm="llm", ordinal=1, attestation=attestation,
+            dispatch=lambda: calls.append("called"),
         )
     assert calls == []
 
 
-def test_missing_immutable_model_revision_blocks_dispatch(bindings):
-    pins, observed = bindings
-    pins["model"]["revision_sha256"] = None
+def test_forged_caller_model_and_image_claims_are_rejected(bindings):
+    pins, observed, attestation = bindings
+    forged = copy.deepcopy(observed)
+    forged["model"] = copy.deepcopy(pins["model"])
+    forged["image"] = copy.deepcopy(pins["image"])
     calls = []
-    with pytest.raises(PreflightError, match="model.revision_sha256"):
-        dispatch_after_preflight(
+    with pytest.raises(PreflightError, match="caller-supplied model/image identity"):
+        preflight.dispatch_after_preflight(
+            pins, forged, seed=503, arm="llm", ordinal=1, attestation=attestation,
+            dispatch=lambda: calls.append("called"),
+        )
+    assert calls == []
+
+
+def test_host_image_attestation_mismatch_blocks_before_dispatch(bindings):
+    pins, observed, attestation = bindings
+    attestation["image_id"] = "sha256:" + _sha("different running image")
+    calls = []
+    with pytest.raises(PreflightError, match="host-observed image ID differs"):
+        preflight.dispatch_after_preflight(
+            pins, observed, seed=503, arm="llm", ordinal=1, attestation=attestation,
+            dispatch=lambda: calls.append("called"),
+        )
+    assert calls == []
+
+
+def test_missing_host_attestation_blocks_before_dispatch(bindings):
+    pins, observed, _ = bindings
+    calls = []
+    with pytest.raises(PreflightError, match="trusted host launch attestation is missing"):
+        preflight.dispatch_after_preflight(
             pins, observed, seed=503, arm="llm", ordinal=1,
-            dispatch=lambda: calls.append("called")
+            dispatch=lambda: calls.append("called"),
         )
     assert calls == []
 
 
-def test_exact_bindings_allow_dispatch_only_after_validation(bindings):
-    pins, observed = bindings
+def test_matching_caller_values_still_cannot_assert_provider_revision(bindings):
+    pins, observed, attestation = bindings
     calls = []
-    result = dispatch_after_preflight(
-        pins, observed, seed=503, arm="llm", ordinal=1,
-        dispatch=lambda: calls.append("called") or "ok"
-    )
-    assert result == "ok"
-    assert calls == ["called"]
+    with pytest.raises(PreflightError, match="not independently observable"):
+        preflight.dispatch_after_preflight(
+            pins, observed, seed=503, arm="llm", ordinal=1, attestation=attestation,
+            dispatch=lambda: calls.append("called"),
+        )
+    assert calls == []
 
 
-def test_campaign_launcher_stops_before_init_when_preflight_is_blocked(tmp_path):
+def test_null_model_revision_is_rejected_without_inventing_a_pin(bindings):
+    pins, _, _ = bindings
+    pins["model"]["revision_sha256"] = None
+    with pytest.raises(PreflightError, match="model.revision_sha256"):
+        preflight.validate_pins(pins)
+
+
+def test_host_launcher_uses_docker_inspect_not_caller_image_json(bindings, tmp_path, monkeypatch):
+    pins, _, _ = bindings
+    path = tmp_path / "ready.json"
+    path.write_text(json.dumps(pins), encoding="utf-8")
+    calls = []
+
+    def inspect_only(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "sha256:" + _sha("wrong image") + "\n", "")
+
+    monkeypatch.setattr(preflight._gate.subprocess, "run", inspect_only)
+    with pytest.raises(PreflightError, match="docker-inspected image ID differs"):
+        preflight.launch_container(path, "mutable:tag", seed=503, arm="llm", ordinal=1)
+    assert calls == [["docker", "image", "inspect", "mutable:tag", "--format", "{{.Id}}"]]
+
+
+def test_matching_host_inspection_still_blocks_unobservable_model_revision(bindings, tmp_path, monkeypatch):
+    pins, _, _ = bindings
+    path = tmp_path / "ready.json"
+    path.write_text(json.dumps(pins), encoding="utf-8")
+    calls = []
+
+    def inspect_only(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, pins["image"]["id"] + "\n", "")
+
+    monkeypatch.setattr(preflight._gate.subprocess, "run", inspect_only)
+    with pytest.raises(PreflightError, match="not independently observable"):
+        preflight.launch_container(path, "local:tag", seed=503, arm="llm", ordinal=1)
+    assert calls == [["docker", "image", "inspect", "local:tag", "--format", "{{.Id}}"]]
+
+
+def test_campaign_shell_ignores_environment_preflight_and_manifest_overrides(tmp_path):
     root = Path(__file__).resolve().parents[1]
-    script = root / "benchmarks/selector_ab_v2/docker_context/run_campaign.sh"
-    pins = root / "benchmarks/selector_ab_v2/runtime-pins.json"
-    preflight = root / "benchmarks/selector_ab_v2/preflight.py"
-    env = os.environ.copy()
-    env.pop("BANANLOOP_RUNTIME_OBSERVED_JSON", None)
-    env["BANANLOOP_PREFLIGHT_SCRIPT"] = str(preflight)
-    env["BANANLOOP_RUNTIME_PINS"] = str(pins)
-    result = subprocess.run(
-        ["bash", str(script), "503", "llm", "1"], cwd=tmp_path,
-        env=env, text=True, capture_output=True, check=False,
+    source = (root / "benchmarks/selector_ab_v2/docker_context/run_campaign.sh").read_text()
+    marker = tmp_path / "after_gate"
+    fixed_gate = tmp_path / "fixed_gate.py"
+    fixed_gate.write_text(
+        "import sys\n"
+        "if '--pins' in sys.argv: raise SystemExit(0)\n"
+        "print('FIXED_GATE')\n"
+        "raise SystemExit(78)\n",
+        encoding="utf-8",
     )
+    script = tmp_path / "run_campaign.sh"
+    source = source.replace("/opt/preflight.py", str(fixed_gate))
+    source = source.replace('repo=/work/repo; state=/work/state',
+                            f'repo={tmp_path / "repo"}; state={tmp_path / "state"}')
+    source = source.replace('mkdir -p "$repo" "$state"', f'touch {marker}; exit 99')
+    script.write_text(source, encoding="utf-8")
+    fake_gate = tmp_path / "fake_preflight.py"
+    fake_gate.write_text("raise SystemExit(0)\n", encoding="utf-8")
+    env = os.environ.copy()
+    env.update({
+        "BANANLOOP_PREFLIGHT_SCRIPT": str(fake_gate),
+        "BANANLOOP_RUNTIME_PINS": str(tmp_path / "forged-ready.json"),
+        "BANANLOOP_RUNTIME_OBSERVED_JSON": json.dumps({"model": {}, "image": {}}),
+    })
+    result = subprocess.run(["bash", str(script), "503", "llm", "1"],
+                            env=env, text=True, capture_output=True, check=False)
     assert result.returncode == 78
-    assert "PREFLIGHT_BLOCKED" in result.stderr
-    assert not (tmp_path / "init.log").exists()
-    assert not (tmp_path / "run.log").exists()
+    assert "FIXED_GATE" in result.stdout
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["init", "--repo", "{repo}", "--goal", "g", "--eval-cmd", "true", "--metric", "m", "--target", "1", "--min-improvement", "0.1"],
+        ["run", "--repo", "{repo}", "--state-dir", "{state}"],
+        ["resume", "--repo", "{repo}", "--state-dir", "{state}"],
+    ],
+)
+def test_direct_cli_dispatch_cannot_bypass_fixed_gate(tmp_path, command):
+    root = Path(__file__).resolve().parents[1]
+    package_src = root / "benchmarks/selector_ab_v2/docker_context/bananloop/src"
+    repo, state = tmp_path / "repo", tmp_path / "state"
+    args = [part.format(repo=repo, state=state) for part in command]
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(package_src)
+    env["BANANLOOP_PREFLIGHT_SCRIPT"] = "/bin/true"
+    env["BANANLOOP_RUNTIME_PINS"] = str(tmp_path / "forged-ready.json")
+    env["BANANLOOP_RUNTIME_OBSERVED_JSON"] = json.dumps({"model": {}, "image": {}})
+    result = subprocess.run([sys.executable, "-m", "bananloop.cli", *args], cwd=tmp_path,
+                            env=env, text=True, capture_output=True, check=False)
+    assert result.returncode == 2
+    assert "fixed runtime manifest" in result.stderr
+    assert not repo.exists()
+    assert not state.exists()
