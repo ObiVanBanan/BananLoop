@@ -6,6 +6,7 @@ import pytest
 from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
 
 from benchmarks.autoresearchexam import public_sopcc_dev
+from benchmarks.autoresearchexam.public_devkit import PublicDevkitDispatchExpired
 
 
 IMAGE = "bananloop-are-sopcc-public-dev:2026-11-12"
@@ -34,7 +35,7 @@ def test_public_sopcc_runner_returns_only_frozen_aggregate(monkeypatch):
     timeouts = []
     monkeypatch.setattr(
         public_sopcc_dev, "_run_bounded_container",
-        lambda *args, **kwargs: (timeouts.append(kwargs["timeout_seconds"]) or _stdout()),
+        lambda *args, **kwargs: (timeouts.append(kwargs["execution_deadline"] - 10.0) or _stdout()),
     )
     result = public_sopcc_dev.run_public_sopcc_dev(
         b"class Policy: pass\n", image=IMAGE, expected_image_id=IMAGE_ID,
@@ -72,6 +73,96 @@ def test_public_sopcc_timeout_is_typed_and_contains_no_candidate_or_process_outp
         )
     assert raised.value.failure_detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
     assert "candidate secret" not in str(raised.value)
+
+
+def test_public_sopcc_staging_past_execution_cutoff_never_spawns(tmp_path, monkeypatch):
+    now = [0.0]
+    spawns = []
+    stage = tmp_path / "stage"
+    stage.mkdir()
+
+    class StagingDirectory:
+        def __enter__(self):
+            now[0] = 5.1  # timeout 30 minus the standalone 25 second reserve
+            return str(stage)
+
+        def __exit__(self, *_args):
+            pass
+
+    monkeypatch.setattr(public_sopcc_dev.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        public_sopcc_dev.subprocess, "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args[0], 0, IMAGE_ID + "\n", "",
+        ),
+    )
+    monkeypatch.setattr(
+        public_sopcc_dev.tempfile, "TemporaryDirectory",
+        lambda **_kwargs: StagingDirectory(),
+    )
+    monkeypatch.setattr(
+        public_sopcc_dev.subprocess, "Popen",
+        lambda *args, **kwargs: spawns.append((args, kwargs)),
+    )
+    with pytest.raises(PublicDevkitDispatchExpired):
+        public_sopcc_dev.run_public_sopcc_dev(
+            b"candidate", image=IMAGE, expected_image_id=IMAGE_ID, timeout_seconds=30,
+        )
+    assert spawns == []
+
+
+def test_public_sopcc_wait_timeout_after_eof_is_sanitized_and_cleaned(monkeypatch):
+    from benchmarks.autoresearchexam import public_devkit
+
+    stopped = []
+
+    class FakeStdout:
+        def fileno(self):
+            return 94
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(["docker", "run"], timeout, output=b"secret stdout")
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    process = FakeProcess()
+    monkeypatch.setattr(public_sopcc_dev.time, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(
+        public_sopcc_dev.subprocess, "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, IMAGE_ID + "\n", ""),
+    )
+    monkeypatch.setattr(public_devkit.subprocess, "Popen", lambda *_args, **_kwargs: process)
+    monkeypatch.setattr(public_devkit.select, "select", lambda *_args: ([94], [], []))
+    monkeypatch.setattr(public_devkit.os, "read", lambda *_args: b"")
+    monkeypatch.setattr(
+        public_devkit, "_stop_container",
+        lambda docker, name: stopped.append((docker, name)),
+    )
+
+    with pytest.raises(TrustedPublicEvaluatorFailure) as raised:
+        public_sopcc_dev.run_public_sopcc_dev(
+            b"candidate secret", image=IMAGE, expected_image_id=IMAGE_ID, timeout_seconds=60,
+        )
+    assert raised.value.failure_detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+    assert "secret stdout" not in str(raised.value)
+    assert process.returncode == -15
+    assert len(stopped) == 1 and stopped[0][0] == "docker"
 
 
 def test_public_sopcc_runner_rejects_panel_mismatch(monkeypatch):

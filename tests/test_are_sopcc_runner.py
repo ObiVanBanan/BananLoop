@@ -306,7 +306,7 @@ def test_sopcc_dev_runs_through_trusted_evaluator_runner_contract(tmp_path, monk
     result = json.loads(execution.private_result_bytes)
     assert execution.tier == "dev"
     assert [kwargs.get("timeout") for _argv, kwargs in docker_calls[:1]] == [20]
-    assert docker_calls[1][1]["timeout_seconds"] == 28
+    assert docker_calls[1][1]["execution_deadline"] == 128.0
     assert result["metrics"]["sopcc_score"] == {"value": 3.3136, "unit": "reward", "n": 1}
     assert result["cases"][0]["metrics"] == {"sopcc_score": 3.3136}
     assert result["diagnostics"] == {"split": "public_dev"}

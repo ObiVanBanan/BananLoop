@@ -34,6 +34,10 @@ class PublicDevkitTimeoutError(PublicDevkitError):
         super().__init__("public ARE DEV container timed out")
 
 
+class PublicDevkitDispatchExpired(PublicDevkitError):
+    """The execution budget expired before a Docker process was dispatched."""
+
+
 def run_public_devkit(
     candidate: bytes,
     *,
@@ -62,19 +66,23 @@ def run_public_devkit(
             or not 1 <= expected_cell_count <= 10_000):
         raise PublicDevkitError("public DEV cell count is invalid")
 
+    execution_deadline = time.monotonic() + timeout_seconds
     try:
-        started = time.monotonic()
+        inspect_remaining = execution_deadline - time.monotonic()
+        if inspect_remaining <= 0:
+            raise PublicDevkitDispatchExpired("public DEV deadline expired before image inspection")
         inspected = subprocess.run(
             [docker_binary, "image", "inspect", "--format", "{{.Id}}", image],
-            capture_output=True, text=True, timeout=min(20, timeout_seconds), check=False,
+            capture_output=True, text=True, timeout=min(20, inspect_remaining), check=False,
         )
+    except PublicDevkitDispatchExpired:
+        raise
     except (OSError, subprocess.TimeoutExpired):
         raise PublicDevkitError("could not inspect pinned public DEV image") from None
     if inspected.returncode != 0 or inspected.stdout.strip() != expected_image_id:
         raise PublicDevkitError("public DEV image ID differs from the frozen protocol pin")
-    container_timeout = int(timeout_seconds - (time.monotonic() - started))
-    if container_timeout < 1:
-        raise PublicDevkitError("public DEV time budget expired during image verification")
+    if time.monotonic() >= execution_deadline:
+        raise PublicDevkitDispatchExpired("public DEV deadline expired before candidate staging")
 
     try:
         with tempfile.TemporaryDirectory(prefix="bananloop-are-dev-") as temp_name:
@@ -97,7 +105,7 @@ def run_public_devkit(
             container_name = argv[argv.index("--name") + 1]
             stdout = _run_bounded_container(
                 argv, docker_binary=docker_binary, container_name=container_name,
-                timeout_seconds=container_timeout,
+                execution_deadline=execution_deadline,
             )
             if stdout is None:
                 raise PublicDevkitError("public ARE DEV container returned an error")
@@ -115,9 +123,21 @@ def run_public_devkit(
 
 def _run_bounded_container(
     argv: list[str], *, docker_binary: str, container_name: str,
-    timeout_seconds: int,
+    timeout_seconds: int | None = None, execution_deadline: float | None = None,
 ) -> str | None:
-    """Read at most one MiB; explicitly stop the named container on failure."""
+    """Read bounded Docker output, optionally honoring an owner's absolute deadline."""
+    if (execution_deadline is None) == (timeout_seconds is None):
+        raise ValueError("provide exactly one of timeout_seconds or execution_deadline")
+    if execution_deadline is not None:
+        if (isinstance(execution_deadline, bool)
+                or not isinstance(execution_deadline, (int, float))
+                or not math.isfinite(execution_deadline)):
+            raise ValueError("execution_deadline must be a finite monotonic timestamp")
+        if execution_deadline - time.monotonic() <= 0:
+            raise PublicDevkitDispatchExpired("public DEV deadline expired before Docker dispatch")
+    elif (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int)
+          or timeout_seconds < 0):
+        raise ValueError("timeout_seconds must be a nonnegative integer")
     try:
         process = subprocess.Popen(
             argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -127,7 +147,10 @@ def _run_bounded_container(
         raise PublicDevkitError("could not start the public ARE DEV container") from None
     assert process.stdout is not None
     output = bytearray()
-    deadline = time.monotonic() + timeout_seconds
+    # Legacy relative callers keep their previous post-spawn timeout behavior;
+    # deadline-aware adapters keep the original owner deadline across Popen.
+    deadline = (float(execution_deadline) if execution_deadline is not None
+                else time.monotonic() + timeout_seconds)
     fd = process.stdout.fileno()
     try:
         while True:
@@ -146,7 +169,10 @@ def _run_bounded_container(
                 # Keep draining until EOF after the CLI has exited.
                 continue
         try:
-            returncode = process.wait(timeout=max(1, min(10, deadline - time.monotonic())))
+            wait_remaining = deadline - time.monotonic()
+            if wait_remaining <= 0:
+                raise PublicDevkitTimeoutError()
+            returncode = process.wait(timeout=min(10, wait_remaining))
         except subprocess.TimeoutExpired:
             raise PublicDevkitTimeoutError() from None
         if returncode != 0:

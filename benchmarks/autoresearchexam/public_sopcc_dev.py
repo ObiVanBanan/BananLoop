@@ -22,7 +22,8 @@ from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
 
 from .optimization_runner import DEV_CLEANUP_RESERVE_SECONDS
 from .public_devkit import (
-    PublicDevkitError, PublicDevkitTimeoutError, _run_bounded_container, _stop_container,
+    PublicDevkitDispatchExpired, PublicDevkitError, PublicDevkitTimeoutError,
+    _run_bounded_container, _stop_container,
 )
 
 
@@ -103,8 +104,7 @@ def run_public_sopcc_dev(
     if inspected.returncode != 0 or inspected.stdout.strip() != expected_image_id:
         raise PublicSOPCCError("public SOPCC DEV image ID differs from the protocol pin")
 
-    left = execution_deadline - time.monotonic()
-    if left < 1:
+    if time.monotonic() >= execution_deadline:
         raise PublicSOPCCError("public SOPCC DEV budget expired during image verification")
     try:
         with tempfile.TemporaryDirectory(prefix="bananloop-are-sopcc-") as temp_name:
@@ -128,7 +128,7 @@ def run_public_sopcc_dev(
             ]
             stdout = _run_bounded_container(
                 argv, docker_binary=docker_binary, container_name=name,
-                timeout_seconds=max(1, int(left)),
+                execution_deadline=execution_deadline,
             )
             if time.monotonic() > execution_deadline:
                 raise PublicSOPCCError("public SOPCC DEV execution exceeded its bounded work deadline")
@@ -163,6 +163,8 @@ def run_public_sopcc_dev(
             return result
     except OSError:
         raise PublicSOPCCError("could not prepare isolated public SOPCC DEV candidate") from None
+    except PublicDevkitDispatchExpired:
+        raise
     except PublicDevkitTimeoutError:
         raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT") from None
     except PublicDevkitError as exc:

@@ -326,7 +326,7 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
     assert payload["metrics"]["imputation_r2"]["value"] == 0.12
     assert payload["diagnostics"]["split"] == "public_dev"
     assert docker_calls[0][1]["timeout"] == 20
-    assert docker_calls[1][1]["timeout_seconds"] == 28
+    assert docker_calls[1][1]["execution_deadline"] == 128.0
 
 
 def test_dev_rejects_changed_frozen_input_without_running_container(tmp_path):
