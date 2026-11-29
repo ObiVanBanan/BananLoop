@@ -12,6 +12,8 @@ import pytest
 from bananloop.budget_ledger import BudgetLedger
 from bananloop.process import ProcessCancelled, ProcessError, run_process
 from bananloop.process_cgroup import ProcessScopeError, current_cgroup_v2_path
+from bananloop.contracts import RuntimePaths
+from bananloop.registry import CampaignRegistry
 from bananloop.worker_queue import DurableWorkerQueue, WorkerQueueError
 import bananloop.worker_queue as worker_queue_module
 
@@ -241,6 +243,67 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
 def _lease_unit(path, job_id, fence):
     suffix = hashlib.sha256(f"{path.resolve()}:{job_id}:{fence}".encode()).hexdigest()[:24]
     return f"bananloop-lease-{suffix}.service"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="systemd user service recovery is POSIX-specific")
+def test_application_startup_rearms_missing_dispatched_reaper(tmp_path):
+    if subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode:
+        pytest.skip("systemd user manager is unavailable")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    registry = CampaignRegistry(repo, paths=RuntimePaths.for_repo(repo, tmp_path / "state"))
+    ledger = registry.budget_ledger()
+    ledger.create_root("campaign", {"agent_calls": 10})
+    ledger.close()
+
+    queue = registry.worker_queue()
+    queue.enqueue(job_id="startup-recovery", enqueue_key="startup-recovery",
+                  campaign_id="campaign", action_id="action:startup-recovery",
+                  resource="agent_calls", upper_bound=3, request={"job": "startup-recovery"})
+    lease = queue.claim("startup-recovery", "worker-a", lease_seconds=4)
+    queue.mark_dispatched("startup-recovery", "worker-a", lease["fence"])
+    unit = _lease_unit(registry.path, "startup-recovery", lease["fence"])
+    old = queue.conn.execute(
+        "SELECT pid,started_at FROM worker_lease_reapers "
+        "WHERE job_id=? AND fence=? AND state='RUNNING'",
+        ("startup-recovery", lease["fence"]),
+    ).fetchone()
+    assert old is not None
+    queue.close()
+
+    # Model a manager restart that lost its transient unit without terminating
+    # systemd itself; stopping this test-owned unit leaves the durable DB row.
+    subprocess.run(["systemctl", "--user", "stop", unit], check=True,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    assert subprocess.run(["systemctl", "--user", "is-active", unit],
+                          capture_output=True).returncode != 0
+
+    recovered = registry.worker_queue(recover=True)
+    current = recovered.conn.execute(
+        "SELECT pid,state,started_at FROM worker_lease_reapers WHERE job_id=? AND fence=? "
+        "AND state='RUNNING' ORDER BY started_at DESC LIMIT 1",
+        ("startup-recovery", lease["fence"]),
+    ).fetchone()
+    assert current is not None
+    # The OS may reuse the same numeric PID immediately. Startup identity is
+    # established by the systemd unit and a new started_at record, not PID.
+    assert current["started_at"] > old["started_at"]
+    assert recovered.get_job("startup-recovery")["state"] == "DISPATCHED"
+    assert recovered.ledger.snapshot("campaign")["agent_calls"]["reserved"] == 3
+    assert subprocess.run(["systemctl", "--user", "is-active", unit],
+                          capture_output=True).returncode == 0
+    deadline = time.monotonic() + 10
+    while (time.monotonic() < deadline
+           and recovered.get_job("startup-recovery")["state"] != "UNKNOWN"):
+        time.sleep(0.05)
+    assert recovered.get_job("startup-recovery")["state"] == "UNKNOWN"
+    assert [event["event_type"] for event in recovered.events("startup-recovery")].count(
+        "JOB_UNKNOWN"
+    ) == 1
+    assert recovered.ledger.snapshot("campaign")["agent_calls"]["unknown"] == 3
+    with pytest.raises(WorkerQueueError, match="not READY"):
+        recovered.claim("startup-recovery", "worker-retry", lease_seconds=10)
+    recovered.close()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="systemd user service recovery is POSIX-specific")

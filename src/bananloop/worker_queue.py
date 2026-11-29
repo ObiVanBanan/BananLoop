@@ -675,9 +675,13 @@ class DurableWorkerQueue:
         """Start a fenced reaper as a systemd-managed service with restart-on-failure."""
         if os.name != "posix" or not shutil.which("systemd-run"):
             raise WorkerQueueError("systemd user service manager is required for worker lease supervision")
-        unit_suffix = hashlib.sha256(f"{self.path.resolve()}:{job_id}:{fence}".encode()).hexdigest()[:24]
-        unit = f"bananloop-lease-{unit_suffix}.service"
+        unit = self._lease_unit_name(job_id, fence)
+        active = self._lease_unit_active(unit)
+        if active:
+            self._wait_for_reaper_ready(job_id, fence)
+            return
         module_root = str(Path(__file__).resolve().parent.parent)
+        start_requested_at = utc_now()
         command = [
             "systemd-run", "--user", "--quiet", "--unit", unit, "--collect",
             "--property=Restart=on-failure", "--property=RestartSec=1s",
@@ -690,30 +694,86 @@ class DurableWorkerQueue:
             sys.executable, "-m", "bananloop.worker_reaper", str(self.path), job_id,
             str(fence), str(_REAPER_INTERVAL_SECONDS),
         ]
-        start_requested = False
         try:
-            start_requested = True
             subprocess.run(command, check=True, timeout=_REAPER_STARTUP_TIMEOUT_SECONDS,
                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                            stderr=subprocess.PIPE, text=True)
-            deadline = time.monotonic() + _REAPER_STARTUP_TIMEOUT_SECONDS
-            while time.monotonic() < deadline:
-                row = self.conn.execute(
-                    "SELECT state FROM worker_lease_reapers WHERE job_id=? AND fence=? "
-                    "ORDER BY heartbeat_at DESC LIMIT 1", (job_id, fence),
-                ).fetchone()
-                if row is not None and row["state"] == "RUNNING":
-                    return
-                time.sleep(0.02)
-            raise WorkerQueueError("systemd-managed worker lease reaper did not become ready")
-        except WorkerQueueError:
-            if start_requested:
-                self._stop_lease_unit(unit)
-            raise
         except (OSError, subprocess.SubprocessError) as exc:
-            if start_requested:
-                self._stop_lease_unit(unit)
+            # Another application process may have won the same fenced unit
+            # start race. Trust systemd's unit state and its DB readiness row,
+            # never a possibly reused PID from the prior service instance.
+            if self._lease_unit_active(unit):
+                self._wait_for_reaper_ready(job_id, fence)
+                return
             raise WorkerQueueError("cannot start systemd-managed worker lease reaper") from exc
+        try:
+            self._wait_for_reaper_ready(job_id, fence, started_after=start_requested_at)
+        except WorkerQueueError:
+            self._stop_lease_unit(unit)
+            raise
+
+    def recover_active_leases(self) -> dict[str, int]:
+        """Re-arm missing per-fence reapers when the application starts.
+
+        Transient systemd units do not survive a user-manager/host restart. This
+        recovery is intentionally application-start-driven: it makes no promise
+        while the application is stopped or the user manager is unavailable.
+        The unit name is derived from the persisted job fence, never from a PID,
+        so stale/reused PIDs cannot authorize recovery or cleanup.
+        """
+        # A pre-dispatch expiry is safe to release without an external supervisor.
+        expired = self.expire()
+        rows = self.conn.execute(
+            "SELECT job_id,fence FROM worker_jobs WHERE state IN ('LEASED','DISPATCHED') "
+            "ORDER BY job_id,fence"
+        ).fetchall()
+        started = 0
+        for row in rows:
+            # Another recovery or a concurrent completion may have changed it.
+            current = self.conn.execute(
+                "SELECT state,fence FROM worker_jobs WHERE job_id=?", (row["job_id"],)
+            ).fetchone()
+            if (current is None or current["state"] not in {"LEASED", "DISPATCHED"}
+                    or int(current["fence"]) != int(row["fence"])):
+                continue
+            unit = self._lease_unit_name(row["job_id"], int(row["fence"]))
+            if self._lease_unit_active(unit):
+                continue
+            self._start_lease_reaper(row["job_id"], int(row["fence"]))
+            started += 1
+        return {"started": started, **expired}
+
+    def _lease_unit_name(self, job_id: str, fence: int) -> str:
+        suffix = hashlib.sha256(f"{self.path}:{job_id}:{fence}".encode()).hexdigest()[:24]
+        return f"bananloop-lease-{suffix}.service"
+
+    @staticmethod
+    def _lease_unit_active(unit: str) -> bool:
+        """Ask systemd about the deterministic unit, not its last recorded PID."""
+        if os.name != "posix" or not shutil.which("systemctl"):
+            return False
+        try:
+            result = subprocess.run(
+                ["systemctl", "--user", "is-active", unit], check=False, timeout=2,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return result.returncode == 0
+
+    def _wait_for_reaper_ready(self, job_id: str, fence: int,
+                               *, started_after: str | None = None) -> None:
+        deadline = time.monotonic() + _REAPER_STARTUP_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            row = self.conn.execute(
+                "SELECT state,started_at FROM worker_lease_reapers WHERE job_id=? AND fence=? "
+                "ORDER BY heartbeat_at DESC LIMIT 1", (job_id, fence),
+            ).fetchone()
+            if (row is not None and row["state"] == "RUNNING"
+                    and (started_after is None or row["started_at"] >= started_after)):
+                return
+            time.sleep(0.02)
+        raise WorkerQueueError("systemd-managed worker lease reaper did not become ready")
 
     @staticmethod
     def _stop_lease_unit(unit: str) -> None:

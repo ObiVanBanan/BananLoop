@@ -43,6 +43,18 @@ watchdog. A reaper that cannot clean a scope stays alive with bounded exponentia
 backoff up to 30 seconds and stores a single capped error string instead of
 emitting an unbounded error log.
 
+The execution entrypoints call `CampaignRegistry.worker_queue(recover=True)` as
+their application startup recovery point. The default `worker_queue()` API
+remains unchanged for read-only and inspection callers. Startup recovery
+releases expired `LEASED` reservations (dispatch is provably absent), then checks
+remaining fenced `LEASED`/`DISPATCHED` rows against deterministic systemd unit
+names and re-arms missing units before returning the queue to the runtime. The
+recorded reaper PID is diagnostic only and is never used to signal a process.
+An unavailable manager or failed readiness handshake prevents queue
+initialization and preserves dispatched work and its reservation. Recovery is
+driven by the next application startup; it is not an independent daemon or a
+recovery deadline.
+
 ## Policy and guarantees
 
 - Before `mark_dispatched`, expiry proves dispatch absent: release the reservation
@@ -78,10 +90,14 @@ emitting an unbounded error log.
 Reaper restart depends on a running systemd user manager (systemd 254 or newer for
 `RestartSteps` and `RestartMaxDelaySec`) that can start transient services. Systems
 without that manager or policy support fail closed before dispatch and return the
-pre-dispatch lease to `READY`. Transient units are not enabled across host reboot;
-host shutdown or loss of the entire user manager can leave persisted work awaiting
-recovery; restoring the manager alone does not recreate its transient unit, so an
-application/operator recovery action is required. A persistently crashing reaper
+pre-dispatch lease to `READY`. Transient units are not enabled across host reboot.
+After host reboot or loss of the entire user manager, work awaits the next normal
+application startup that can connect to the restored user manager. There is no
+recovery while the application is stopped and no maximum recovery delay is
+promised; merely restoring the user manager does not recreate the unit. An
+operator may restart/resume the normal campaign application after confirming the
+user manager is available; its queue factory performs the re-arm before runtime
+scheduling. A persistently crashing reaper
 restarts at the configured five-second cap while the manager remains alive; a
 stable cleanup failure preserves the registered scope and reservation and blocks
 new dispatch until cleanup is confirmed. Process-tree cleanup also depends on
@@ -105,9 +121,34 @@ that manager can stop polling, and the transient unit is not restored automatica
 when the manager returns. If the manager is unavailable at dispatch time,
 dispatch fails closed and the reservation is released. If it becomes unavailable
 after dispatch, the persisted lease and heartbeat remain evidence but cannot
-trigger recovery until an application/operator re-arms the unit. A persistent inability to
-kill or inspect a cgroup intentionally leaves the job `DISPATCHED` and blocks later
-dispatches rather than claiming isolation or recording `UNKNOWN` prematurely.
+trigger recovery until an application startup re-arms the unit. A persistent
+inability to kill or inspect a cgroup intentionally leaves the job `DISPATCHED`
+and blocks later dispatches rather than claiming isolation or recording `UNKNOWN`
+prematurely.
+
+The repository has Windows-specific CLI examples and process termination code,
+but they do not establish Windows support for v2 durable worker leases. The
+existing `process_guard` requires a process scope, while the cgroup backend
+returns no scope off Linux; lease supervision also requires a systemd user
+manager. Those paths therefore fail closed for lease-scoped execution today.
+This change does not add or claim Windows Job Object support. If Windows v2
+worker dispatch is a product requirement, it needs a separately implemented and
+tested supervisor backend and an explicit platform acceptance decision.
+
+## Operator recovery
+
+After a reboot or user-manager outage, confirm the user systemd manager is running
+and delegated cgroup v2 controls are available, then restart/resume the normal
+BananLoop campaign execution entrypoint for the existing campaign.
+`run_v2_explore` and `run_v2_optimize` open the queue with recovery enabled, which
+re-arms missing per-fence transient services before runtime scheduling. Read-only
+queue consumers do not start or alter lease supervisors.
+Verify queue state and usage afterward: expired pre-dispatch work returns to
+`READY`; dispatched work becomes `UNKNOWN` only after local scope cleanup is
+confirmed, and remains non-retryable without trusted receipt reconciliation. If
+queue initialization reports supervisor failure, preserve the registry and
+resolve the manager/cgroup issue before retrying startup. This procedure does
+not change manager-wide systemd settings.
 
 ## Verification
 
@@ -135,6 +176,52 @@ invalid-scope fault retains scope/reservation, stores a capped diagnostic, and
 blocks another dispatch. Race/fencing and late-result rejection are also covered.
 After the final worker changes, the lifecycle file passed `10 passed in 36.89s`;
 Ruff and `git diff --check` passed.
+
+The startup-recovery integration case stops only its test-owned transient unit,
+reopens the production `CampaignRegistry.worker_queue()` factory, and verifies a
+new reaper start for the same persisted fence while the lease remains
+`DISPATCHED` and its reservation remains held. The test then waits for natural
+expiry and verifies one `UNKNOWN` event, unknown usage, and rejection of a retry.
+This models a lost transient unit after the manager returns; it does not
+kill/restart the user manager or prove recovery without a subsequent application
+startup.
+
+Final worker verification on this worktree:
+
+```sh
+uv run --locked --extra test pytest -o addopts='' \
+  tests/integration/test_worker_lease_lifecycle.py tests/test_worker_queue.py -q
+uv run --locked ruff check src/bananloop/registry.py src/bananloop/v2_campaign_cli.py \
+  src/bananloop/v2_optimization_cli.py src/bananloop/worker_queue.py \
+  src/bananloop/worker_reaper.py tests/integration/test_worker_lease_lifecycle.py
+git diff --check
+```
+
+Result: `34 passed`; Ruff and `git diff --check` passed on Linux with a live
+systemd user manager. The test suite does not restart the shared user manager or
+the host.
+
+## Decisions for independent review
+
+- The implementable recovery guarantee is: after an execution entrypoint starts
+  again and can connect to the systemd user manager, it re-arms missing lease
+  units before scheduling. There is no reaper or maximum recovery delay while
+  the application or manager is down. If BL-004 requires cleanup at lease expiry
+  even while both are down, this change does not satisfy that criterion; options
+  are an independently supervised persistent service, an external durable task
+  service, or an explicit acceptance of deferred recovery with operator action.
+- The repository documents Windows workflows generally, but the existing v2
+  lease path already requires a systemd user service and a process scope. The
+  managed process-scope backend is Linux cgroup v2; Windows Job Objects are not
+  implemented, and Windows behavior was not exercised in this Linux integration
+  run. Decide whether Windows v2 worker dispatch is required. If it is, a
+  platform backend and real Windows lifecycle acceptance are needed; this work
+  must not be read as approving a product-wide Windows exclusion.
+- The systemd host contract depends on capabilities (including the restart
+  properties available in systemd 254+) and delegated cgroup v2 controls. The
+  tested environment proves one Linux/systemd configuration, not a general
+  deployment matrix. A deployment owner must confirm the target host class and
+  whether next-application-start recovery is an acceptable availability policy.
 
 Command:
 

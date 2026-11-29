@@ -20,7 +20,10 @@ def _record(queue: DurableWorkerQueue, job_id: str, fence: int, state: str,
         if insert:
             queue.conn.execute(
                 "INSERT INTO worker_lease_reapers(job_id,fence,pid,state,started_at,heartbeat_at,last_error) "
-                "VALUES(?,?,?,'RUNNING',?,?,NULL)",
+                "VALUES(?,?,?,'RUNNING',?,?,NULL) "
+                "ON CONFLICT(job_id,fence,pid) DO UPDATE SET state='RUNNING',"
+                "started_at=excluded.started_at,heartbeat_at=excluded.heartbeat_at,"
+                "stopped_at=NULL,last_error=NULL",
                 (job_id, fence, os.getpid(), now, now),
             )
         else:

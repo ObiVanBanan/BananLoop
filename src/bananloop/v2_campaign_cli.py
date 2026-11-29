@@ -1383,7 +1383,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
         ledger.close()
 
     graph = GraphRepository.open(str(database), campaign_id=entry.campaign_id)
-    queue = registry.worker_queue()
+    queue = registry.worker_queue(recover=True)
     try:
         if not graph.scheduling_snapshot()["nodes"]:
             graph.mutate({
