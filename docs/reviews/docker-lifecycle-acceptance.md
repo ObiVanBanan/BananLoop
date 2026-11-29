@@ -55,3 +55,9 @@ uv run --offline python benchmarks/autonomous_v01/live/bl053_docker_lifecycle_ha
 ```
 
 The harness writes a machine-readable receipt to `docs/reviews/docker-lifecycle-live-receipt.json`, including process-group identity, actual deadline epoch, resource IDs, each cleanup Docker command and duration, the deadline-relative observation, and acceptance checks. It can be rerun with `BL053_HARBOR=/path/to/harbor` to select a Harbor executable. No global Docker prune command was used.
+
+### Integrated-head rerun · 2026-11-29
+
+The no-LLM live harness was rerun against integrated HEAD `26ec6ecf4a43148a569c1b272ee91a19107b2940` with Harbor 0.25.0 and Docker Engine 29.8.2. It returned `PASS` / `CLEANED`; the receipt records all lifecycle checks passing, including zero running containers within deadline +5 seconds, watchdog timeout handling, idempotent cleanup, isolation from unrelated resources, and no final Harbor report. `llm_calls=0`.
+
+To preserve the existing tracked receipt, this rerun wrote `/home/sonik/bananloop-benchmark-env/runs/bl054-timeonly-600s-sketched-newton-rerun4-20261129/bl053-live-receipt.json` (SHA-256 `cf0760cf6109d6904b9afd3d214c023630429d33c2b2cafa6744ce5c080052c7`). This independently proves the Docker harness against integrated code; it does not change BL-054 AC 08, whose production arm itself ended before its hard deadline.

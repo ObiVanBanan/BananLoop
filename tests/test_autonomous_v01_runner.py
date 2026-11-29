@@ -27,7 +27,11 @@ from benchmarks.autonomous_v01.runner import (
     offline_preflight,
     parse_codex_jsonl_usage,
     run_fake_series,
+    shortest_ci_timeout_guidance,
+    sketched_newton_timeout_guidance,
+    sketched_newton_hypothesis_guidance,
 )
+from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
 
 
@@ -172,6 +176,11 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
     assert authorize_benchmark_pivot(
         binding=binding, pivot=pivot, arm_deadline_epoch=deadline, now_epoch=4999,
     ) is True
+    unlimited = {**pivot, "child_agent_call_ceiling": None,
+                 "child_evaluator_call_ceiling": None}
+    assert authorize_benchmark_pivot(
+        binding=binding, pivot=unlimited, arm_deadline_epoch=deadline, now_epoch=4999,
+    ) is True
     changed = {**pivot, "changed_paths": ["src/other.py"]}
     assert authorize_benchmark_pivot(
         binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
@@ -179,6 +188,13 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
     assert authorize_benchmark_pivot(
         binding=binding, pivot=pivot, arm_deadline_epoch=deadline, now_epoch=deadline,
     ) is False
+    for key, invalid in (("child_agent_call_ceiling", 1001),
+                         ("child_evaluator_call_ceiling", -1),
+                         ("child_agent_call_ceiling", "unlimited")):
+        changed = {**pivot, key: invalid}
+        assert authorize_benchmark_pivot(
+            binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
+        ) is False
     for key, replacement in (
         ("task_id", "different-task"),
         ("evaluator_bundle_sha256", "c" * 64),
@@ -190,6 +206,43 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
         assert authorize_benchmark_pivot(
             binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
         ) is False
+
+
+def test_live_e2e_exports_checked_out_agent_modules_to_harbor():
+    from pathlib import Path
+    import os
+
+    checkout = Path("/tmp/live-checkout")
+    result = checkout_pythonpath(checkout, os.pathsep.join(("/opt/extra", str(checkout))))
+    assert result.split(os.pathsep) == [
+        str(checkout.resolve() / "src"), str(checkout.resolve()), "/opt/extra",
+    ]
+
+
+def test_shortest_ci_goal_distinguishes_candidate_and_evaluator_timeouts():
+    guidance = shortest_ci_timeout_guidance()
+    assert "768 candidate subprocess calls" in guidance
+    assert "1536 seconds serially before overhead" in guidance
+    assert "cannot support a safe full-cycle timeout within a 600-second campaign" in guidance
+    assert "do not claim a 300-second wall timeout is safe" in guidance
+
+
+def test_sketched_newton_timeout_guidance_matches_measured_single_instance_contract():
+    guidance = sketched_newton_timeout_guidance()
+    assert "timeout_seconds=120" in guidance
+    assert "repeatability_runs=1" in guidance
+    assert "stops one candidate run after 90 seconds" in guidance
+    assert "completed in 21.734 seconds" in guidance
+    assert "shared campaign deadline remains authoritative" in guidance
+
+
+def test_sketched_newton_hypothesis_context_discloses_prototype_as_non_evidence():
+    guidance = sketched_newton_hypothesis_guidance()
+    assert "-0.382543549852931" in guidance
+    assert "baseline -1.0" in guidance
+    assert "keys g and H" in guidance
+    assert "not a model-authored candidate" in guidance
+    assert "Do not copy the prototype score into campaign evidence" in guidance
 
 
 def test_usage_ledger_is_observational_and_does_not_enforce_a_call_cap(tmp_path):
@@ -399,6 +452,9 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
         + "[task],opts['--repo'],opts['--state-dir'],opts['--deadline-epoch'],opts['--overlay']]\n"
         " runpy.run_path(str(builder),run_name='__main__'); sys.exit(0)\n"
         "goal=args[args.index('--goal')+1]\n"
+        "assert 'does not report a comparative outcome' in goal\n"
+        "assert 'same approved DEV evaluator' in goal\n"
+        "assert 'requires matching digest-bound DEV receipts and metric evidence' in goal\n"
         "binding=json.loads(goal.split('BANANLOOP_BENCHMARK_BINDING_V1:',1)[1].split('\\n',1)[0])\n"
         "if binding['adapter_id']=='carps-public-v1':\n"
         " attestation=args[args.index('--protocol-review-attestation')+1]\n"

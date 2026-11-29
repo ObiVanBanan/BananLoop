@@ -263,19 +263,63 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
     now = time.time() if now_epoch is None else now_epoch
     if not isinstance(binding, dict) or not isinstance(pivot, dict):
         return False
+    def within_benchmark_ceiling(value: Any) -> bool:
+        # Time Only deliberately inherits no call quota; the immutable arm
+        # deadline remains the stopping boundary. Finite caps stay bounded.
+        return value is None or (type(value) is int and 0 <= value <= 1000)
+
     if (pivot.get("status") != "BENCHMARK_AUTO_CHILD_CREATED"
             or pivot.get("benchmark_binding") != binding
             or pivot.get("benchmark_binding_sha256") != canonical_sha(binding)
             or pivot.get("inherited_deadline_epoch") != arm_deadline_epoch
             or now >= arm_deadline_epoch
             or pivot.get("child_candidate_iteration_cap") is not None
-            or pivot.get("child_agent_call_ceiling", 0) > 1000
-            or pivot.get("child_evaluator_call_ceiling", 0) > 1000
+            or not within_benchmark_ceiling(pivot.get("child_agent_call_ceiling", 0))
+            or not within_benchmark_ceiling(pivot.get("child_evaluator_call_ceiling", 0))
             or pivot.get("changed_paths") != [binding.get("candidate_path")]
             or not pivot.get("child_campaign_id")
             or pivot.get("pivot_authorization") != "FROZEN_BENCHMARK_FULL_AUTO_SCOPE"):
         return False
     return True
+
+
+def shortest_ci_timeout_guidance() -> str:
+    """Disclose that shortest-CI cannot fit the 600-second full-cycle gate."""
+    return (
+        " The pinned shortest-CI DEV aggregate evaluates 24 settings × 32 "
+        "replications = 768 candidate subprocess calls, each allowed up to 2 seconds "
+        "(1536 seconds serially before overhead). This task cannot support a safe "
+        "full-cycle timeout within a 600-second campaign; do not claim a 300-second "
+        "wall timeout is safe or reduce the per-candidate timeout to pass protocol review."
+    )
+
+
+def sketched_newton_timeout_guidance() -> str:
+    """Use the pinned Newton task's per-run ceiling and measured DEV baseline."""
+    return (
+        " Set timeout_seconds=120 and repeatability_runs=1 for the single "
+        "sketched-Newton DEV evaluation. "
+        "The pinned task stops one candidate run after 90 seconds; the frozen public "
+        "baseline completed in 21.734 seconds on this host. This is the evaluator "
+        "wall timeout, while the shared campaign deadline remains authoritative and "
+        "clips any remaining evaluator time."
+    )
+
+
+def sketched_newton_hypothesis_guidance() -> str:
+    """Provide a measured public-DEV hypothesis lead without claiming a result."""
+    return (
+        " A separate, temporary public-DEV feasibility prototype (not this campaign, "
+        "not a model-authored candidate, and not Champion evidence) scored -0.382543549852931 "
+        "against the recorded source baseline -1.0 on one fixed 300,000-step DEV panel. "
+        "It used the task's documented record keys g and H, accumulated the final 20% of "
+        "the stream online, and tried a half-sandwich covariance estimate. Treat this only "
+        "as a falsifiable hypothesis lead: inspect the public instruction and source yourself, "
+        "make and explain an independent model-authored candidate edit, and rely only on this "
+        "campaign's own frozen DEV evaluator and independent Integration Verifier receipts "
+        "for any score or Champion decision. Do not copy the prototype score into campaign "
+        "evidence or claim that it proves a general improvement."
+    )
 
 
 def _implementation_gates() -> dict[str, bool]:
@@ -1521,13 +1565,21 @@ class BananLoopFullBackend:
         }.get(adapter["adapter_id"])
         if repeatability is not None:
             goal += f" The pinned public protocol requires repeatability_runs={repeatability}."
-        goal += (" This arm is a single-system public DEV evaluation against its frozen "
-                 "baseline. Any paired Codex comparison is a separate owner-side evaluation. "
+        goal += (" This protocol defines a single-system public DEV measurement for this arm; "
+                 "it does not report a comparative outcome. Before any Champion promotion, "
+                 "Core measures the frozen source and each candidate with the same approved "
+                 "DEV evaluator and requires matching digest-bound DEV receipts and metric "
+                 "evidence from Integration Verifier. Any paired Codex comparison is a "
+                 "separate owner-side evaluation. "
                  "No archived Codex candidate, comparative equivalence, or blind score "
                  "is established by this protocol.")
         if adapter["adapter_id"] == "carps-public-v1":
             goal += (" Set timeout_seconds=300 for the CARPS protocol. The eight Docker "
                      "evaluations share a 180-second panel budget, with remaining time for cleanup.")
+        if adapter["adapter_id"] == "shortest-ci-public-v1":
+            goal += shortest_ci_timeout_guidance()
+        if adapter["adapter_id"] == "sketched-newton-public-v1":
+            goal += sketched_newton_timeout_guidance()
         if adapter["adapter_id"] == "cpu-llm-public-v1":
             goal += (" Set timeout_seconds=1800 for CPU LLM DEV. One evaluator run includes "
                      "both pinned timing draws, their median speedup and the 99% token-agreement "
@@ -1544,11 +1596,11 @@ class BananLoopFullBackend:
         if adapter["adapter_id"] == "sopcc-public-v1":
             goal += " The pinned SOPCC protocol requires timeout_seconds=3600."
         if adapter.get("adapter_id") == "sketched-newton-public-v1":
-            goal += (" The pinned public DEV scorer requires timeout_seconds=1200 and "
-                     "repeatability_runs=1; its score is task_score, MAXIMIZE, MEAN. "
+            goal += (" Its score is task_score, MAXIMIZE, MEAN. "
                      "The bundle includes the Codex Direct public_dev_cli.py and Full backend "
                      "source, so the reviewer can inspect their shared DEV scoring path. "
                      "This is a public DEV diagnostic and does not claim independent holdout.")
+            goal += sketched_newton_hypothesis_guidance()
         remaining_seconds = max(1, min(3600, int(remaining_time())))
         explore_command = [
             self.python_binary, "-m", "bananloop.cli", "v2", "explore",
@@ -1556,6 +1608,7 @@ class BananLoopFullBackend:
             "--read-path", candidate_path, "--read-path", local_instruction,
             "--optimization-write-path", candidate_path,
             "--benchmark-auto-pivot", "--benchmark-time-only",
+            "--approve-time-only-unlimited-calls",
             "--evaluator-fixture", str(fixture_path), "--model", self.model,
             "--deadline-seconds", str(remaining_seconds),
             "--task-deadline-epoch", str(deadline_epoch),

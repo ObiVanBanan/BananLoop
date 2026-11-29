@@ -1066,7 +1066,10 @@ class V2PivotSaga:
                 raise PivotSagaError("active pivot child budget vector is corrupt") from exc
             if (
                 not isinstance(expected_caps, dict)
-                or any(type(value) is not int or value <= 0 for value in expected_caps.values())
+                # Zero is the durable unlimited-resource sentinel for
+                # Time Only vectors; only negative or non-integer caps are
+                # invalid here.
+                or any(type(value) is not int or value < 0 for value in expected_caps.values())
                 or expected_caps != plan["budget_caps"]
                 or expected_caps != _budget_caps(plan["child_spec"])
             ):

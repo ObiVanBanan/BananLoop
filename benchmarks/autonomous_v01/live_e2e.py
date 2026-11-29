@@ -45,6 +45,17 @@ def safe_fields(value):
     return {key: value[key] for key in SAFE_FIELDS if key in value}
 
 
+def checkout_pythonpath(checkout: Path, current: str | None = None) -> str:
+    """Expose the checked-out benchmark agent module to Harbor subprocesses."""
+    checkout = checkout.resolve()
+    src = str(checkout / "src")
+    root = str(checkout)
+    paths = [src, root]
+    paths.extend(path for path in (current or "").split(os.pathsep)
+                 if path and path not in paths)
+    return os.pathsep.join(paths)
+
+
 def git(checkout, *args):
     return subprocess.check_output(
         ["git", "-C", str(checkout), *args], text=True, timeout=15
@@ -329,6 +340,9 @@ def run(args):
     if os.environ.get("OPENAI_API_KEY"):
         raise ValueError("Unset OPENAI_API_KEY; subscription route only")
     checkout = Path(__file__).resolve().parents[2]
+    os.environ["PYTHONPATH"] = checkout_pythonpath(
+        checkout, os.environ.get("PYTHONPATH"),
+    )
     sha = git(checkout, "rev-parse", "HEAD")
     if git(checkout, "status", "--porcelain", "--untracked-files=all"):
         raise ValueError("Run from a clean checkout")

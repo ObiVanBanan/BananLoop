@@ -44,6 +44,12 @@ class _CallAllowanceReached(V2OptimizationCLIError):
     pass
 
 
+def _call_allowance_exhausted(*, benchmark_time_only: bool, spent: int,
+                             approved_calls: int) -> bool:
+    """Finite owner call allowances apply only outside Time Only."""
+    return not benchmark_time_only and spent >= approved_calls
+
+
 def _aggregate_successful_request_usage(
     request_history: dict[str, list[dict[str, Any]]], *, spent: int,
 ) -> dict[str, int] | str:
@@ -887,7 +893,11 @@ def run_v2_optimize(args: Namespace, *,
 
         def consume_approval() -> None:
             nonlocal spent
-            if not benchmark_time_only and spent >= args.approve_up_to_calls:
+            if _call_allowance_exhausted(
+                benchmark_time_only=benchmark_time_only,
+                spent=spent,
+                approved_calls=args.approve_up_to_calls,
+            ):
                 raise _CallAllowanceReached(
                     "owner-approved model-call allowance is exhausted; resume with a new explicit allowance",
                 )

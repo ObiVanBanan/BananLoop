@@ -296,8 +296,28 @@ class BudgetLedger:
             ).fetchone()
             existing = self._accounts(campaign_id)
             if is_root:
-                if {k: int(v["cap"]) for k, v in existing.items()} != vector:
+                existing_caps = {k: int(v["cap"]) for k, v in existing.items()}
+                missing = set(vector) - set(existing_caps)
+                unchanged = all(existing_caps[key] == vector[key] for key in existing_caps if key in vector)
+                if (set(existing_caps) - set(vector) or not unchanged
+                        or any(vector[key] != 0 for key in missing)):
                     raise BudgetLedgerError("root budget already exists with a different immutable cap")
+                # A schema evolution may add a previously unsupported
+                # unbounded resource dimension. Materialize only an explicit
+                # unlimited cap (zero sentinel), and only when that resource
+                # has no prior reservations that could be reinterpreted.
+                for resource in sorted(missing):
+                    if self.conn.execute(
+                        "SELECT 1 FROM budget_reservations WHERE campaign_id=? AND resource=? LIMIT 1",
+                        (campaign_id, resource),
+                    ).fetchone():
+                        raise BudgetLedgerError(
+                            f"cannot add an unbounded root resource with existing {resource} history"
+                        )
+                    self.conn.execute(
+                        "INSERT INTO budget_accounts(campaign_id,resource,cap) VALUES(?,?,0)",
+                        (campaign_id, resource),
+                    )
                 if owns_transaction:
                     self.conn.commit()
                 return

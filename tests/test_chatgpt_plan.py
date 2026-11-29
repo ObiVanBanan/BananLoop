@@ -17,7 +17,7 @@ from bananloop.chatgpt_plan import (
 )
 from bananloop.chatgpt_responses import (
     ChatGPTPlanResearcher, ChatGPTPlanOptimizer, ChatGPTPlanIntegrationVerifier,
-    ChatGPTPlanProtocolVerifier, ChatGPTPlanResponseError, INSTRUCTIONS,
+    ChatGPTPlanProtocolVerifier, ChatGPTPlanResponseError, CompletedInvalidModelResponse, INSTRUCTIONS,
     collect_completed, _event_stream,
 )
 
@@ -410,7 +410,10 @@ def test_provider_call_observer_preserves_receipt_without_model_text(tmp_path):
                prompt_digest="a" * 64, max_model_tokens=100)
     assert receipts == [{"request_id": "resp_mock", "status": "COMPLETED",
                          "dispatched": True,
-                         "usage": {"input_tokens": 9, "output_tokens": 3}}]
+                         "usage": {"input_tokens": 9, "output_tokens": 3},
+                         "response_sha256": hashlib.sha256(
+                             b'{"next_experiment":"repeat","artifact_text":{"note.txt":"proof"}}'
+                         ).hexdigest()}]
     assert "repeat" not in json.dumps(receipts)
 
 
@@ -427,11 +430,16 @@ def test_provider_call_observer_records_completed_response_before_schema_failure
               "role_context": {"public_task": "investigate"},
               "visible_documents": {"README.md": "hello"}, "instruction": "test",
               "available_research_memory": []}
-    with pytest.raises(ChatGPTPlanResponseError):
+    with pytest.raises(CompletedInvalidModelResponse) as caught:
         researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
                    prompt_digest="a" * 64, max_model_tokens=100)
-    assert receipts == [{"request_id": "resp_mock", "status": "FAILED",
-                         "dispatched": True, "usage": {"input_tokens": 4}}]
+    assert receipts == [{"request_id": "resp_mock", "status": "COMPLETED_INVALID_OUTPUT",
+                         "dispatched": True, "usage": {"input_tokens": 4},
+                         "response_sha256": hashlib.sha256(b"[]").hexdigest()}]
+    assert caught.value.request_id == "resp_mock"
+    assert caught.value.usage == {"input_tokens": 4}
+    assert caught.value.response_sha256 == hashlib.sha256(b"[]").hexdigest()
+    assert researcher.last_status == "COMPLETED_INVALID_OUTPUT"
 
 
 def test_optimizer_siwc_protocol_is_pinned_and_tool_free(tmp_path):

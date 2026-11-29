@@ -4,6 +4,7 @@ import json
 import hashlib
 import subprocess
 import sys
+import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -203,6 +204,7 @@ def test_cli_explore_is_a_separate_v2_route():
     assert args.max_agent_calls == 8
     assert args.max_evaluator_calls == 16
     assert args.evaluator_fixture is None
+    assert args.approve_time_only_unlimited_calls is False
     assert args.protocol_review_attestation is None
     assert _researcher_input_fields(allow_registered_experiments=False) == frozenset({
         "protocol", "role_context", "visible_documents", "instruction",
@@ -1154,6 +1156,79 @@ def test_v2_cli_requires_exact_owner_call_approval_before_auth_or_inference(tmp_
     assert result["status"] == "READY_FOR_OWNER_APPROVAL"
 
 
+def test_time_only_requires_explicit_unlimited_call_authorization_and_keeps_supervised_gate(
+        tmp_path, monkeypatch):
+    from bananloop.evaluator_fixture import EvaluatorFixtureV1
+
+    repo = _repo(tmp_path)
+    fixture_path = tmp_path / "fixture.json"
+    fixture = EvaluatorFixtureV1.model_validate({
+        "schema_version": 1, "evaluator_bundle_base64": "eyJmYWtlIjoxfQ==",
+        "execution_backend_id": "autoresearchexam-public-v1",
+        "entrypoint": ["python3", "{evaluator}/evaluate.py"],
+        "tiers": [
+            {"tier": tier, "cases": [{"case_id": tier, "input_base64": "eA=="}]}
+            for tier in ("dev", "validation")
+        ],
+    })
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    scoped = {
+        "benchmark_auto_pivot": True, "benchmark_time_only": True,
+        "optimization_write_path": ["README.md"],
+        "evaluator_fixture": str(fixture_path), "deadline_seconds": 300,
+        "task_deadline_epoch": time.time() + 300,
+    }
+
+    class UnexpectedAuth:
+        def __init__(self):
+            raise AssertionError("unapproved Time Only campaign must not access model auth")
+
+    monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", UnexpectedAuth)
+    waiting = run_v2_explore(_args(repo, tmp_path / "state-waiting", **scoped))
+    assert waiting["status"] == "READY_FOR_OWNER_APPROVAL"
+    assert waiting["live_model_called"] is False
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    try:
+        snapshot = root_ledger.snapshot(waiting["campaign_id"])
+        assert set(snapshot) == {
+            "agent_calls", "evaluator_calls", "evaluation_units",
+            "experiments", "attempts", "model_tokens",
+        }
+        assert all(item["cap"] is None for item in snapshot.values())
+    finally:
+        root_ledger.close()
+    # Emulate the registry created by the pre-fix CLI, which omitted this
+    # resource dimension. A same-request replay safely materializes the
+    # authorized unlimited dimension before pivot escrow.
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    root_ledger.conn.execute(
+        "DELETE FROM budget_accounts WHERE campaign_id=? AND resource='evaluation_units'",
+        (waiting["campaign_id"],),
+    )
+    root_ledger.close()
+    replayed = run_v2_explore(_args(repo, tmp_path / "state-waiting", **scoped))
+    assert replayed["campaign_id"] == waiting["campaign_id"]
+    assert replayed["live_model_called"] is False
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    try:
+        assert root_ledger.snapshot(waiting["campaign_id"])["evaluation_units"]["cap"] is None
+    finally:
+        root_ledger.close()
+
+    class AuthReached(RuntimeError):
+        pass
+
+    def authorized_auth():
+        raise AuthReached("explicit Time Only authorization reached provider auth boundary")
+
+    monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", authorized_auth)
+    with pytest.raises(AuthReached, match="explicit Time Only authorization"):
+        run_v2_explore(_args(
+            repo, tmp_path / "state-approved", **scoped,
+            approve_time_only_unlimited_calls=True,
+        ))
+
+
 def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(tmp_path, monkeypatch, capsys):
     repo = _repo(tmp_path)
     state_dir = tmp_path / "state"
@@ -1438,11 +1513,13 @@ def test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection(t
     binding = dict(deadline_seconds=3600, evaluator_fixture_sha256=fixture.content_digest(),
                    evaluator_bundle_sha256=hashlib.sha256(bundle).hexdigest(),
                    execution_backend_id=fixture.execution_backend_id,
-                   permissions={'read': ['candidate.py'], 'write': ['candidate.py']},
+                   permissions={'read': ['.benchmark-task-instruction.md', 'candidate.py'],
+                                'write': ['candidate.py']},
                    candidate_path='candidate.py', adapter_id='sketched-newton-public-v1',
                    metric_field='task_score', metric_direction='MAXIMIZE', model='fake')
     spec = SimpleNamespace(time_only=True, autonomy=SimpleNamespace(mode='FULL_AUTO',
-        capability_policy=SimpleNamespace(network_access=False, read_paths=('candidate.py',)),
+        capability_policy=SimpleNamespace(network_access=False,
+            read_paths=('.benchmark-task-instruction.md', 'candidate.py')),
         scope=SimpleNamespace(allowed_paths=('candidate.py',), max_child_depth=1, max_child_campaigns=1)),
         max_candidate_iterations=None, budget=SimpleNamespace(max_experiments=None, max_attempts=None,
         deadline_seconds=3600), goal='fake', evaluator_fixture_digest=fixture.content_digest())
@@ -1456,7 +1533,8 @@ def test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection(t
         repo=tmp_path, state_root=tmp_path, registry_root=tmp_path, campaign_id='fake', parent_spec=spec,
         graph=SimpleNamespace(conn=None), queue=None,
         roles=SimpleNamespace(role=lambda name: SimpleNamespace(model='fake')),
-        visible_paths=('candidate.py',), write_paths=('candidate.py',),
+        visible_paths=('.benchmark-task-instruction.md', 'candidate.py'),
+        write_paths=('candidate.py',),
         approval_digest='a'*64, deadline_epoch=time.time()+3600)
     assert result['status'] == 'NO_EXECUTABLE_RESEARCH_HYPOTHESIS'
 

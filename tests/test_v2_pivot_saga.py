@@ -326,6 +326,8 @@ def test_approved_exploration_protocol_is_handed_off_to_immutable_optimization_c
         *(tier.manifest_sha256 for tier in protocol.tiers),
         *setup["protocol_input_digests"],
     }
+
+
     child_conn = sqlite3.connect(child_dir / "campaign.sqlite3")
     try:
         child_row = child_conn.execute(
@@ -367,6 +369,63 @@ def test_approved_exploration_protocol_is_handed_off_to_immutable_optimization_c
         *(tier.manifest_sha256 for tier in protocol.tiers),
         *setup["protocol_input_digests"],
     }
+
+
+def test_time_only_pivot_escrows_all_unbounded_resources_and_activates_child(tmp_path):
+    setup = _setup(tmp_path, isolated_state=True)
+    parent_payload = setup["parent_spec"].model_dump(mode="json")
+    parent_payload["time_only"] = True
+    parent_payload["evaluator_fixture_digest"] = "a" * 64
+    parent_payload["budget"] = {
+        "deadline_seconds": 3600, "max_experiments": None, "max_attempts": None,
+        "max_agent_calls": None, "max_evaluator_calls": None,
+        "max_model_tokens": None, "max_evaluation_units": None,
+        "plateau_experiments": None, "model_token_reserve": None,
+    }
+    parent = _parse_v2_spec(parent_payload)
+    with sqlite3.connect(setup["parent_db"]) as conn:
+        conn.execute("UPDATE campaigns SET spec_json=?,spec_hash=? WHERE id=1", (
+            json.dumps(parent.model_dump(mode="json"), sort_keys=True, separators=(",", ":")),
+            parent.approved_hash(),
+        ))
+    setup["parent_spec"] = parent
+    root_ledger = setup["registry"].budget_ledger()
+    root_ledger.conn.execute("UPDATE budget_accounts SET cap=0 WHERE campaign_id=?", (setup["parent_id"],))
+    root_ledger.conn.executemany(
+        "INSERT INTO budget_accounts(campaign_id,resource,cap) VALUES(?,?,0)",
+        [(setup["parent_id"], resource) for resource in ("model_tokens", "evaluation_units")],
+    )
+    root_ledger.close()
+
+    protocol, _proposal, receipt = _seed_parent_protocol_approval(setup)
+    child_spec = dict(parent_payload)
+    child_spec.update({
+        "mode": "OPTIMIZATION", "goal": "Time Only Optimization child",
+        "evaluation": {
+            "protocol_id": protocol.protocol_id, "version": protocol.version,
+            "content_sha256": protocol.content_digest(), "approval_digest": receipt.approval_digest,
+        },
+        "benchmark_integration_tier": "dev",
+    })
+    proposal = _proposal_for_child(setup, child_spec)
+
+    result = _saga(setup).create_child(
+        idempotency_key="time-only-unbounded-pivot", proposal=proposal,
+        child_spec=child_spec,
+    )
+
+    assert result["state"] == "ACTIVE"
+    root_ledger = setup["registry"].budget_ledger()
+    assert set(root_ledger.snapshot(setup["parent_id"])) == {
+        "agent_calls", "evaluator_calls", "evaluation_units", "model_tokens",
+        "experiments", "attempts",
+    }
+    assert all(item["cap"] is None for item in root_ledger.snapshot(setup["parent_id"]).values())
+    child_ledger = setup["registry"].budget_ledger()
+    assert all(item["cap"] is None
+               for item in child_ledger.snapshot(result["child_campaign_id"]).values())
+    child_ledger.close()
+    root_ledger.close()
 
 
 @pytest.mark.parametrize("damage", ["missing", "tampered"])

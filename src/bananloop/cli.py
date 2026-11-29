@@ -1165,6 +1165,8 @@ def parser() -> argparse.ArgumentParser:
                             help="inherit an absolute arm deadline; never reset during Exploration-to-Optimization")
     v2_explore.add_argument("--approve-up-to-calls", type=int, default=0,
                             help="explicit consent to spend up to this many ChatGPT plan requests now")
+    v2_explore.add_argument("--approve-time-only-unlimited-calls", action="store_true",
+                            help="explicit consent to model calls without a numeric cap in the exact scoped Time Only benchmark")
     v2_explore.add_argument("--timeout-seconds", type=int, default=120)
     v2_explore.set_defaults(func=cmd_v2_explore)
 

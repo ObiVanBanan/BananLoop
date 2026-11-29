@@ -563,8 +563,10 @@ def test_core_integration_evidence_digest_binds_every_deterministic_check():
         (0.8, "FAIL", "FAIL", "OPTIMIZATION", "PENDING", "REGRESSION_FAILED"),
     ],
 )
+@pytest.mark.parametrize("unlimited_role_quotas", [False, True])
 def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
     tmp_path, candidate_quality, reviewer_decision, decision, phase, status, guard,
+    unlimited_role_quotas,
 ):
     proposal = _proposal()
     approval = _receipt(proposal)
@@ -580,7 +582,8 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         ),
         context_fields=("campaign_goal", "public_task"),
         priority=1, min_instances=1, max_instances=1,
-        calls_per_instance=1, tokens_per_instance=100,
+        calls_per_instance=None if unlimited_role_quotas else 1,
+        tokens_per_instance=None if unlimited_role_quotas else 100,
     )
     registry = RoleRegistryV1(
         registry_id="test-integration-registry", version=1,
@@ -598,9 +601,13 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
             },
         },
         "budget": {
-            "max_experiments": 5, "max_attempts": 8, "max_agent_calls": 20,
-            "max_evaluator_calls": 10, "deadline_seconds": 3600,
-            "plateau_experiments": 3, "max_model_tokens": 1_000,
+            "max_experiments": None if unlimited_role_quotas else 5,
+            "max_attempts": None if unlimited_role_quotas else 8,
+            "max_agent_calls": None if unlimited_role_quotas else 20,
+            "max_evaluator_calls": None if unlimited_role_quotas else 10,
+            "deadline_seconds": 3600,
+            "plateau_experiments": 3,
+            "max_model_tokens": None if unlimited_role_quotas else 1_000,
         },
         "role_registry_digest": registry.digest(),
         "evaluation": {
@@ -613,7 +620,10 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
     spec_hash = spec.approved_hash()
     db_path = tmp_path / "campaign.sqlite3"
     ledger = BudgetLedger(db_path)
-    ledger.create_root(campaign_id, {"agent_calls": 20, "model_tokens": 1_000})
+    ledger.create_root(campaign_id, {
+        "agent_calls": None if unlimited_role_quotas else 20,
+        "model_tokens": None if unlimited_role_quotas else 1_000,
+    })
     ledger.close()
 
     conn = sqlite3.connect(db_path, isolation_level=None)
@@ -701,7 +711,8 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         TeamRequestV1(
             campaign_id=campaign_id, spec_hash=spec_hash,
             requested_instances={"integration_verifier": 1}, specializations=(),
-            available_agent_calls=10, available_model_tokens=1000,
+            available_agent_calls=None if unlimited_role_quotas else 10,
+            available_model_tokens=None if unlimited_role_quotas else 1000,
         ),
         expected_registry_digest=registry.digest(),
     )
@@ -792,7 +803,10 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         assert len(job_ids) == 1
         assert queue.get_job(job_ids[0])["state"] == "COMPLETED"
         integration_result = queue.get_result(job_ids[0])["response"]
-        assert integration_result["actual_usage"]["model_tokens"] == 59
+        if unlimited_role_quotas:
+            assert "model_tokens" not in integration_result["actual_usage"]
+        else:
+            assert integration_result["actual_usage"]["model_tokens"] == 59
         if reviewer_decision == "FAIL":
             assert integration_result["result"]["diagnostics"] == [
                 "One or more Core checks failed."
@@ -1448,8 +1462,9 @@ print(json.dumps({
 
 
 
-def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path):
-    campaign_id = "research-campaign"
+@pytest.mark.parametrize("time_only_unlimited", [False, True], ids=["finite", "time-only-unlimited"])
+def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path, time_only_unlimited):
+    campaign_id = "research-campaign-unlimited" if time_only_unlimited else "research-campaign"
     source_snapshot_id = "a" * 40
     input_bytes = b'{"private":"CASE_BYTES_SENTINEL"}'
     input_sha = hashlib.sha256(input_bytes).hexdigest()
@@ -1491,7 +1506,8 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         prompt_digest="1" * 64, capability_policy=reviewer_policy,
         context_fields=("campaign_goal", "node_id", "public_task"),
         priority=1, min_instances=1, max_instances=1,
-        calls_per_instance=2, tokens_per_instance=200,
+        calls_per_instance=None if time_only_unlimited else 2,
+        tokens_per_instance=None if time_only_unlimited else 200,
     )
     verifier_role = RoleDefinitionV1(
         role_id="independent_verifier", adapter="codex", provider="openai",
@@ -1499,7 +1515,8 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         prompt_digest="2" * 64, capability_policy=reviewer_policy,
         context_fields=("campaign_goal", "public_task"),
         priority=2, min_instances=1, max_instances=1,
-        calls_per_instance=2, tokens_per_instance=200,
+        calls_per_instance=None if time_only_unlimited else 2,
+        tokens_per_instance=None if time_only_unlimited else 200,
     )
     registry = RoleRegistryV1(
         registry_id="protocol-workflow-registry", version=1,
@@ -1511,21 +1528,33 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         "source_repo": "https://example.invalid/source",
         "base_commit": source_snapshot_id,
         "autonomy": {
-            "mode": "SUPERVISED", "scope_digest": "3" * 64,
+            "mode": "FULL_AUTO" if time_only_unlimited else "SUPERVISED",
+            "scope_digest": "3" * 64,
             "scope_version": 1,
             "capability_policy": {
                 "tools": [], "read_paths": [], "write_paths": [],
                 "backend": "ISOLATED", "network_access": False,
             },
         },
-        "budget": {"max_agent_calls": 20, "max_model_tokens": 1_000},
+        "budget": (
+            {"deadline_seconds": 3600, "max_experiments": None, "max_attempts": None,
+             "max_agent_calls": None, "max_evaluator_calls": None,
+             "max_model_tokens": None, "max_evaluation_units": None,
+             "plateau_experiments": None, "model_token_reserve": None}
+            if time_only_unlimited else
+            {"max_agent_calls": 20, "max_model_tokens": 1_000}
+        ),
+        **({"time_only": True} if time_only_unlimited else {}),
         "role_registry_digest": registry.digest(),
         "evaluation": None,
     })
     spec_hash = spec.approved_hash()
     db_path = tmp_path / "protocol-workflow.sqlite3"
     ledger = BudgetLedger(db_path)
-    ledger.create_root(campaign_id, {"agent_calls": 20, "model_tokens": 1_000})
+    ledger.create_root(campaign_id, {
+        "agent_calls": None if time_only_unlimited else 20,
+        "model_tokens": None if time_only_unlimited else 1_000,
+    })
     ledger.close()
 
     conn = sqlite3.connect(db_path, isolation_level=None)
@@ -1577,8 +1606,9 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         TeamRequestV1(
             campaign_id=campaign_id, spec_hash=spec_hash,
             requested_instances={"researcher": 1, "independent_verifier": 1},
-            specializations=(), available_agent_calls=10,
-            available_model_tokens=1000,
+            specializations=(),
+            available_agent_calls=None if time_only_unlimited else 10,
+            available_model_tokens=None if time_only_unlimited else 1000,
         ),
         expected_registry_digest=registry.digest(),
     )
@@ -1636,9 +1666,13 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
     role_allocation = {
         "manifest_digest": manifest.manifest_digest,
         "role_instance_id": researcher.instance_id, "role_id": researcher.role.role_id,
-        "calls_limit": researcher.role.calls_per_instance,
-        "tokens_limit": researcher.role.tokens_per_instance,
-        "token_upper_bound": researcher.role.tokens_per_instance // researcher.role.calls_per_instance,
+        "calls_limit": researcher.role.calls_per_instance or 0,
+        "tokens_limit": researcher.role.tokens_per_instance or 0,
+        "token_upper_bound": (
+            researcher.role.tokens_per_instance // researcher.role.calls_per_instance
+            if researcher.role.tokens_per_instance is not None
+            and researcher.role.calls_per_instance is not None else 1
+        ),
     }
     researcher_request = {
         "schema": "evidence-only-research-v2", "campaign_id": campaign_id,
@@ -1796,7 +1830,10 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
     assert receipt.verifier_role_instance_id != proposal.proposer_role_instance_id
     assert receipt.approval_digest
     verifier_result = queue.get_result(verifier_job["job_id"])["response"]
-    assert verifier_result["actual_usage"]["model_tokens"] == 73
+    if time_only_unlimited:
+        assert verifier_result["actual_usage"] == {"agent_calls": 1}
+    else:
+        assert verifier_result["actual_usage"]["model_tokens"] == 73
 
     approved_proposal, stored_receipt = protocol_authority.approved_protocol(
         receipt.approval_digest,

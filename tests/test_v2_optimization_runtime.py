@@ -12,6 +12,7 @@ from bananloop.v2_optimization_runtime import (
     V2OptimizationCandidateAdapter,
     V2OptimizationError,
     _candidate_iteration_limit_reached,
+    _optimizer_role_allocation,
     _safe_path,
     make_optimizer_invoke,
 )
@@ -23,6 +24,106 @@ from bananloop.v2_optimization_runtime import (
 ])
 def test_candidate_iteration_limit_none_means_no_iteration_cap(limit, iteration, reached):
     assert _candidate_iteration_limit_reached(limit, iteration) is reached
+
+
+@pytest.mark.parametrize(("calls", "tokens", "expected_calls", "expected_tokens"), [
+    (None, None, 0, 0), (1, None, 1, 0), (None, 100, 0, 100), (4, 12, 4, 12),
+])
+def test_optimizer_role_allocation_encodes_unlimited_quotas(calls, tokens,
+                                                             expected_calls, expected_tokens):
+    from types import SimpleNamespace
+
+    allocation = _optimizer_role_allocation(
+        SimpleNamespace(manifest_digest="a" * 64),
+        SimpleNamespace(instance_id="optimizer-instance", role=SimpleNamespace(
+            calls_per_instance=calls, tokens_per_instance=tokens,
+        )),
+    )
+    assert allocation["calls_limit"] == expected_calls
+    assert allocation["tokens_limit"] == expected_tokens
+    assert allocation["token_upper_bound"] == (max(1, tokens // calls)
+                                                 if tokens is not None and calls is not None else 1)
+
+
+@pytest.mark.parametrize(("calls", "tokens", "campaign_token_cap"), [
+    (None, None, None), (2, 200, 200),
+])
+def test_optimization_enqueue_and_claim_support_time_only_and_supervised_roles(
+        tmp_path, calls, tokens, campaign_token_cap):
+    import hashlib
+    from types import SimpleNamespace
+
+    from bananloop.budget_ledger import BudgetLedger
+    from bananloop.contracts import CapabilityPolicyV2
+    from bananloop.roles import (
+        RoleDefinitionV1, RoleRegistryV1, TeamFactoryV1, TeamManifestAuthority, TeamRequestV1,
+    )
+    from bananloop.v2_optimization_runtime import V2OptimizationCandidateAdapter
+    from bananloop.worker_queue import DurableWorkerQueue
+
+    campaign_id = "time-campaign" if calls is None else "supervised-campaign"
+    spec_hash = "b" * 64
+    policy = CapabilityPolicyV2(
+        tools=("read_file", "write_artifact"), read_paths=("src/**",),
+        write_paths=("src/**",), backend="ISOLATED", network_access=False,
+    )
+    optimizer = RoleDefinitionV1(
+        role_id="optimizer", adapter="codex", provider="openai", model="gpt-6-luna",
+        model_version="pin-2026-11-03", prompt_digest="a" * 64,
+        capability_policy=policy, context_fields=("campaign_goal",),
+        min_instances=1, max_instances=1, calls_per_instance=calls, tokens_per_instance=tokens,
+    )
+    registry = RoleRegistryV1(registry_id="optimizer-test", version=1, roles=(optimizer,))
+    team_request = TeamRequestV1(
+        campaign_id=campaign_id, spec_hash=spec_hash, requested_instances={"optimizer": 1},
+        available_agent_calls=calls, available_model_tokens=tokens,
+    )
+    manifest = TeamFactoryV1.build(registry, team_request,
+                                   expected_registry_digest=registry.digest())
+    db_path = tmp_path / f"{campaign_id}.sqlite3"
+    caps = {"agent_calls": 10, "experiments": 10, "attempts": 10}
+    if campaign_token_cap is not None:
+        caps["model_tokens"] = campaign_token_cap
+    ledger = BudgetLedger(db_path)
+    ledger.create_root(campaign_id, caps)
+    ledger.close()
+    authority = TeamManifestAuthority(db_path)
+    authority.pin(manifest)
+    authority.close()
+    queue = DurableWorkerQueue(db_path)
+    member = manifest.members[0]
+    context_digest = hashlib.sha256(b"ctx").hexdigest()
+    binding = manifest.job_binding(
+        member.instance_id, action_id="optimization:test", context_digest=context_digest,
+    )
+    request = {
+        "campaign_id": campaign_id, "node_id": "optimization-node", "hypothesis_id": "h1",
+        "source_snapshot_id": "c" * 40, "spec_hash": spec_hash, "node_revision": 1,
+        "capability_manifest": {"visible_paths": ["src/model.py"],
+                                 "write_paths": ["src/model.py"]},
+        "team_manifest_digest": manifest.manifest_digest, "role_binding": binding,
+    }
+    adapter = object.__new__(V2OptimizationCandidateAdapter)
+    adapter.queue = queue
+    adapter.campaign_id = campaign_id
+    pinned = {"manifest": manifest, "member": member,
+              "spec": SimpleNamespace(budget=SimpleNamespace(max_model_tokens=campaign_token_cap)),
+              "role": member.role}
+    adapter._pinned = lambda *_args, **_kwargs: (request, pinned)
+    try:
+        enqueued = adapter.enqueue(node_id="optimization-node", visible_paths=["src/model.py"],
+                                   hypothesis_id="h1")
+        assert enqueued["state"] == "READY"
+        claim = queue.claim(enqueued["job_id"], "optimization-worker", lease_seconds=30)
+        assert claim["fence"]
+        assert queue.get_job(enqueued["job_id"])["state"] == "LEASED"
+        allocation = queue.conn.execute(
+            "SELECT calls_limit FROM team_role_call_allocations WHERE campaign_id=?",
+            (campaign_id,),
+        ).fetchone()[0]
+        assert allocation == (0 if calls is None else calls)
+    finally:
+        queue.close()
 
 
 @pytest.mark.parametrize("path", [
@@ -335,6 +436,28 @@ def test_optimizer_model_bridge_exposes_only_allowlisted_text_and_gateway_writes
     assert result["model_tokens"] == 12
 
 
+def test_optimizer_receives_pinned_task_contract_read_only_outside_candidate_write_scope():
+    from types import SimpleNamespace
+
+    from bananloop.contracts import CapabilityPolicyV2
+    from bananloop.v2_optimization_runtime import _validate_optimizer_paths
+
+    instruction_path = ".benchmark-task-instruction.md"
+    candidate_path = "benchmarks/autoresearchexam/solutions/sketched_newton/estimator.py"
+    spec = SimpleNamespace(autonomy=SimpleNamespace(
+        capability_policy=CapabilityPolicyV2(
+            tools=("read_file", "write_file"),
+            read_paths=(instruction_path, candidate_path),
+            write_paths=(candidate_path,), backend="LOCAL", network_access=False,
+        ),
+        scope=SimpleNamespace(allowed_paths=(candidate_path,)),
+    ))
+
+    _validate_optimizer_paths(spec, (instruction_path, candidate_path), (candidate_path,))
+    with pytest.raises(V2OptimizationError, match="write policy"):
+        _validate_optimizer_paths(spec, (instruction_path, candidate_path), (instruction_path,))
+
+
 def test_optimizer_can_read_training_data_without_write_capability():
     class Gateway:
         def __init__(self):
@@ -342,7 +465,8 @@ def test_optimizer_can_read_training_data_without_write_capability():
 
         def read_file(self, path):
             return {"data/train.csv": "sex,survived\nfemale,1\n",
-                    "src/model.json": '{"schema":"titanic-linear-v1"}'}[path]
+                    "src/model.json": '{"schema":"titanic-linear-v1"}',
+                    ".benchmark-task-instruction.md": "records use g and H"}[path]
 
         def write_file(self, path, content):
             self.writes[path] = content
@@ -365,7 +489,7 @@ def test_optimizer_can_read_training_data_without_write_capability():
             "prompt_digest": "a" * 64,
         },
         "capability_manifest": {
-            "visible_paths": ["data/train.csv", "src/model.json"],
+            "visible_paths": [".benchmark-task-instruction.md", "data/train.csv", "src/model.json"],
             "write_paths": ["src/model.json"],
         },
         "role_context": {"public_task": "improve Titanic accuracy"},
@@ -375,6 +499,7 @@ def test_optimizer_can_read_training_data_without_write_capability():
            model_version="pin-1", prompt_digest="a" * 64, max_model_tokens=500)
 
     assert "female,1" in seen["input"]["visible_documents"]["data/train.csv"]
+    assert seen["input"]["visible_documents"][".benchmark-task-instruction.md"] == "records use g and H"
     assert seen["input"]["writable_paths"] == ["src/model.json"]
     assert gateway.writes == {
         "src/model.json": '{"schema":"titanic-linear-v1","weights":{}}',

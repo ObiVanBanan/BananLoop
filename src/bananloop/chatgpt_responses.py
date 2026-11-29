@@ -8,6 +8,7 @@ This is a subscription diagnostic, NOT authoritative RPDI-14 metering.
 from __future__ import annotations
 
 import http.client
+import hashlib
 import json
 import time
 from typing import Any, Callable
@@ -266,6 +267,17 @@ class ChatGPTPlanResponseError(SIWCError):
     """An authorized subscription request failed or had no terminal result."""
 
 
+class CompletedInvalidModelResponse(ChatGPTPlanResponseError):
+    """A terminal provider response was received, but its text was unusable."""
+
+    def __init__(self, message: str, *, request_id: str | None,
+                 usage: dict[str, Any] | None, response_sha256: str):
+        super().__init__(message)
+        self.request_id = request_id
+        self.usage = usage
+        self.response_sha256 = response_sha256
+
+
 def _output_text(response: dict[str, Any]) -> str:
     chunks: list[str] = []
     for item in response.get("output", []):
@@ -469,6 +481,7 @@ class ChatGPTPlanResearcher:
         self.last_usage = None
         self.last_request_id = None
         self.last_response = None
+        self.last_response_sha256 = None
         self.last_status = "PREPARING"
         # Connection is never opened until local input and pinned identity validate.
         access_token = self.auth.access_token()
@@ -496,15 +509,25 @@ class ChatGPTPlanResearcher:
             )
             self.last_usage = usage
             self.last_request_id = request_id
+            self.last_response_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
             try:
                 parsed = json.loads(text)
             except (ValueError, UnicodeDecodeError) as exc:
-                raise ChatGPTPlanResponseError("model did not produce strict JSON") from exc
+                raise CompletedInvalidModelResponse(
+                    "model did not produce strict JSON", request_id=request_id,
+                    usage=usage, response_sha256=self.last_response_sha256,
+                ) from exc
             if not isinstance(parsed, dict):
-                raise ChatGPTPlanResponseError("model response must be a JSON object")
+                raise CompletedInvalidModelResponse(
+                    "model response must be a JSON object", request_id=request_id,
+                    usage=usage, response_sha256=self.last_response_sha256,
+                )
             self.last_response = parsed
             self.last_status = "COMPLETED"
             return parsed
+        except CompletedInvalidModelResponse:
+            self.last_status = "COMPLETED_INVALID_OUTPUT"
+            raise
         except Exception:
             self.last_status = "FAILED"
             raise
@@ -515,6 +538,7 @@ class ChatGPTPlanResearcher:
                 "status": self.last_status,
                 "dispatched": dispatched,
                 "usage": self.last_usage if self.last_usage is not None else "UNKNOWN",
+                "response_sha256": self.last_response_sha256,
             }
             self.request_history.append(receipt)
             if self.call_observer is not None:
