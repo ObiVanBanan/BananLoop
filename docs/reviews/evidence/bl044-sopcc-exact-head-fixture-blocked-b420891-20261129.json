@@ -1,0 +1,75 @@
+{
+  "schema": "bl044-sopcc-exact-head-arm-gate-v1",
+  "status": "BLOCKED",
+  "blocker": "The only allowlisted public SOPCC fixture is not pinned to the exact current HEAD sources; running it would fail evaluator bundle verification before producing a score receipt.",
+  "run": {
+    "requested": true,
+    "started": false,
+    "output_root_created": false,
+    "provider_calls": 0,
+    "public_evaluator_calls": 0,
+    "automatic_retry": false,
+    "unknown_replayed": false
+  },
+  "checkout": {
+    "head": "b420891c713c0b5ba386b07f603396b7815a1d50",
+    "branch": "ObiVanBanan/bl044-sopcc-reserve",
+    "clean_before_gate_check": true,
+    "source_sha": "b420891c713c0b5ba386b07f603396b7815a1d50"
+  },
+  "public_inputs": {
+    "fixture": {
+      "path": "/home/sonik/bananloop-benchmark-env/runs/autonomous-v01-p2-prepared-i4fjpx2i/sopcc-online-chance-constrained-policy--bananloop_full/benchmark-public-dev-fixture.json",
+      "allowlisted_sha256": "7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977",
+      "verified_sha256": "7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977",
+      "embedded_public_runtime_source_matches_head": {
+        "benchmarks/autoresearchexam/public_sopcc_dev.py": {
+          "fixture_sha256": "3f2d3113776cecc180f52401a99cca4c1ceb3e9ac6acdffd5c7f5dd35b44f40f",
+          "head_sha256": "1b9758b1534333c6ac10400004f1616b2c6586478041decc2895221d26a575a8",
+          "matches": false
+        },
+        "benchmarks/autoresearchexam/optimization_runner.py": {
+          "fixture_sha256": "2fd4752aaab7ebcc62395c26db281775d8c3e90384c6f5a5e5a1e6febbf565a7",
+          "head_sha256": "6191435a4c5d5849271383e35566c5b071296dfafef4b5b156e4e2fd49b7ecff",
+          "matches": false
+        },
+        "benchmarks/autoresearchexam/sopcc_runner.py": {
+          "fixture_sha256": "60ea50edb7db5aeba747fb29ac529e64a61e90b9d6d5a5380d3d1a03d5b81e71",
+          "head_sha256": "ddf6df29dcae9b4988682fc996fcd1dabd73350fd44de37aa289a263bc2694f1",
+          "matches": false
+        }
+      }
+    },
+    "public_image": {
+      "name": "bananloop-are-sopcc-public-dev:2026-11-12",
+      "allowlisted_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+      "locally_inspected_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e"
+    },
+    "public_attestation": {
+      "path": "benchmarks/autoresearchexam/public-evaluator-attestations/sopcc-online-chance-constrained-policy.json",
+      "sha256": "21a69173f03554f33de51a27093969e36cc484346996b8bde6b91eb2062798aa"
+    },
+    "baseline": {
+      "evidence_path": "benchmarks/autoresearchexam/results/sopcc-public-dev-baseline-smoke-2026-11-12.json",
+      "baseline_policy_sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+      "source_policy_sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+      "public_dev_score": 3.3136,
+      "max_wall_seconds": 0.1,
+      "classification": "PUBLIC_DEV_SMOKE_ONLY"
+    }
+  },
+  "deadline_assessment": {
+    "selected_seconds": 300,
+    "600_seconds_used": false,
+    "basis": "The prior public 300-second arm reached evaluator dispatch with 53.311 seconds remaining; the corrected shared path assigns 28 seconds to callback work and preserves one 25-second cleanup reserve. The confirmed public baseline smoke reports at most 0.1 seconds of task wall time, so no artifact supports doubling the arm deadline. The fixture source-pin mismatch, not time, blocks this arm."
+  },
+  "scope": {
+    "private_grader_opened": false,
+    "holdout_opened": false,
+    "old_campaign_db_read_or_modified": false,
+    "old_unknown_replayed": false,
+    "llm_as_judge_used": false,
+    "docker_eval_started": false
+  },
+  "next_required_action": "Regenerate and explicitly allowlist a public-only evaluator fixture whose embedded SOPCC runner sources match exact HEAD b420891, then rerun offline validation before authorizing another arm."
+}
