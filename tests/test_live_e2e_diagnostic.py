@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import hashlib
+import pytest
 
 from benchmarks.autonomous_v01.live_e2e import diagnose, read_db
 
@@ -82,32 +83,45 @@ def test_failed_comparison_does_not_make_full_run_pass(tmp_path):
     assert result["scenario_results"]["full"] == "NOT_PASSED"
 
 
-def test_deadline_selection_is_read_from_launcher_sqlite_recovery(tmp_path):
-    arm = tmp_path / "arm"
-    artifacts = arm / "final-artifacts"
-    artifacts.mkdir(parents=True)
-    payload = b"selected durable Champion\n"
-    (artifacts / "answer.py").write_bytes(payload)
-    sha = "a" * 40
-    record = {
-        "cleanup_status": "CLEANED",
-        "result": {
-            "status": "DEADLINE_FINALIZED", "deadline_outcome": "DEADLINE_REACHED",
-            "child_campaign_id": "c-1", "usage_unknown": False,
-            "selection_policy": "BEST_DURABLE_VERIFIED_CHAMPION_OR_BASELINE",
-            "selection_source": "EXTERNAL_LAUNCHER_SQLITE_RECOVERY",
-            "selected_snapshot_id": sha,
-            "champion_recovery": {"lookup": "CHAMPION_RECOVERED", "snapshot_id": sha},
-            "final_artifact": {"status": "CAPTURED", "files": [{
-                "path": "answer.py", "sha256": hashlib.sha256(payload).hexdigest(),
-            }]},
-            "final_artifact_source": "VERIFIED_CHAMPION",
-        },
-    }
-    (arm / "result.json").write_text(json.dumps(record))
+def _produced_deadline(tmp_path, monkeypatch):
+    from tests.test_autonomous_v01_full_arm_launch import _launch_synthetic_deadline
 
+    record, arm, checkout, baseline, champion = _launch_synthetic_deadline(
+        tmp_path, monkeypatch, mode="cooperative",
+    )
+    return record, arm, checkout, baseline, champion
+
+
+def test_deadline_diagnosis_proves_producer_git_checkout_and_archive(tmp_path, monkeypatch):
+    record, _arm, _checkout, _baseline, champion = _produced_deadline(tmp_path, monkeypatch)
     report = diagnose(tmp_path)
-
+    assert record["result"]["selected_snapshot_id"] == champion
     assert report["deadline_checks"]["selected_best_verified"] is True
     assert report["deadline_checks"]["launcher_deadline_finalized"] is True
-    assert report["checks"]["verified_champion_archived"] is True
+    assert report["selected_snapshot_provenance"]["status"] == "PROVEN"
+    assert report["selected_snapshot_provenance"]["materialized_head"] == champion
+
+
+@pytest.mark.parametrize("tamper", ["missing_path", "wrong_head", "archive_mismatch"])
+def test_deadline_diagnosis_fails_closed_on_broken_snapshot_provenance(
+        tmp_path, monkeypatch, tamper):
+    record, arm, _checkout, baseline, _champion = _produced_deadline(tmp_path, monkeypatch)
+    recovered = arm / "recovered-project"
+    archive = arm / "final-artifacts" / "answer.py"
+    if tamper == "missing_path":
+        import shutil
+        shutil.rmtree(recovered)
+    elif tamper == "wrong_head":
+        import subprocess
+        subprocess.run(["git", "-C", str(recovered), "checkout", "--detach", baseline],
+                       check=True, capture_output=True)
+    else:
+        payload = b"forged archive bytes\n"
+        archive.chmod(0o600)
+        archive.write_bytes(payload)
+        record["result"]["final_artifact"]["files"][0]["sha256"] = hashlib.sha256(payload).hexdigest()
+        (arm / "result.json").write_text(json.dumps(record))
+
+    report = diagnose(tmp_path)
+    assert report["deadline_checks"]["selected_best_verified"] is False
+    assert report["selected_snapshot_provenance"]["status"] == "NOT_PROVEN"

@@ -62,6 +62,100 @@ def git(checkout, *args):
     ).strip()
 
 
+def _selected_snapshot_provenance(*, arm: Path, launcher: dict, result: dict,
+                                  manifest: dict, artifact: dict) -> dict:
+    """Verify recovered checkout and archived allowlisted output against Git.
+
+    The checkout location is fixed by the launcher protocol; persisted result
+    metadata is only an assertion to check, never a path to follow.
+    """
+    selected = result.get("selected_snapshot_id")
+    recovery = result.get("champion_recovery")
+    if not isinstance(recovery, dict) or not isinstance(selected, str):
+        return {"status": "NOT_PROVEN", "reason": "missing_selection_evidence"}
+    checkout = arm / "recovered-project"
+    declared = recovery.get("materialized_path")
+    if (checkout.is_symlink() or not checkout.is_dir()
+            or not isinstance(declared, str) or declared != str(checkout)):
+        return {"status": "NOT_PROVEN", "reason": "materialized_checkout_missing_or_unbound"}
+    if (len(selected) != 40 or any(c not in "0123456789abcdef" for c in selected)):
+        return {"status": "NOT_PROVEN", "reason": "invalid_selected_git_id"}
+    try:
+        head = git(checkout, "rev-parse", "--verify", "HEAD^{commit}")
+        dirty = git(checkout, "status", "--porcelain", "--untracked-files=all")
+    except (OSError, subprocess.SubprocessError):
+        return {"status": "NOT_PROVEN", "reason": "materialized_git_unreadable"}
+    if head != selected or dirty:
+        return {"status": "NOT_PROVEN", "reason": "materialized_git_mismatch",
+                "head": head, "clean": not bool(dirty)}
+
+    task_id = launcher.get("task_id") or result.get("task_id")
+    entries = manifest.get("tasks")
+    matches = [entry.get("task") for entry in entries if isinstance(entry, dict)
+               and isinstance(entry.get("task"), dict)
+               and entry["task"].get("task_id") == task_id] if isinstance(entries, list) else []
+    if len(matches) != 1:
+        return {"status": "NOT_PROVEN", "reason": "manifest_task_not_unique"}
+    adapter = matches[0].get("adapter")
+    candidate = adapter.get("candidate_path") if isinstance(adapter, dict) else None
+    if (not isinstance(candidate, str) or not candidate or "\\" in candidate):
+        return {"status": "NOT_PROVEN", "reason": "manifest_candidate_path_invalid"}
+    candidate_rel = Path(candidate)
+    if candidate_rel.is_absolute() or any(p in {"", ".", ".."} for p in candidate_rel.parts):
+        return {"status": "NOT_PROVEN", "reason": "manifest_candidate_path_invalid"}
+    output_dir = Path(*candidate_rel.parts[:-1])
+    files = artifact.get("files") if isinstance(artifact, dict) else None
+    if not isinstance(files, list) or not files:
+        return {"status": "NOT_PROVEN", "reason": "archive_file_list_missing"}
+    archive_root = arm / "final-artifacts"
+    if archive_root.is_symlink() or not archive_root.is_dir():
+        return {"status": "NOT_PROVEN", "reason": "archive_root_unsafe"}
+
+    def no_symlink_components(path: Path, base: Path) -> bool:
+        current = base
+        try:
+            for part in path.relative_to(base).parts:
+                current = current / part
+                if current.is_symlink():
+                    return False
+            return True
+        except ValueError:
+            return False
+
+    archived = set()
+    for item in files:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            return {"status": "NOT_PROVEN", "reason": "archive_file_record_invalid"}
+        rel = Path(item["path"])
+        if rel.is_absolute() or any(p in {"", ".", ".."} for p in rel.parts):
+            return {"status": "NOT_PROVEN", "reason": "archive_path_invalid"}
+        if rel in archived:
+            return {"status": "NOT_PROVEN", "reason": "archive_path_duplicate"}
+        archived.add(rel)
+        source = checkout / output_dir / rel
+        destination = archive_root / rel
+        try:
+            if (not no_symlink_components(source, checkout) or not source.is_file()
+                    or destination.is_symlink() or not destination.is_file()
+                    or not no_symlink_components(destination, archive_root)
+                    or not destination.resolve().is_relative_to(archive_root.resolve())
+                    or source.read_bytes() != destination.read_bytes()
+                    or source.read_bytes() != subprocess.check_output(
+                        ["git", "-C", str(checkout), "show", f"HEAD:{(output_dir / rel).as_posix()}"],
+                        timeout=15,
+                    )
+                    or hashlib.sha256(source.read_bytes()).hexdigest() != item.get("sha256")):
+                return {"status": "NOT_PROVEN", "reason": "archive_differs_from_selected_git_tree"}
+        except (OSError, subprocess.SubprocessError):
+            return {"status": "NOT_PROVEN", "reason": "archive_or_candidate_unreadable"}
+    expected_entry = Path(candidate_rel.name)
+    if expected_entry not in archived:
+        return {"status": "NOT_PROVEN", "reason": "allowlisted_candidate_not_archived"}
+    return {"status": "PROVEN", "snapshot_id": selected,
+            "materialized_head": head, "candidate_path": candidate,
+            "archive_files": sorted(path.as_posix() for path in archived)}
+
+
 def read_db(path):
     """Read live SQLite state, including WAL; do not use immutable=1."""
     calls, jobs, errors, timeline, integration, verifier_receipts = [], [], [], [], [], []
@@ -234,6 +328,9 @@ def diagnose(root, *, arm=None, state=None):
                     artifact_ok = False
             except (OSError, TypeError, KeyError):
                 artifact_ok = False
+    snapshot_provenance = _selected_snapshot_provenance(
+        arm=arm, launcher=launcher, result=result, manifest=manifest, artifact=artifact,
+    )
     pivots = [p for p in exploration.get("optimization_pivot", [])
               if isinstance(p, dict) and p.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"]
     full_checks = {
@@ -264,6 +361,7 @@ def diagnose(root, *, arm=None, state=None):
             in {"CHAMPION_RECOVERED", "NO_IMPROVEMENT"}
             and isinstance(artifact, dict) and artifact.get("status") == "CAPTURED"
             and result.get("selected_snapshot_id") == recovered_snapshot
+            and snapshot_provenance.get("status") == "PROVEN"
         ),
     }
     checkpoints = {
@@ -308,6 +406,7 @@ def diagnose(root, *, arm=None, state=None):
         "optimization_cli_diagnostics": cli_failures,
         "harbor_bridge": bridge, "cleanup_status": launcher.get("cleanup_status", "UNKNOWN"),
         "champion_recovery": result.get("champion_recovery"),
+        "selected_snapshot_provenance": snapshot_provenance,
         "usage": result.get("usage"),
         "role_completed_request_counts": dict(role_counts), "provider_receipts": list(calls.values()),
         "job_state_counts": dict(counts), "unresolved_jobs": pending,
