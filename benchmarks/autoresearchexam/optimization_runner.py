@@ -18,10 +18,12 @@ from typing import Any, Callable, Mapping
 from bananloop.contracts import CaseMeasurement, EvaluationResult, MetricValue
 from bananloop.evaluator_verification import EvaluatorProtocolV1
 from bananloop.trusted_evaluator import (
-    EvaluatorDispatchNotStarted, EvaluatorExecutionV1, TrustedEvaluatorError, _case_protocol_digest,
+    EvaluatorDispatchNotStarted, EvaluatorExecutionV1, TrustedEvaluatorError,
+    TrustedPublicEvaluatorFailure, _case_protocol_digest,
     _manifest_from_bytes,
 )
 
+from .public_devkit import PublicDevkitTimeoutError
 from .public_grader import PublicAREGrader, PublicGraderError
 
 
@@ -174,6 +176,10 @@ class AREPublicEvaluatorRunner:
                 response = self.evaluate_dev(
                     candidate, min(3600, remaining - 25),
                 )
+            except TrustedPublicEvaluatorFailure:
+                raise
+            except PublicDevkitTimeoutError:
+                raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT") from None
             except Exception:
                 raise TrustedEvaluatorError("public ARE DEV evaluation failed; details withheld") from None
             if not isinstance(response, Mapping) or response.get("status") != "GRADED":

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from benchmarks.autoresearchexam.public_devkit import PublicDevkitError, run_public_devkit
+from benchmarks.autoresearchexam.public_devkit import (
+    PublicDevkitError, PublicDevkitTimeoutError, run_public_devkit,
+)
 from benchmarks.autoresearchexam.public_devkit import _run_bounded_container
 
 
@@ -118,12 +120,13 @@ def test_dev_container_timeout_explicitly_kills_container_and_cli(monkeypatch):
         "benchmarks.autoresearchexam.public_devkit._stop_container",
         lambda docker, name: stopped.append((docker, name)),
     )
-    with pytest.raises(PublicDevkitError, match="timed out"):
+    with pytest.raises(PublicDevkitTimeoutError, match="timed out") as raised:
         _run_bounded_container(
             ["docker", "run"], docker_binary="docker", container_name="are-test",
             timeout_seconds=1,
         )
     assert stopped == [("docker", "are-test")]
+    assert "candidate" not in str(raised.value)
 
 
 def test_dev_container_output_is_bounded_and_stopped(monkeypatch):

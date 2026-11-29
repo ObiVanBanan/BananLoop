@@ -14,7 +14,9 @@ from bananloop.evaluator_verification import EvaluatorProtocolV1, EvaluatorTierM
 from bananloop.trusted_evaluator import TrustedEvaluatorAdapter, TrustedEvaluatorError
 from bananloop.worker_queue import DurableWorkerQueue
 from bananloop.trusted_evaluator import _case_protocol_digest
-from bananloop.v2_optimization_cli import V2OptimizationCLIError, _task_request_timeout
+from bananloop.v2_optimization_cli import (
+    V2OptimizationCLIError, _public_evaluator_failure_detail, _task_request_timeout,
+)
 from benchmarks.autoresearchexam.optimization_runner import AREPublicEvaluatorRunner
 from benchmarks.autoresearchexam.public_grader import PublicAREGrader, PublicGraderError
 
@@ -365,7 +367,9 @@ def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path):
 
 
 @pytest.mark.parametrize("runner_mode", ["base", "checkpoint"])
-@pytest.mark.parametrize("scenario", ["expired", "reserve", "transport_unknown"])
+@pytest.mark.parametrize("scenario", [
+    "expired", "reserve", "transport_unknown", "public_candidate_timeout",
+])
 def test_adapter_accounts_only_real_are_dispatches_durably(
         tmp_path, monkeypatch, runner_mode, scenario):
     from types import SimpleNamespace
@@ -426,6 +430,7 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         "expired": (120.0, 120.0),
         "reserve": (100.0, 120.0),
         "transport_unknown": (100.0, 200.0),
+        "public_candidate_timeout": (100.0, 200.0),
     }[scenario]
     called = []
     grader = PublicAREGrader(
@@ -435,12 +440,19 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         deadline_epoch=deadline, clock=lambda: min(now, deadline - 1),
     )
     runner_class = AREPublicEvaluatorRunner if runner_mode == "base" else CheckpointRunner
+    def evaluate_dev(*_args):
+        called.append("dev")
+        if scenario == "public_candidate_timeout":
+            from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
+
+            raise PublicDevkitTimeoutError("public ARE DEV container timed out")
+        raise RuntimeError("synthetic transport uncertainty")
+
     runner = runner_class(
         grader=grader, publish_candidate=lambda _candidate: pytest.fail("DEV must not publish"),
         task_id="are-task", task_version="1.1.0", contract_sha256="f" * 64,
         candidate_path="benchmarks/autoresearchexam/solutions/impute.py",
-        evaluate_dev=lambda *_args: called.append("dev") or (_ for _ in ()).throw(
-            RuntimeError("synthetic transport uncertainty")),
+        evaluate_dev=evaluate_dev,
         deadline_epoch=deadline, clock=lambda: now,
     )
     runner._verify_backend_bundle = lambda _protocol, _bundle: None
@@ -503,11 +515,15 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         assert called == []
         assert "JOB_DISPATCHED" not in {event["event_type"] for event in queue.events(job_id)}
     else:
-        with pytest.raises(TrustedEvaluatorError, match="DEV evaluation failed"):
+        with pytest.raises(TrustedEvaluatorError) as raised:
             adapter.run_one(job_id)
         expected = "UNKNOWN"
         assert called == ["dev"]
         assert "JOB_DISPATCHED" in {event["event_type"] for event in queue.events(job_id)}
+        if scenario == "public_candidate_timeout":
+            assert _public_evaluator_failure_detail(raised.value) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+        else:
+            assert _public_evaluator_failure_detail(raised.value) is None
 
     assert queue.get_job(job_id)["state"] == expected
     accounting = BudgetLedger(db_path)

@@ -19,7 +19,9 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from .public_devkit import PublicDevkitError, _run_bounded_container
+from .public_devkit import (
+    PublicDevkitError, PublicDevkitTimeoutError, _run_bounded_container,
+)
 
 
 TASK_ID = "sketched-newton-cov-estimator"
@@ -228,5 +230,7 @@ def run_public_newton_dev(
             return {"status": "GRADED", "metric": float(score),
                     "relative_error": float(error), "panel_count": 1,
                     "steps": 300_000}
+    except PublicDevkitTimeoutError:
+        raise
     except (OSError, PublicDevkitError, json.JSONDecodeError, AttributeError, TypeError):
         raise PublicNewtonDevError("public Newton DEV container could not return a valid aggregate") from None

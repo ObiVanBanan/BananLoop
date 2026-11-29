@@ -26,6 +26,10 @@ class PublicDevkitError(RuntimeError):
     """The public development evaluator could not produce a trusted aggregate."""
 
 
+class PublicDevkitTimeoutError(PublicDevkitError):
+    """The bounded public DEV process exceeded its assigned time budget."""
+
+
 def run_public_devkit(
     candidate: bytes,
     *,
@@ -125,7 +129,7 @@ def _run_bounded_container(
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise PublicDevkitError("public ARE DEV container timed out")
+                raise PublicDevkitTimeoutError("public ARE DEV container timed out")
             readable, _, _ = select.select([fd], [], [], min(remaining, 0.25))
             if readable:
                 chunk = os.read(fd, min(65536, _MAX_STDOUT_BYTES + 1 - len(output)))

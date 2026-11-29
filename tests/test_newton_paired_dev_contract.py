@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 from benchmarks.autoresearchexam import public_dev_cli, sketched_newton_runner
 from benchmarks.autoresearchexam.sketched_newton_runner import _BUNDLE_NAMES
+from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
 from benchmarks.autoresearchexam.prepare_autonomous_task_job import optimizer_visible_paths
 
 
@@ -62,3 +63,28 @@ def test_newton_direct_and_full_forward_same_scoring_inputs(tmp_path, monkeypatc
     assert calls[0][1]["timeout_seconds"] == nr.PUBLIC_DEV_RUN_TIMEOUT_SECONDS == 90
     assert full['dev_score'] == direct['dev_score']
     assert full['dev_cells'] == direct['dev_cells']
+
+
+def test_newton_public_timeout_keeps_typed_failure_without_container_output(tmp_path, monkeypatch):
+    nr = sketched_newton_runner
+    source = tmp_path / nr.TASK_ID
+    source.mkdir()
+    monkeypatch.setattr(nr.newton_dev, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(
+        nr.newton_dev.subprocess, "run",
+        lambda *_args, **_kwargs: type("Result", (), {
+            "returncode": 0, "stdout": nr.newton_dev.DEFAULT_IMAGE_ID + "\n",
+        })(),
+    )
+    monkeypatch.setattr(
+        nr.newton_dev, "_run_bounded_container",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            PublicDevkitTimeoutError("public ARE DEV container timed out")
+        ),
+    )
+
+    with pytest.raises(PublicDevkitTimeoutError, match="timed out") as raised:
+        nr.newton_dev.run_public_newton_dev(
+            b"candidate source", task_root=source, timeout_seconds=120,
+        )
+    assert "candidate source" not in str(raised.value)
