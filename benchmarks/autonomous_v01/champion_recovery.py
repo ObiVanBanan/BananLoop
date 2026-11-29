@@ -163,8 +163,48 @@ def resolve_champion(child_root: Path, campaign_id: str, *,
                 raise ChampionRecoveryError("campaign database identity mismatch")
             state = conn.execute(
                 "SELECT campaign_id,snapshot_id,revision FROM champion_state WHERE id=1").fetchone()
+            recovered_from_handoff = False
             if state is None:
-                raise ChampionRecoveryError("Champion pointer is uninitialized")
+                # A pivot child can fail before its first Optimization transaction
+                # seeds champion_state. In that case, recover only the exact baseline
+                # proven by the parent-owned protocol handoff, and only when no
+                # promotion or passing Integration evidence exists.
+                history_count = conn.execute(
+                    "SELECT COUNT(*) FROM champion_promotion_history WHERE campaign_id=?",
+                    (campaign_id,),
+                ).fetchone()[0]
+                passing_receipts = conn.execute(
+                    "SELECT COUNT(*) FROM evaluator_integration_receipts "
+                    "WHERE campaign_id=? AND decision='PASS'", (campaign_id,),
+                ).fetchone()[0]
+                passing_evidence = conn.execute(
+                    "SELECT COUNT(*) FROM evaluator_integration_evidence "
+                    "WHERE json_extract(evidence_json,'$.campaign_id')=? "
+                    "AND json_extract(evidence_json,'$.decision')='PASS'", (campaign_id,),
+                ).fetchone()[0]
+                campaign = conn.execute(
+                    "SELECT spec_json,spec_hash FROM campaigns WHERE id=1",
+                ).fetchone()
+                if history_count or passing_receipts or passing_evidence:
+                    raise ChampionRecoveryError(
+                        "uninitialized Champion pointer conflicts with promotion evidence"
+                    )
+                if campaign is None:
+                    raise ChampionRecoveryError("uninitialized Champion has no bound campaign spec")
+                try:
+                    from bananloop.contracts import parse_campaign_spec_document
+                    spec = parse_campaign_spec_document(campaign[0])
+                except (ValueError, TypeError) as exc:
+                    raise ChampionRecoveryError("uninitialized Champion campaign spec is invalid") from exc
+                baseline = getattr(spec, "base_commit", None)
+                if (spec.approved_hash() != campaign[1]
+                        or not isinstance(baseline, str)
+                        or not _inherited_protocol_approves_baseline(conn, campaign_id, baseline)):
+                    raise ChampionRecoveryError(
+                        "uninitialized Champion lacks a valid inherited baseline handoff"
+                    )
+                state = (campaign_id, baseline, 0)
+                recovered_from_handoff = True
             db_campaign, snapshot, revision = state
             if db_campaign != campaign_id or type(revision) is not int or revision < 0:
                 raise ChampionRecoveryError("Champion pointer identity or revision is invalid")
@@ -227,6 +267,8 @@ def resolve_champion(child_root: Path, campaign_id: str, *,
             if not isinstance(snapshot, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", snapshot):
                 raise ChampionRecoveryError("Champion snapshot identity is invalid")
             detail.update(lookup=outcome, snapshot_id=snapshot, selected_revision=revision)
+            if recovered_from_handoff:
+                detail["recovered_from"] = "validated_parent_protocol_handoff"
             conn.commit()
             return snapshot, outcome
     except ChampionRecoveryError:
