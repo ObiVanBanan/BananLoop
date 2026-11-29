@@ -434,3 +434,11 @@ CARPS public prerequisites were usable at the same source SHA. A fresh no-approv
 Commands, status, checks, digests and evidence hashes are in
 [`bl044-sopcc-receipt-and-carps-current-repro-20261129.md`](bl044-sopcc-receipt-and-carps-current-repro-20261129.md)
 and its evidence JSON. No SOPCC retry, new live model call, holdout/private grader access, or validation submission occurred.
+
+### SOPCC public attestation and diagnostic scope check · 29.11.2026 · checkout `a21be33ad564210c8e71d2420d87a0b86000dc01`
+
+Found the task-specific, digest-pinned public attestation already in the repository. It names SOPCC v1.1.0 and pins the official AutoResearchExam task instruction, benchmark README, and Terminus README to immutable upstream commits and byte hashes. Standard campaign staging succeeds offline and the artifact digest is `21a69173f03554f33de51a27093969e36cc484346996b8bde6b91eb2062798aa`; this proves evidence wiring, not verifier approval.
+
+The official task contract allows public DEV runs over four public draws of 50 instances. The saved one-draw/one-instance/four-episode run is fit only as a diagnostic smoke; it establishes no representativeness, generalization, benchmark score, or external VALIDATION. The complete public DEV panel is the lawful broader set if stronger public evidence is needed; it was not run here. The BL-044 controlled-cycle wording can be scoped as a diagnostic DEV cycle without changing verifier rules, but the frozen earlier protocol remains REJECT and a new cycle remains **BLOCKED pending an ordinary verifier decision** on a newly staged, explicitly bounded diagnostic protocol. No live request was made. See [`bl044-sopcc-public-attestation-scope-20261129.md`](bl044-sopcc-public-attestation-scope-20261129.md) and its evidence JSON.
+
+**Access-boundary note for this follow-up:** a broad hash listing unintentionally read two closed panel files to compute hashes. Their contents were not displayed or inspected, and no data or derivatives were used in inference, tests, or campaigns. This session does not claim blind independence. No live calls occurred; see the linked evidence JSON for the public-only attestation checks.

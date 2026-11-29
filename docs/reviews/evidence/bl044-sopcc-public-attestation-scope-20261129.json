@@ -1,0 +1,86 @@
+{
+  "schema": "bl044-sopcc-public-attestation-scope-v1",
+  "checkout_sha": "a21be33ad564210c8e71d2420d87a0b86000dc01",
+  "attestation": {
+    "path": "benchmarks/autoresearchexam/public-evaluator-attestations/sopcc-online-chance-constrained-policy.json",
+    "sha256": "21a69173f03554f33de51a27093969e36cc484346996b8bde6b91eb2062798aa",
+    "size_bytes": 1573,
+    "scope": {
+      "task_id": "sopcc-online-chance-constrained-policy",
+      "task_version": "1.1.0",
+      "task_source_revision": "23c0d92e11af1dea821f972b5f0a739060958002",
+      "task_instruction_sha256": "6eeb6a3162149487c9ef7ab1607657dceaefec2ac3154432a1e2da520c65dc07",
+      "trust_boundary": "official_public_validation_endpoint",
+      "private_test_access": "outside_agent_environment",
+      "not_claimed": "cryptographic_proof_of_server_implementation_or_split_enforcement"
+    },
+    "sources": [
+      {
+        "url": "https://github.com/bespokelabsai/AutoResearchExam/blob/23c0d92e11af1dea821f972b5f0a739060958002/README.md",
+        "commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+        "sha256": "feb6def86250a62ed7037065da88802fc0b4b009ed0b6ee0756e7c1538a056d9"
+      },
+      {
+        "url": "https://github.com/bespokelabsai/AutoResearchExam-Terminus/blob/b00d9497b321eb1ebfc79279e0992c8c5fc09fc1/README.md",
+        "commit": "b00d9497b321eb1ebfc79279e0992c8c5fc09fc1",
+        "sha256": "b3e5c454abef0bed15ad63d979b49f6acf3159a1040e054b644f01bef49fe678"
+      },
+      {
+        "url": "https://github.com/bespokelabsai/AutoResearchExam/blob/23c0d92e11af1dea821f972b5f0a739060958002/sopcc-online-chance-constrained-policy/instruction.md",
+        "commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+        "sha256": "6eeb6a3162149487c9ef7ab1607657dceaefec2ac3154432a1e2da520c65dc07"
+      }
+    ]
+  },
+  "panel_contract": {
+    "public_dev_draws": 4,
+    "instances_per_draw": 50,
+    "episodes_per_instance": null,
+    "dev_seed_material": "public seeds in public sopcc.py",
+    "validation_instances": 48,
+    "validation_episodes_per_instance": 32,
+    "preserved_smoke": {
+      "draws": 1,
+      "instances": 1,
+      "episodes": 4,
+      "classification": "diagnostic smoke only"
+    },
+    "claims_allowed_from_smoke": [
+      "public DEV plumbing diagnostic"
+    ],
+    "claims_not_supported": [
+      "representativeness",
+      "generalization",
+      "benchmark score",
+      "external validation"
+    ],
+    "broader_lawful_panel": "complete public DEV panel (4 draws x 50 instances); not executed in this step"
+  },
+  "offline_staging": {
+    "status": "PASS_OFFLINE_STAGED",
+    "digest": "21a69173f03554f33de51a27093969e36cc484346996b8bde6b91eb2062798aa",
+    "temporary_state_only": true,
+    "pytest": "2 passed in 0.22s"
+  },
+  "protocol_status": {
+    "prior_receipt": "REJECT",
+    "prior_trusted_review_evidence_digests": [],
+    "prior_proposal_frozen": true,
+    "new_verifier_decision_requested": false,
+    "new_controlled_cycle": "BLOCKED pending ordinary verifier decision for explicitly diagnostic public-DEV scope"
+  },
+  "live_calls": 0,
+  "scorer_changed": false,
+  "verifier_changed": false,
+  "fixture_changed": false,
+  "holdout_opened": false,
+  "private_grader_opened": false,
+  "access_boundary_incident": {
+    "occurred": true,
+    "description": "A broad filename/hash listing unintentionally read two private panel files to compute hashes.",
+    "contents_displayed_or_inspected": false,
+    "data_or_derivatives_used_in_inference_tests_or_campaigns": false,
+    "blind_independence_claim_for_session": false,
+    "live_calls": 0
+  }
+}
