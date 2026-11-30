@@ -11,6 +11,7 @@ import http.client
 import hashlib
 import json
 import time
+import uuid
 from typing import Any, Callable
 
 from .chatgpt_plan import ChatGPTPlanAuth, SIWCError
@@ -122,6 +123,9 @@ PROTOCOL_VERIFIER_INSTRUCTIONS = (
     "If any point is missing, unclear, or unsafe, reject. You receive no case records, "
     "labels, hidden evaluator, tools, filesystem, or network access. Do not invent evidence."
     " Treat sandbox_contract and tier_manifest_summaries as authoritative Core facts. "
+    "In particular, use sandbox_contract.evaluator_failure_semantics to assess whether "
+    "candidate errors, invalid measurements, timeouts, and container failures can become "
+    "scores, remain UNKNOWN, or be retried. Do not infer a numeric penalty score for failure. "
     "Do not require evaluator source to duplicate manifest, input-digest, or repeatability "
     "checks that the supplied Core contract explicitly guarantees. The protocol_binding "
     "section records whether Core bound the Researcher's separate protocol intent to this "
@@ -381,6 +385,9 @@ class ChatGPTPlanResearcher:
                  protocol: str = "rpdi13r-researcher-one-shot-v1",
                  instructions: str = INSTRUCTIONS,
                  call_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
+                 http_invocation_observer: Callable[[dict[str, Any]], None] | None = None,
                  input_fields: frozenset[str] = frozenset({
                      "protocol", "role_context", "visible_documents", "instruction",
                      "available_research_memory",
@@ -396,6 +403,9 @@ class ChatGPTPlanResearcher:
         self.protocol = protocol
         self.instructions = instructions
         self.call_observer = call_observer
+        self.dispatch_observer = dispatch_observer
+        self.dispatch_guard = dispatch_guard
+        self.http_invocation_observer = http_invocation_observer
         self.request_history: list[dict[str, Any]] = []
         self.input_fields = input_fields
         self.last_usage: dict[str, Any] | None = None
@@ -486,18 +496,48 @@ class ChatGPTPlanResearcher:
         # Connection is never opened until local input and pinned identity validate.
         access_token = self.auth.access_token()
         connection = self.transport_factory("api.openai.com", timeout=request_timeout)
-        self.last_status = "DISPATCHED"
-        dispatched = True
+        dispatch_id = uuid.uuid4().hex
+        self.last_dispatch_id = None
+        dispatched = False
         try:
-            connection.request(
-                "POST", "/v1/responses", body=payload,
-                headers={
-                    "Authorization": "Bearer " + access_token,
-                    "Content-Type": "application/json",
-                    "Accept": "text/event-stream",
-                    "User-Agent": "BananLoop-SIWC/0.1",
-                },
-            )
+            if self.dispatch_observer is not None:
+                self.dispatch_observer({
+                    "dispatch_id": dispatch_id,
+                    "provider": provider,
+                    "model": model,
+                    "request_timeout_seconds": request_timeout,
+                })
+            self.last_dispatch_id = dispatch_id
+            # The durable admission transaction may have taken time or the process
+            # may have been paused after it; check again at the HTTP-call boundary.
+            if self.dispatch_guard is not None:
+                self.dispatch_guard()
+
+            def invoke_http_request() -> None:
+                nonlocal dispatched
+                # This wrapper entry is the operational local call-start boundary.
+                # It is distinct from earlier campaign admission and remote receipt.
+                local_invoked_at = time.time()
+                if self.http_invocation_observer is not None:
+                    self.http_invocation_observer({
+                        "dispatch_id": dispatch_id,
+                        "provider": provider,
+                        "model": model,
+                        "local_http_invoked_at_epoch": local_invoked_at,
+                    })
+                self.last_status = "DISPATCHED"
+                dispatched = True
+                connection.request(
+                    "POST", "/v1/responses", body=payload,
+                    headers={
+                        "Authorization": "Bearer " + access_token,
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                        "User-Agent": "BananLoop-SIWC/0.1",
+                    },
+                )
+
+            invoke_http_request()
             reply = connection.getresponse()
             if reply.status != 200:
                 reply.read(MAX_ERROR_BYTES)
@@ -535,6 +575,7 @@ class ChatGPTPlanResearcher:
             connection.close()
             receipt = {
                 "request_id": self.last_request_id,
+                "dispatch_id": self.last_dispatch_id,
                 "status": self.last_status,
                 "dispatched": dispatched,
                 "usage": self.last_usage if self.last_usage is not None else "UNKNOWN",
@@ -551,13 +592,19 @@ class ChatGPTPlanOptimizer(ChatGPTPlanResearcher):
     def __init__(self, auth: ChatGPTPlanAuth, *, approved_model: str,
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
-                 call_observer: Callable[[dict[str, Any]], None] | None = None):
+                 call_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
+                 http_invocation_observer: Callable[[dict[str, Any]], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
                          protocol="v2-optimizer-one-shot-v2",
                          instructions=OPTIMIZER_INSTRUCTIONS,
                          call_observer=call_observer,
+                         dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
+                         http_invocation_observer=http_invocation_observer,
                          input_fields=frozenset({
                              "protocol", "role_context", "selected_hypothesis_id", "visible_documents",
                              "writable_paths", "instruction",
@@ -570,13 +617,19 @@ class ChatGPTPlanIntegrationVerifier(ChatGPTPlanResearcher):
     def __init__(self, auth: ChatGPTPlanAuth, *, approved_model: str,
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
-                 call_observer: Callable[[dict[str, Any]], None] | None = None):
+                 call_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
+                 http_invocation_observer: Callable[[dict[str, Any]], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
                          protocol="v2-integration-verifier-one-shot-v1",
                          instructions=INTEGRATION_VERIFIER_INSTRUCTIONS,
                          call_observer=call_observer,
+                         dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
+                         http_invocation_observer=http_invocation_observer,
                          input_fields=frozenset({
                              "protocol", "role_context", "candidate_snapshot_id",
                              "protocol_digest",
@@ -639,13 +692,19 @@ class ChatGPTPlanProtocolVerifier(ChatGPTPlanResearcher):
     def __init__(self, auth: ChatGPTPlanAuth, *, approved_model: str,
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
-                 call_observer: Callable[[dict[str, Any]], None] | None = None):
+                 call_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
+                 http_invocation_observer: Callable[[dict[str, Any]], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
                          protocol="evaluator-protocol-verification-v1",
                          instructions=PROTOCOL_VERIFIER_INSTRUCTIONS,
                          call_observer=call_observer,
+                         dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
+                         http_invocation_observer=http_invocation_observer,
                          input_fields=frozenset({"protocol", "role_context", "proposal_digest"}))
 
     def executor(self, manifest: Any, instance_id: str):

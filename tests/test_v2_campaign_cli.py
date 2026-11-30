@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import sqlite3
 import subprocess
 import sys
 import time
@@ -31,8 +32,10 @@ from bananloop.v2_campaign_cli import (
     run_v2_explore,
 )
 from bananloop.v2_optimization_cli import (
-    V2OptimizationCLIError, _safe_paths, _saved_completed_run_report,
+    V2OptimizationCLIError, _record_provider_dispatch, _safe_paths,
+    _saved_completed_run_report,
 )
+from bananloop.provider_observability import ProviderDispatchDeadlineExpired
 from bananloop.v2_optimization_cli import run_v2_optimize
 
 
@@ -51,6 +54,35 @@ def test_model_token_budget_reports_per_call_and_campaign_overruns():
         "campaign_model_token_limit_breached": True,
         "budget_breached": True,
     }
+
+
+def test_provider_dispatch_event_is_durable_and_deadline_fenced(tmp_path):
+    database = tmp_path / "campaign.sqlite3"
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE events(event_type TEXT,payload_json TEXT,created_at TEXT)")
+    _record_provider_dispatch(
+        database,
+        {"dispatch_id": "dispatch-1", "role_id": "optimizer", "model": "gpt-6-luna",
+         "request_timeout_seconds": 12},
+        deadline_epoch=time.time() + 60,
+    )
+    with sqlite3.connect(database) as conn:
+        row = conn.execute(
+            "SELECT event_type,payload_json,created_at FROM events"
+        ).fetchone()
+    assert row is not None and row[0] == "V2_PROVIDER_DISPATCH_ADMITTED"
+    payload = json.loads(row[1])
+    assert payload["dispatch_id"] == "dispatch-1"
+    assert payload["role_id"] == "optimizer"
+    assert payload["task_deadline_epoch"] > payload["admitted_at_epoch"]
+    assert payload["admitted_at_utc"] == row[2]
+
+    with pytest.raises(ProviderDispatchDeadlineExpired, match="deadline expired"):
+        _record_provider_dispatch(
+            database, {"dispatch_id": "late"}, deadline_epoch=time.time() - 1,
+        )
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
 
 
 def test_model_token_budget_keeps_missing_provider_usage_unknown():

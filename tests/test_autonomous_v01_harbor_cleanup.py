@@ -219,9 +219,14 @@ def test_arm_cleanup_stops_and_removes_only_exact_arm_scoped_compose_resources()
     arm_id = "pair-88-bananloop_full"
     docker = ArmDockerMock(arm_id)
 
-    result = cleanup_arm_resources(arm_id, creators_quiescent=True, run=docker)
+    result = cleanup_arm_resources(arm_id, creators_quiescent=True, run=docker,
+                                   stop_timeout=4.9, arm_deadline_epoch=99.0,
+                                   wall_clock=lambda: 100.0)
 
     assert result["status"] == "CLEANED"
+    assert result["stop_deadline_epoch"] == 104.0
+    assert result["started_at_utc"] and result["finished_at_utc"]
+    assert set(result["containers_confirmed_stopped_at_utc"]) == {CID}
     assert result["stopped"] == [CID]
     assert {(item["kind"], item["id"]) for item in result["removed"]} == {
         ("container", CID), ("network", "owned-net"), ("volume", "owned-vol"),

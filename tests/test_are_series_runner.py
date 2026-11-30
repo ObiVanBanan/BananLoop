@@ -15,6 +15,7 @@ from benchmarks.autoresearchexam.series_runner import (
     MAX_ITERATIONS,
     MAX_SECONDS,
     build_command,
+    inspect_harbor_result,
     load_selection,
     validate_prepared_job,
 )
@@ -328,3 +329,35 @@ def test_unknown_public_submission_is_terminal_and_never_replayed(tmp_path):
     assert first["tasks"][1]["status"] == "COMPLETED"
     runner.run()
     assert len(calls) == 2
+
+
+def test_readonly_optimizer_timeout_reason_survives_harbor_receipt(tmp_path):
+    job_dir = tmp_path / "job"
+    trial_dir = job_dir / "trial"
+    trial_dir.mkdir(parents=True)
+    (job_dir / "result.json").write_text(json.dumps({
+        "id": "job", "finished_at": "2026-11-30T00:00:00Z",
+        "n_total_trials": 1,
+        "stats": {"n_completed_trials": 1, "n_errored_trials": 0,
+                  "n_running_trials": 0, "n_pending_trials": 0,
+                  "n_cancelled_trials": 0, "n_retries": 0},
+    }))
+    (trial_dir / "result.json").write_text(json.dumps({
+        "id": "trial", "task_id": {"path": "/overlay/task"},
+        "finished_at": "2026-11-30T00:00:00Z", "exception_info": None,
+        "agent_result": {"metadata": {"bananloop_are": {
+            "task_id": "task", "status": "RUN_FAILED",
+            "evaluator_stop": {"dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+                               "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH"},
+            "termination_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+        }}},
+    }))
+    receipt = inspect_harbor_result(
+        job_dir, task_id="task", overlay_path="/overlay/task", record_failed_run=True,
+    )
+    assert receipt["bananloop_status"] == "RUN_FAILED"
+    assert receipt["evaluator_stop"] == {
+        "dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+        "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+    }
+    assert receipt["termination_reason"] == "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH"

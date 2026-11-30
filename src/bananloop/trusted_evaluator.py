@@ -54,16 +54,25 @@ class TrustedEvaluatorError(RuntimeError):
     """Trusted evaluator input, execution, or result failed closed."""
 
 
+class EvaluatorDispatchNotStarted(TrustedEvaluatorError):
+    """A bounded evaluator refused before any external evaluator dispatch."""
+
+
 class TrustedPublicEvaluatorFailure(TrustedEvaluatorError):
     """A fixed public evaluator failure code safe for owner-facing diagnostics."""
 
-    ALLOWED_FAILURE_DETAILS = frozenset({"PUBLIC_DEV_CANDIDATE_TIMEOUT"})
+    ALLOWED_FAILURE_DETAILS = frozenset({
+        "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+        "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
+        "PUBLIC_DEV_CLEANUP_UNVERIFIED",
+    })
 
-    def __init__(self, failure_detail: str):
+    def __init__(self, failure_detail: str, *, cleanup_receipt: dict[str, Any] | None = None):
         if failure_detail not in self.ALLOWED_FAILURE_DETAILS:
             raise ValueError("public evaluator failure detail is not allowlisted")
         super().__init__("public evaluator failed")
         self.failure_detail = failure_detail
+        self.cleanup_receipt = cleanup_receipt
 
 
 class EvaluatorBudgetProofV1(BaseModel):
@@ -891,16 +900,33 @@ class TrustedEvaluatorAdapter:
             candidate_files = self._snapshot_files(
                 spec, protocol.source_snapshot_id, request["candidate_snapshot_id"],
             )
-            # Once marked dispatched, failures conservatively retain the call
-            # as UNKNOWN because Core cannot prove whether evaluator code ran.
-            self.queue.mark_dispatched(job_id, worker_id, fence)
+            # Some trusted backends can identify the exact external-dispatch
+            # boundary. Keep deadline refusals before it leased/cancellable;
+            # after it, failures remain UNKNOWN as before.
+            checkpointed = getattr(self.runner, "supports_dispatch_checkpoint", False) is True
+            dispatched = False
+
+            def mark_external_dispatch() -> None:
+                nonlocal dispatched
+                if dispatched:
+                    return
+                self.queue.mark_dispatched(job_id, worker_id, fence)
+                dispatched = True
+
+            if not checkpointed:
+                mark_external_dispatch()
+            run_kwargs = {}
+            if checkpointed:
+                run_kwargs["before_external_dispatch"] = mark_external_dispatch
             execution = self.runner.run(
                 protocol=protocol, approval_digest=reference.approval_digest,
                 campaign_id=self.campaign_id, spec_hash=spec.approved_hash(),
                 candidate_snapshot_id=request["candidate_snapshot_id"],
                 candidate_files=candidate_files, evaluator_bundle=bundle,
-                tier=tier, tier_manifest=manifest_bytes, case_inputs=inputs,
+                tier=tier, tier_manifest=manifest_bytes, case_inputs=inputs, **run_kwargs,
             )
+            if checkpointed and not dispatched:
+                raise TrustedEvaluatorError("trusted runner returned without an external dispatch checkpoint")
             self._retain_private_outputs(execution.artifacts, execution.private_result_bytes,
                                          execution.result_digest)
             result_payload = {
@@ -940,7 +966,24 @@ class TrustedEvaluatorAdapter:
             # A failure after dispatch is an unknown evaluator spend and must
             # retain its reservation for authoritative reconciliation.
             try:
-                reason = "trusted evaluator execution failed"
+                if isinstance(exc, EvaluatorDispatchNotStarted) and not dispatched:
+                    reason = "EVALUATOR_REFUSED_BEFORE_DISPATCH; no evaluator call or usage occurred"
+                elif (isinstance(exc, TrustedPublicEvaluatorFailure)
+                      and getattr(exc, "failure_detail", None) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"):
+                    reason = "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH; score and usage are UNKNOWN"
+                elif (isinstance(exc, TrustedPublicEvaluatorFailure)
+                      and getattr(exc, "failure_detail", None) in {
+                          "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
+                          "PUBLIC_DEV_CLEANUP_UNVERIFIED",
+                      }):
+                    reason = (
+                        f"{exc.failure_detail}_AFTER_DISPATCH; "
+                        "score and usage are UNKNOWN"
+                    )
+                elif dispatched:
+                    reason = "TRUSTED_EVALUATOR_FAILURE_AFTER_DISPATCH; score and usage are UNKNOWN"
+                else:
+                    reason = "TRUSTED_EVALUATOR_FAILURE_BEFORE_DISPATCH"
                 site = safe_failure_site(exc)
                 if site is not None:
                     reason += f" at {site}"

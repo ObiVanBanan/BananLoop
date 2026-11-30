@@ -5,6 +5,7 @@ import math
 import os
 import re
 import select
+import signal
 import subprocess
 import tempfile
 import time
@@ -29,13 +30,24 @@ class PublicDevkitError(RuntimeError):
 class PublicDevkitTimeoutError(PublicDevkitError):
     """The bounded public DEV process exceeded its assigned execution budget."""
 
-    def __init__(self):
+    def __init__(self, message: str = "public ARE DEV container timed out", *, cleanup_receipt: dict[str, Any] | None = None):
         self.safe_category = "public_dev_timeout"
-        super().__init__("public ARE DEV container timed out")
+        self.cleanup_receipt = cleanup_receipt
+        super().__init__(message)
 
 
 class PublicDevkitDispatchExpired(PublicDevkitError):
     """The execution budget expired before a Docker process was dispatched."""
+
+
+class PublicDevkitCleanupError(PublicDevkitError):
+    """The evaluator stopped without proof that its workload is isolated."""
+
+    def __init__(self, message: str, *, timeout_observed: bool = False):
+        super().__init__(message)
+        # A safe, closed vocabulary fact for the trusted adapter.  Do not keep
+        # exception text, candidate data, or container output here.
+        self.timeout_observed = timeout_observed
 
 
 def run_public_devkit(
@@ -152,6 +164,7 @@ def _run_bounded_container(
     deadline = (float(execution_deadline) if execution_deadline is not None
                 else time.monotonic() + timeout_seconds)
     fd = process.stdout.fileno()
+    nonzero_exit = False
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -176,31 +189,77 @@ def _run_bounded_container(
         except subprocess.TimeoutExpired:
             raise PublicDevkitTimeoutError() from None
         if returncode != 0:
-            _stop_container(docker_binary, container_name)
-            return None
+            nonzero_exit = True
+        else:
+            try:
+                result = output.decode("utf-8")
+            except UnicodeDecodeError:
+                raise PublicDevkitError("public ARE DEV output is not UTF-8") from None
+    except BaseException as exc:
+        # Attempt both containment cleanup operations even if the first one
+        # fails.  A Docker CLI stop/remove error must not skip killing/reaping
+        # the local process group.
+        timeout_observed = isinstance(exc, PublicDevkitTimeoutError)
+        container_absent = False
         try:
-            return output.decode("utf-8")
-        except UnicodeDecodeError:
-            raise PublicDevkitError("public ARE DEV output is not UTF-8") from None
-    except BaseException:
-        _stop_container(docker_binary, container_name)
+            container_receipt = _stop_container(docker_binary, container_name)
+            container_absent = container_receipt.get("container_absent") is True
+        except Exception:
+            container_receipt = None
         try:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=2)
-        except OSError:
-            pass
+            process_group_absent = _stop_evaluator_process_group(process)
+        except Exception:
+            process_group_absent = False
+        if not container_absent or not process_group_absent:
+            raise PublicDevkitCleanupError(
+                "public DEV cleanup could not be verified",
+                timeout_observed=timeout_observed,
+            ) from None
+        if isinstance(exc, PublicDevkitTimeoutError):
+            exc.cleanup_receipt = {
+                "status": "VERIFIED_STOPPED",
+                "container_absent": True,
+                "evaluator_process_group_absent": True,
+                "candidate_mount_readonly": True,
+            }
         raise
     finally:
         process.stdout.close()
 
+    if nonzero_exit:
+        # Docker can exit nonzero after leaving a same-session helper behind.
+        # The process was launched in a private session, so this group is
+        # bounded to this evaluator invocation and safe to terminate here.
+        container_absent = False
+        try:
+            receipt = _stop_container(docker_binary, container_name)
+            container_absent = receipt.get("container_absent") is True
+        except Exception:
+            pass
+        try:
+            process_group_absent = _stop_evaluator_process_group(process)
+        except Exception:
+            process_group_absent = False
+        if not container_absent or not process_group_absent:
+            raise PublicDevkitCleanupError(
+                "public DEV cleanup could not be verified",
+                timeout_observed=False,
+            )
+        return None
+    try:
+        process_group_absent = _stop_evaluator_process_group(process)
+    except Exception:
+        process_group_absent = False
+    if not process_group_absent:
+        raise PublicDevkitCleanupError(
+            "public DEV cleanup could not be verified",
+            timeout_observed=False,
+        )
+    return result
 
-def _stop_container(docker_binary: str, container_name: str) -> None:
-    """Best-effort bounded kill/remove; timeout never leaves a running job."""
+
+def _stop_container(docker_binary: str, container_name: str) -> dict[str, Any]:
+    """Stop/remove the named container and verify it is absent."""
     for args in (("kill", container_name), ("rm", "-f", container_name)):
         try:
             subprocess.run(
@@ -208,4 +267,60 @@ def _stop_container(docker_binary: str, container_name: str) -> None:
                 stderr=subprocess.DEVNULL, timeout=10, check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
-            continue
+            raise PublicDevkitCleanupError(
+                "public DEV container stop/remove command did not finish",
+            ) from None
+    try:
+        inspected = subprocess.run(
+            [docker_binary, "ps", "-aq", "--filter", f"name=^/{container_name}$"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise PublicDevkitCleanupError(
+            "public DEV container absence could not be verified",
+        ) from None
+    if inspected.returncode != 0 or inspected.stdout.strip():
+        raise PublicDevkitCleanupError(
+            "public DEV container remains or its absence is unknown",
+        )
+    return {"container_absent": True}
+
+
+def _stop_evaluator_process_group(process: subprocess.Popen[Any]) -> bool:
+    """Kill the private docker-client session and verify the process group is gone."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    try:
+        process.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        return False
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        time.sleep(0.01)
+    try:
+        os.killpg(process.pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False

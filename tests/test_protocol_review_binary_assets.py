@@ -156,6 +156,11 @@ def test_newton_scope_proof_checks_public_dev_without_revealing_inputs(tmp_path)
             proposal_digest='b'*64,source_job_id='job',source_node_id='node',source_output_digest='c'*64)
         review=_build_protocol_review_material(proposal,published_artifact_root=published,allowed_artifact_digests=allowed)
         assert review['tier_manifest_summaries'][0]['newton_public_dev_matches_registered_backend_scope'] is expected
+        errors = review['sandbox_contract']['evaluator_failure_semantics']
+        assert 'no evaluator call or score' in errors['pre_dispatch_refusal']
+        assert 'no score' in errors['post_dispatch_failure'] and 'UNKNOWN' in errors['post_dispatch_failure']
+        assert 'not automatically retried' in errors['unknown_replay']
+        assert 'completed typed execution' in errors['score_eligibility']
         inventory = review['evaluator_bundle_review']['newton_registered_backend_entry_check']
         assert inventory['exact_entry_set_match'] is False
         assert 'sketched_newton_runner.py' in inventory['missing_entries']

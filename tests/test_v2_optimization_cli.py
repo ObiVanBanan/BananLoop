@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from bananloop.trusted_evaluator import TrustedEvaluatorError, TrustedPublicEvaluatorFailure
+from bananloop.trusted_evaluator import (
+    EvaluatorDispatchNotStarted, TrustedEvaluatorError, TrustedPublicEvaluatorFailure,
+)
 from bananloop.v2_optimization_cli import (
     _aggregate_successful_request_usage, _call_allowance_exhausted,
     _initial_optimization_task_nodes,
     _attach_request_usage,
+    _evaluator_stop_evidence,
     _public_evaluator_failure_detail,
 )
 from bananloop.v2_optimization_runtime import (
@@ -49,6 +52,24 @@ def test_successful_request_usage_fails_closed_for_incomplete_or_cached_history(
     assert _aggregate_successful_request_usage(partial, spent=1) == "UNKNOWN"
     assert _aggregate_successful_request_usage(cached, spent=1) == "UNKNOWN"
     assert _aggregate_successful_request_usage({"optimizer": []}, spent=0) == "UNKNOWN"
+
+
+def test_completed_invalid_json_usage_is_known_but_other_unknowns_stay_unknown():
+    from bananloop.v2_optimization_cli import _request_usage_summary
+
+    history = {"optimizer": [{
+        "request_id": "resp-invalid-json", "status": "COMPLETED_INVALID_OUTPUT",
+        "dispatched": True,
+        "usage": {"input_tokens": 2079, "output_tokens": 880, "total_tokens": 2959},
+    }]}
+    summary = _request_usage_summary(history, spent=1)
+    assert summary["complete"] is True
+    assert summary["unknown_usage_requests"] == 0
+    assert summary["known_usage"] == {
+        "input_tokens": 2079, "output_tokens": 880, "total_tokens": 2959,
+    }
+    history["optimizer"][0]["usage"] = "UNKNOWN"
+    assert _request_usage_summary(history, spent=1)["complete"] is False
 
 
 def test_resume_task_detection_ignores_completed_candidate_nodes():
@@ -179,3 +200,18 @@ def test_time_only_finite_compatibility_ceiling_does_not_stop_provider_dispatch(
     assert _call_allowance_exhausted(
         benchmark_time_only=False, spent=1000, approved_calls=1000,
     ) is True
+
+
+def test_evaluator_stop_evidence_distinguishes_dispatched_timeout_from_refusal():
+    timeout = TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT")
+    assert _evaluator_stop_evidence(timeout) == {
+        "dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+        "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+    }
+    refusal = RuntimeError("wrapped pre-dispatch refusal")
+    refusal.__cause__ = EvaluatorDispatchNotStarted("deadline cleanup reserve")
+    assert _evaluator_stop_evidence(refusal) == {
+        "dispatch_state": "NOT_DISPATCHED",
+        "outcome": "CANCELLED_WITHOUT_EVALUATOR_USAGE",
+        "stop_reason": "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+    }

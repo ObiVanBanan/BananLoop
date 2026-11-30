@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
+import time
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Union
 
@@ -190,6 +192,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _admission_epoch_now() -> float:
+    return time.time()
+
+
 def _has_verified_completion(payload_json: str) -> bool:
     try:
         evidence = json.loads(payload_json).get("completion_evidence")
@@ -298,6 +304,40 @@ class GraphRepository:
         ).fetchone()
         return json.loads(row[0]) if row is not None else None
 
+    def set_admission_deadline(self, campaign_id: str, deadline_epoch: float) -> None:
+        """Persist an immutable deadline enforced by graph mutation itself."""
+        if (not isinstance(campaign_id, str) or not campaign_id or len(campaign_id) > 200
+                or isinstance(deadline_epoch, bool) or not isinstance(deadline_epoch, (int, float))
+                or not math.isfinite(deadline_epoch) or deadline_epoch <= 0):
+            raise GraphStoreError("campaign admission deadline is invalid")
+        if self.campaign_id not in (None, campaign_id):
+            raise GraphStoreError("graph admission deadline campaign scope mismatch")
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute("CREATE TABLE IF NOT EXISTS graph_admission_deadlines ("
+                              "campaign_id TEXT PRIMARY KEY, deadline_epoch REAL NOT NULL, "
+                              "created_at TEXT NOT NULL)")
+            self.conn.execute("CREATE TRIGGER IF NOT EXISTS graph_admission_deadlines_no_update "
+                              "BEFORE UPDATE ON graph_admission_deadlines BEGIN "
+                              "SELECT RAISE(ABORT,'graph admission deadline is immutable'); END")
+            self.conn.execute("CREATE TRIGGER IF NOT EXISTS graph_admission_deadlines_no_delete "
+                              "BEFORE DELETE ON graph_admission_deadlines BEGIN "
+                              "SELECT RAISE(ABORT,'graph admission deadline is immutable'); END")
+            row = self.conn.execute(
+                "SELECT deadline_epoch FROM graph_admission_deadlines WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()
+            if row is not None and float(row[0]) != float(deadline_epoch):
+                raise GraphStoreError("campaign admission deadline cannot be extended or changed")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO graph_admission_deadlines VALUES(?,?,?)",
+                (campaign_id, float(deadline_epoch), _now()),
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
     def mutate(self, request: MutateGraph | dict[str, Any] | str) -> dict[str, Any]:
         if not isinstance(request, MutateGraph):
             request = MutateGraph.from_document(request)
@@ -315,6 +355,26 @@ class GraphRepository:
                     raise GraphIdempotencyConflict("idempotency key was reused with different content")
                 self.conn.commit()
                 return json.loads(replay["response_json"])
+
+            adds_node = any(isinstance(change, AddNode) for change in request.changes)
+            campaign_id = self.campaign_id
+            if adds_node and campaign_id is not None:
+                deadline_row = self.conn.execute(
+                    "SELECT deadline_epoch FROM graph_admission_deadlines WHERE campaign_id=?",
+                    (campaign_id,),
+                ).fetchone() if self.conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_admission_deadlines'"
+                ).fetchone() is not None else None
+                if deadline_row is not None and _admission_epoch_now() >= float(deadline_row[0]):
+                    raise GraphStoreError("graph node admission is closed at the campaign deadline")
+            elif adds_node and self.conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_admission_deadlines'"
+            ).fetchone() is not None:
+                deadlines = self.conn.execute(
+                    "SELECT COUNT(*) FROM graph_admission_deadlines"
+                ).fetchone()[0]
+                if deadlines:
+                    raise GraphStoreError("graph campaign binding is required for deadline admission")
 
             reused_id = self.conn.execute(
                 "SELECT idempotency_key,payload_hash FROM commands WHERE command_id=?",

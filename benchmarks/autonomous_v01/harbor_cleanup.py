@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import time
+from datetime import datetime, timezone
 from typing import Callable
 
 PROJECT_LABEL = "com.docker.compose.project"
@@ -45,6 +46,8 @@ def cleanup_arm_resources(
     run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     total_timeout: float = TOTAL_CLEANUP_SECONDS,
     stop_timeout: float = STOP_CLEANUP_SECONDS,
+    arm_deadline_epoch: float | None = None,
+    wall_clock: Callable[[], float] = time.time,
 ) -> dict[str, object]:
     """Stop and remove only Compose resources created under this arm's prefix.
 
@@ -56,6 +59,8 @@ def cleanup_arm_resources(
     Images and resources with any other project label are never changed.
     """
     started = time.monotonic()
+    started_at_epoch = wall_clock()
+    started_at_utc = datetime.fromtimestamp(started_at_epoch, timezone.utc).isoformat()
     if creators_quiescent is not True:
         return {"status": "UNKNOWN", "arm_id": arm_id, "found": [], "stopped": [],
                 "removed": [], "error": "Harbor/Compose creators are not proven quiescent"}
@@ -72,8 +77,14 @@ def cleanup_arm_resources(
                 "error": str(exc)}
     deadline = started + total_timeout
     stop_deadline = started + stop_timeout
+    stop_deadline_epoch = started_at_epoch + stop_timeout
+    if arm_deadline_epoch is not None:
+        stop_deadline_epoch = min(
+            stop_deadline_epoch, float(arm_deadline_epoch) + STOP_CLEANUP_SECONDS,
+        )
     found: list[dict[str, str]] = []
     stopped: list[str] = []
+    stopped_at: dict[str, str] = {}
     removed: list[dict[str, str]] = []
 
     def docker(*args: str, before: float = deadline) -> str:
@@ -155,6 +166,8 @@ def cleanup_arm_resources(
                         raise CleanupUnknown(f"container {object_id} is still running")
                     if object_id not in stopped:
                         stopped.append(object_id)
+                    stopped_at[object_id] = datetime.fromtimestamp(
+                        wall_clock(), timezone.utc).isoformat()
                 docker("rm", object_id)
                 removed_keys.add(("container", object_id))
                 removed.append({"kind": "container", "id": object_id})
@@ -192,6 +205,10 @@ def cleanup_arm_resources(
                 "removed": removed, "stop_timeout_seconds": stop_timeout,
                 "total_timeout_seconds": total_timeout,
                 "elapsed_seconds": round(time.monotonic() - started, 4),
+                "started_at_utc": started_at_utc,
+                "stop_deadline_epoch": stop_deadline_epoch,
+                "finished_at_utc": datetime.fromtimestamp(wall_clock(), timezone.utc).isoformat(),
+                "containers_confirmed_stopped_at_utc": stopped_at,
             }
         raise CleanupUnknown("cleanup deadline exceeded")
     except Exception as exc:
@@ -199,7 +216,11 @@ def cleanup_arm_resources(
                 "found": found, "stopped": stopped, "removed": removed,
                 "stop_timeout_seconds": stop_timeout, "total_timeout_seconds": total_timeout,
                 "error": str(exc) or type(exc).__name__,
-                "elapsed_seconds": round(time.monotonic() - started, 4)}
+                "elapsed_seconds": round(time.monotonic() - started, 4),
+                "started_at_utc": started_at_utc,
+                "stop_deadline_epoch": stop_deadline_epoch,
+                "finished_at_utc": datetime.fromtimestamp(wall_clock(), timezone.utc).isoformat(),
+                "containers_confirmed_stopped_at_utc": stopped_at}
 
 
 def cleanup_compose_project(

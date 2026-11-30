@@ -5,7 +5,7 @@ import hashlib
 from typing import Any
 
 from .graph_store import MutateGraph, TransitionNodePhase, TransitionNodeStatus
-from .trusted_evaluator import EvaluatorRunReceiptV1
+from .trusted_evaluator import EvaluatorRunReceiptV1, TrustedPublicEvaluatorFailure
 from .evaluator_verification import IntegrationVerifierReceiptV1, _safe_failure_detail
 from .champion_promotion import ChampionPromotionError, ChampionPromotionService
 
@@ -13,9 +13,11 @@ from .champion_promotion import ChampionPromotionError, ChampionPromotionService
 class OptimizationLifecycleError(RuntimeError):
     """A candidate cannot safely advance through the Optimization lifecycle."""
 
-    def __init__(self, message: str, *, failure_detail: str | None = None):
+    def __init__(self, message: str, *, failure_detail: str | None = None,
+                 unknown_attempt: dict[str, Any] | None = None):
         super().__init__(message)
         self.failure_detail = failure_detail
+        self.unknown_attempt = unknown_attempt
 
 
 class OptimizationAttemptCoordinator:
@@ -69,7 +71,57 @@ class OptimizationAttemptCoordinator:
         for job_id in job_ids:
             job = self.queue.get_job(job_id)
             if job.get("state") == "READY":
-                self.trusted_evaluator.run_one(job_id, worker_id=worker_id)
+                try:
+                    self.trusted_evaluator.run_one(job_id, worker_id=worker_id)
+                except Exception as exc:
+                    unknown_attempt = self._verified_unknown_timeout(
+                        job_id=job_id, candidate_node_id=node_id,
+                        candidate_snapshot_id=candidate_snapshot_id,
+                        error=exc,
+                    )
+                    if unknown_attempt is not None:
+                        related_jobs = []
+                        for sibling_id in job_ids:
+                            if sibling_id == job_id:
+                                continue
+                            sibling = self.queue.get_job(sibling_id)
+                            if sibling.get("state") == "READY":
+                                self.queue.cancel(
+                                    sibling_id,
+                                    reason="repeatability sibling stopped after prior evaluator UNKNOWN",
+                                )
+                                sibling = self.queue.get_job(sibling_id)
+                            if sibling.get("state") not in {"COMPLETED", "CANCELLED"}:
+                                raise OptimizationLifecycleError(
+                                    f"repeatability sibling {sibling_id!r} is {sibling.get('state')!r}; "
+                                    "UNKNOWN candidate cannot safely continue",
+                                ) from exc
+                            sibling_row = self.queue.conn.execute(
+                                "SELECT * FROM worker_jobs WHERE job_id=?", (sibling_id,),
+                            ).fetchone()
+                            sibling_reservations = self.queue._reservation_rows(sibling_row)
+                            for reservation in sibling_reservations:
+                                ledger_row = self.queue.conn.execute(
+                                    "SELECT * FROM budget_reservations WHERE reservation_id=?",
+                                    (reservation["reservation_id"],),
+                                ).fetchone()
+                                if ledger_row is not None:
+                                    reservation.update(dict(ledger_row))
+                            related_jobs.append({
+                                "job": {key: sibling.get(key) for key in (
+                                    "job_id", "campaign_id", "action_id", "state", "fence",
+                                    "request_hash", "request", "resource", "upper_bound",
+                                )},
+                                "events": self.queue.events(sibling_id),
+                                "reservations": sibling_reservations,
+                            })
+                        unknown_attempt["related_jobs"] = related_jobs
+                        raise OptimizationLifecycleError(
+                            "public evaluator timed out after dispatch; candidate outcome remains UNKNOWN",
+                            failure_detail="PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+                            unknown_attempt=unknown_attempt,
+                        ) from exc
+                    raise
             elif job.get("state") != "COMPLETED":
                 # DISPATCHED/UNKNOWN can represent already-spent work. Do not
                 # silently dispatch again or treat an uncertain run as a pass.
@@ -112,6 +164,52 @@ class OptimizationAttemptCoordinator:
             evidence_refs=(receipt_ref,),
         ))
         return receipt
+
+    def _verified_unknown_timeout(self, *, job_id: str, candidate_node_id: str,
+                                  candidate_snapshot_id: str,
+                                  error: BaseException) -> dict[str, Any] | None:
+        seen: set[int] = set()
+        current: BaseException | None = error
+        cleanup_receipt = None
+        typed_timeout = False
+        while current is not None and id(current) not in seen:
+            seen.add(id(current))
+            if (isinstance(current, TrustedPublicEvaluatorFailure)
+                    and current.failure_detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT"):
+                typed_timeout = True
+                cleanup_receipt = current.cleanup_receipt
+            current = current.__cause__ or current.__context__
+        if not typed_timeout or not isinstance(cleanup_receipt, dict):
+            return None
+        if (cleanup_receipt.get("status") != "VERIFIED_STOPPED"
+                or cleanup_receipt.get("container_absent") is not True
+                or cleanup_receipt.get("evaluator_process_group_absent") is not True
+                or cleanup_receipt.get("candidate_mount_readonly") is not True):
+            return None
+        job = self.queue.get_job(job_id)
+        if (job.get("state") != "UNKNOWN"
+                or job.get("campaign_id") != self.graph.campaign_id
+                or job.get("resource") != "evaluator_calls"
+                or job.get("request", {}).get("candidate_snapshot_id") != candidate_snapshot_id
+                or self.queue.conn.execute(
+                    "SELECT 1 FROM worker_results WHERE job_id=?", (job_id,),
+                ).fetchone() is not None):
+            return None
+        events = self.queue.events(job_id)
+        fence = int(job["fence"])
+        dispatched = any(event["event_type"] == "JOB_DISPATCHED"
+                         and int(event["fence"]) == fence for event in events)
+        unknown = [event for event in events if event["event_type"] == "JOB_UNKNOWN"
+                   and int(event["fence"]) == fence]
+        if not dispatched or not unknown or "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH" not in \
+                unknown[-1]["payload"].get("reason", ""):
+            return None
+        return {
+            "campaign_id": self.graph.campaign_id, "job_id": job_id,
+            "fence": fence, "candidate_node_id": candidate_node_id,
+            "candidate_snapshot_id": candidate_snapshot_id,
+            "events": events, "cleanup_receipt": cleanup_receipt,
+        }
 
     def verify_candidate(
         self, *, node_id: str, baseline_run_receipt_digest: str,

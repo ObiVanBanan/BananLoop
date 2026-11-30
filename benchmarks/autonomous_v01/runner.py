@@ -9,8 +9,9 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import json
 import inspect
+import io
+import json
 import os
 import random
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +43,62 @@ from benchmarks.autonomous_v01.arm_watchdog import (
 
 CATALOGUE = Path(__file__).with_name("task-catalogue.json")
 SOURCE_ACCESS_DECLARATION = Path(__file__).with_name("source-access-declaration.json")
+
+
+def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str]]:
+    """Inventory candidate output without following symlinks.
+
+    Shared by artifact production and read-only provenance diagnosis so both
+    agree on the complete regular-file set and safety limits.
+    """
+    root = Path(root)
+    # A missing output directory means the worker produced no deliverable. Keep
+    # that distinct from an unsafe root (symlink/non-directory), which remains
+    # an invalid archive input.
+    if not root.exists() and not root.is_symlink():
+        return [], []
+    if root.is_symlink() or not root.is_dir():
+        return [], ["output_root_missing_or_unsafe"]
+    files: list[tuple[Path, str]] = []
+    violations: list[str] = []
+    entries_seen = 0
+    total_bytes = 0
+
+    def visit(directory: Path) -> None:
+        nonlocal entries_seen, total_bytes
+        try:
+            entries = sorted(os.scandir(directory), key=lambda item: item.name)
+        except OSError:
+            violations.append(f"unreadable_directory:{directory.relative_to(root).as_posix()}")
+            return
+        for entry in entries:
+            entries_seen += 1
+            rel = Path(entry.path).relative_to(root).as_posix()
+            if entries_seen > 256:
+                violations.append("too_many_output_entries")
+                return
+            if "\\" in rel:
+                violations.append(f"unsafe_path:{rel}")
+                continue
+            try:
+                metadata = entry.stat(follow_symlinks=False)
+            except OSError:
+                violations.append(f"unreadable:{rel}")
+                continue
+            if stat.S_ISLNK(metadata.st_mode):
+                violations.append(f"symlink:{rel}")
+            elif stat.S_ISDIR(metadata.st_mode):
+                visit(Path(entry.path))
+            elif not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                violations.append(f"nonregular_or_hardlinked:{rel}")
+            elif metadata.st_size > 64_000_000 or total_bytes + metadata.st_size > 128_000_000:
+                violations.append(f"oversized:{rel}")
+            else:
+                files.append((Path(entry.path), rel))
+                total_bytes += metadata.st_size
+
+    visit(root)
+    return files, violations
 HARBOR_BINARY = Path("/home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor")
 EXPECTED_TASK_COUNT = 12
 TASK_IDS = (
@@ -174,6 +232,27 @@ def _read_protocol_review_attestation(descriptor: dict[str, Any]) -> bytes | Non
     return raw
 
 
+def _validate_fixture_runtime_sources(adapter_id: str, fixture: dict[str, Any]) -> None:
+    """Reject pinned fixtures whose bundled runtime code is stale for this checkout."""
+    if adapter_id != "sketched-newton-public-v1":
+        return
+    from benchmarks.autoresearchexam.sketched_newton_runner import _RUNTIME_FILES
+
+    try:
+        encoded = fixture["evaluator_bundle_base64"]
+        if not isinstance(encoded, str):
+            raise ValueError
+        bundle = base64.b64decode(encoded, validate=True)
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            for name, source_path in _RUNTIME_FILES.items():
+                if archive.read(name) != source_path.read_bytes():
+                    raise ValueError
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        raise ValueError(
+            "evaluator fixture bundle runtime sources differ from this checkout; rebuild the fixture",
+        ) from None
+
+
 def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, Any]]) -> list[str]:
     """Verify per-task source, fixture, overlay, and launch pins without running them."""
     from benchmarks.autoresearchexam.prepare_safe_harbor_task import validate_local_public_dev_overlay
@@ -214,6 +293,7 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
             if (not fixture.is_file() or fixture.is_symlink()
                     or hashlib.sha256(fixture.read_bytes()).hexdigest() != descriptor.get("fixture_sha256")):
                 raise ValueError("evaluator fixture is missing or its SHA differs from descriptor")
+            _validate_fixture_runtime_sources(adapter.get("adapter_id", ""), read_json(fixture))
             if (not overlay.is_dir() or not overlay_task.is_file() or overlay_task.is_symlink()
                     or hashlib.sha256(overlay_task.read_bytes()).hexdigest()
                     != descriptor.get("overlay_task_sha256")):
@@ -1143,19 +1223,10 @@ class CodexDirectBackend:
         target.mkdir(mode=0o700)
         entry_exists = False
         files: list[dict[str, Any]] = []
-        violations: list[str] = []
+        source_files, violations = inventory_output_files(output_dir)
         total_bytes = 0
-        source_files = sorted(output_dir.rglob("*")) if output_dir.is_dir() else []
-        if len(source_files) > 256:
-            violations.append("too_many_output_entries")
-            source_files = source_files[:256]
-        for path in source_files:
-            if path.is_dir() and not path.is_symlink():
-                continue
-            rel = path.relative_to(output_dir)
-            if path.is_symlink():
-                violations.append(f"symlink:{rel.as_posix()}")
-                continue
+        for path, relative_path in source_files:
+            rel = Path(relative_path)
             try:
                 metadata = path.stat(follow_symlinks=False)
             except OSError:
@@ -1914,6 +1985,17 @@ class BananLoopFullBackend:
         if status in {"COMPLETED", "DEADLINE_FINALIZED"} and final_artifact["status"] != "CAPTURED":
             status = "FAILED"
         return {"status": status, "exploration_status": explore_report.get("status"),
+                "termination_reason": (
+                    bridge_receipt.get("termination_reason")
+                    if isinstance(bridge_receipt, dict) else None
+                ),
+                "evaluator_stop": (
+                    bridge_receipt.get("evaluator_stop")
+                    if isinstance(bridge_receipt, dict) else None
+                ),
+                "deadline_reached": status in {
+                    "DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION", "TIMED_OUT",
+                },
                 "model_turns_observed": observed_calls + optimization_calls,
                 "usage_unknown": usage_unknown,
                 "optimization_returncode": harbor_return, "deadline_epoch": deadline_epoch,

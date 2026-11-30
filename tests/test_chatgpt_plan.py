@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import time
 from urllib.parse import parse_qs, urlparse
@@ -19,6 +20,10 @@ from bananloop.chatgpt_responses import (
     ChatGPTPlanResearcher, ChatGPTPlanOptimizer, ChatGPTPlanIntegrationVerifier,
     ChatGPTPlanProtocolVerifier, ChatGPTPlanResponseError, CompletedInvalidModelResponse, INSTRUCTIONS,
     collect_completed, _event_stream,
+)
+from bananloop.provider_observability import (
+    ProviderDispatchDeadlineExpired, check_provider_dispatch_deadline,
+    record_local_http_invocation, record_provider_dispatch,
 )
 
 
@@ -408,12 +413,13 @@ def test_provider_call_observer_preserves_receipt_without_model_text(tmp_path):
               "available_research_memory": []}
     researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
                prompt_digest="a" * 64, max_model_tokens=100)
-    assert receipts == [{"request_id": "resp_mock", "status": "COMPLETED",
-                         "dispatched": True,
-                         "usage": {"input_tokens": 9, "output_tokens": 3},
-                         "response_sha256": hashlib.sha256(
-                             b'{"next_experiment":"repeat","artifact_text":{"note.txt":"proof"}}'
-                         ).hexdigest()}]
+    assert len(receipts) == 1
+    assert receipts[0] == {"request_id": "resp_mock", "dispatch_id": researcher.last_dispatch_id,
+                           "status": "COMPLETED", "dispatched": True,
+                           "usage": {"input_tokens": 9, "output_tokens": 3},
+                           "response_sha256": hashlib.sha256(
+                               b'{"next_experiment":"repeat","artifact_text":{"note.txt":"proof"}}'
+                           ).hexdigest()}
     assert "repeat" not in json.dumps(receipts)
 
 
@@ -433,13 +439,168 @@ def test_provider_call_observer_records_completed_response_before_schema_failure
     with pytest.raises(CompletedInvalidModelResponse) as caught:
         researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
                    prompt_digest="a" * 64, max_model_tokens=100)
-    assert receipts == [{"request_id": "resp_mock", "status": "COMPLETED_INVALID_OUTPUT",
-                         "dispatched": True, "usage": {"input_tokens": 4},
+    assert receipts == [{"request_id": "resp_mock", "dispatch_id": researcher.last_dispatch_id,
+                         "status": "COMPLETED_INVALID_OUTPUT", "dispatched": True,
+                         "usage": {"input_tokens": 4},
                          "response_sha256": hashlib.sha256(b"[]").hexdigest()}]
     assert caught.value.request_id == "resp_mock"
     assert caught.value.usage == {"input_tokens": 4}
     assert caught.value.response_sha256 == hashlib.sha256(b"[]").hexdigest()
     assert researcher.last_status == "COMPLETED_INVALID_OUTPUT"
+
+
+def test_durable_dispatch_observer_runs_before_http_request_and_correlates_receipt(tmp_path):
+    auth, _ = _auth(tmp_path)
+    _connect(auth)
+    ordering = []
+    conn = FakeConnection(_finished())
+    original_request = conn.request
+    database = tmp_path / "campaign.sqlite3"
+    with sqlite3.connect(database) as conn_db:
+        conn_db.execute("CREATE TABLE events(event_type TEXT,payload_json TEXT,created_at TEXT)")
+
+    def request(*args, **kwargs):
+        assert ordering and ordering[0]["dispatch_id"]
+        assert ordering[0]["model"] == "gpt-6-luna"
+        with sqlite3.connect(database) as conn_db:
+            assert conn_db.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type='V2_LOCAL_HTTP_REQUEST_INVOKED'"
+            ).fetchone()[0] == 1
+        ordering.append("http_request")
+        return original_request(*args, **kwargs)
+
+    conn.request = request
+    receipts = []
+    researcher = ChatGPTPlanResearcher(
+        auth, approved_model="gpt-6-luna", transport_factory=lambda *args, **kwargs: conn,
+        dispatch_observer=ordering.append, call_observer=receipts.append,
+        http_invocation_observer=lambda event: record_local_http_invocation(
+            database, event, deadline_epoch=time.time() + 60,
+        ),
+    )
+    public = {"protocol": "rpdi13r-researcher-one-shot-v1",
+              "role_context": {"public_task": "investigate"},
+              "visible_documents": {"README.md": "hello"}, "instruction": "test",
+              "available_research_memory": []}
+    researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
+               prompt_digest="a" * 64, max_model_tokens=100)
+    assert ordering[1] == "http_request"
+    assert receipts[0]["dispatch_id"] == ordering[0]["dispatch_id"]
+    with sqlite3.connect(database) as conn_db:
+        invocation = json.loads(conn_db.execute(
+            "SELECT payload_json FROM events WHERE event_type='V2_LOCAL_HTTP_REQUEST_INVOKED'"
+        ).fetchone()[0])
+    assert invocation["dispatch_id"] == receipts[0]["dispatch_id"]
+    assert invocation["local_http_invoked_at_epoch"] < invocation["task_deadline_epoch"]
+
+
+def test_dispatch_observer_failure_prevents_http_request(tmp_path):
+    auth, _ = _auth(tmp_path)
+    _connect(auth)
+    conn = FakeConnection(_finished())
+    receipts = []
+
+    def unavailable(_event):
+        raise OSError("durable event store unavailable")
+
+    researcher = ChatGPTPlanResearcher(
+        auth, approved_model="gpt-6-luna", transport_factory=lambda *args, **kwargs: conn,
+        dispatch_observer=unavailable, call_observer=receipts.append,
+    )
+    public = {"protocol": "rpdi13r-researcher-one-shot-v1",
+              "role_context": {"public_task": "investigate"},
+              "visible_documents": {"README.md": "hello"}, "instruction": "test",
+              "available_research_memory": []}
+    with pytest.raises(OSError, match="durable event store unavailable"):
+        researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
+                   prompt_digest="a" * 64, max_model_tokens=100)
+    assert conn.sent == []
+    assert receipts[0]["dispatched"] is False
+    assert receipts[0]["dispatch_id"] is None
+
+
+def test_deadline_crossing_after_durable_admission_blocks_http_request(tmp_path, monkeypatch):
+    auth, _ = _auth(tmp_path)
+    _connect(auth)
+    database = tmp_path / "campaign.sqlite3"
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE events(event_type TEXT,payload_json TEXT,created_at TEXT)")
+    clock = [100.0]
+    deadline = 101.0
+    monkeypatch.setattr("bananloop.provider_observability.time.time", lambda: clock[0])
+    admitted = []
+
+    def observe(event):
+        record_provider_dispatch(database, event, deadline_epoch=deadline)
+        admitted.append(event)
+        # Adversarially model a slow COMMIT or process pause after the event.
+        clock[0] = deadline
+
+    conn = FakeConnection(_finished())
+    receipts = []
+    researcher = ChatGPTPlanResearcher(
+        auth, approved_model="gpt-6-luna", transport_factory=lambda *args, **kwargs: conn,
+        dispatch_observer=observe,
+        dispatch_guard=lambda: check_provider_dispatch_deadline(deadline),
+        call_observer=receipts.append,
+    )
+    public = {"protocol": "rpdi13r-researcher-one-shot-v1",
+              "role_context": {"public_task": "investigate"},
+              "visible_documents": {"README.md": "hello"}, "instruction": "test",
+              "available_research_memory": []}
+    with pytest.raises(ProviderDispatchDeadlineExpired, match="before provider HTTP"):
+        researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
+                   prompt_digest="a" * 64, max_model_tokens=100)
+    assert conn.sent == []
+    assert receipts[0]["dispatched"] is False
+    assert receipts[0]["dispatch_id"] == admitted[0]["dispatch_id"]
+    with sqlite3.connect(database) as conn_db:
+        event_type, payload = conn_db.execute(
+            "SELECT event_type,payload_json FROM events"
+        ).fetchone()
+    assert event_type == "V2_PROVIDER_DISPATCH_ADMITTED"
+    assert json.loads(payload)["admitted_at_epoch"] < deadline
+
+
+def test_deadline_crossing_after_final_guard_blocks_local_http_invocation(tmp_path, monkeypatch):
+    auth, _ = _auth(tmp_path)
+    _connect(auth)
+    database = tmp_path / "campaign.sqlite3"
+    with sqlite3.connect(database) as conn_db:
+        conn_db.execute("CREATE TABLE events(event_type TEXT,payload_json TEXT,created_at TEXT)")
+    clock = [200.0]
+    deadline = 201.0
+    monkeypatch.setattr("bananloop.provider_observability.time.time", lambda: clock[0])
+    conn = FakeConnection(_finished())
+    admissions = []
+    receipts = []
+
+    def pass_guard_then_pause():
+        check_provider_dispatch_deadline(deadline)
+        # Simulate descheduling after the gate but before entering request wrapper.
+        clock[0] = deadline
+
+    researcher = ChatGPTPlanResearcher(
+        auth, approved_model="gpt-6-luna", transport_factory=lambda *args, **kwargs: conn,
+        dispatch_observer=lambda event: admissions.append(event),
+        dispatch_guard=pass_guard_then_pause,
+        http_invocation_observer=lambda event: record_local_http_invocation(
+            database, event, deadline_epoch=deadline,
+        ),
+        call_observer=receipts.append,
+    )
+    public = {"protocol": "rpdi13r-researcher-one-shot-v1",
+              "role_context": {"public_task": "investigate"},
+              "visible_documents": {"README.md": "hello"}, "instruction": "test",
+              "available_research_memory": []}
+    with pytest.raises(ProviderDispatchDeadlineExpired, match="local HTTP request invocation"):
+        researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
+                   prompt_digest="a" * 64, max_model_tokens=100)
+    assert conn.sent == []
+    assert receipts[0]["dispatched"] is False
+    assert receipts[0]["dispatch_id"] == admissions[0]["dispatch_id"]
+    with sqlite3.connect(database) as conn_db:
+        assert conn_db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0
 
 
 def test_optimizer_siwc_protocol_is_pinned_and_tool_free(tmp_path):

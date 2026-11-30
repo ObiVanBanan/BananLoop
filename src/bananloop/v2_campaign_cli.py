@@ -32,6 +32,10 @@ from .evaluator_fixture import EvaluatorFixtureV1
 from .graph_store import GraphRepository
 from .migrations import create_v5_graph_schema
 from .registry import CampaignRegistry
+from .provider_observability import (
+    ProviderDispatchDeadlineExpired, check_provider_dispatch_deadline,
+    record_local_http_invocation, record_provider_dispatch,
+)
 from .roles import RoleDefinitionV1, RoleRegistryV1, TeamManifestAuthority
 from .capabilities import CapabilityPolicyV2
 from .v2_research_runtime import V2ResearchRuntime, V2RuntimeError, make_researcher_invoke
@@ -1019,6 +1023,9 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
                                        auth: ChatGPTPlanAuth, model: str, timeout_seconds: int,
                                        remaining_calls: int | None,
                                        call_observer: Any,
+                                       dispatch_observer: Any = None,
+                                       dispatch_guard: Any = None,
+                                       http_invocation_observer: Any = None,
                                        deadline_epoch: float | None = None,
                                        trusted_public_evidence_digests: tuple[str, ...] = ()) -> dict[str, Any]:
     """Recover proposal records and spend only the explicitly available verifier calls."""
@@ -1047,6 +1054,12 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
         auth, approved_model=model, timeout_seconds=timeout_seconds,
         call_observer=call_observer,
     )
+    if dispatch_observer is not None and hasattr(verifier, "dispatch_observer"):
+        verifier.dispatch_observer = dispatch_observer
+    if dispatch_guard is not None and hasattr(verifier, "dispatch_guard"):
+        verifier.dispatch_guard = dispatch_guard
+    if http_invocation_observer is not None and hasattr(verifier, "http_invocation_observer"):
+        verifier.http_invocation_observer = http_invocation_observer
     results: list[dict[str, Any]] = []
     used_calls = 0
     for proposal in authority.pending_proposals(campaign_id):
@@ -1447,6 +1460,40 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             call_history.append(recorded)
             _record_provider_call(database, recorded)
 
+        def observe_dispatch(role_id: str, deadline: float | None = None):
+            def record(receipt: dict[str, Any]) -> None:
+                recorded = {"attempt_id": attempt_id, "role_id": role_id, **receipt}
+                active_deadline = (runtime.adapter.campaign_deadline_epoch
+                                   if deadline is None else deadline)
+                try:
+                    record_provider_dispatch(
+                        database, recorded, deadline_epoch=active_deadline,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2CampaignCLIError(str(exc)) from exc
+            return record
+
+        def guard_dispatch(deadline: float | None = None) -> None:
+            active_deadline = (runtime.adapter.campaign_deadline_epoch
+                               if deadline is None else deadline)
+            try:
+                check_provider_dispatch_deadline(active_deadline)
+            except ProviderDispatchDeadlineExpired as exc:
+                raise V2CampaignCLIError(str(exc)) from exc
+
+        def observe_http_invocation(role_id: str, deadline: float | None = None):
+            def record(event: dict[str, Any]) -> None:
+                recorded = {"attempt_id": attempt_id, "role_id": role_id, **event}
+                active_deadline = (runtime.adapter.campaign_deadline_epoch
+                                   if deadline is None else deadline)
+                try:
+                    record_local_http_invocation(
+                        database, recorded, deadline_epoch=active_deadline,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2CampaignCLIError(str(exc)) from exc
+            return record
+
         # Core inserts this exact registered catalog after reading the frozen
         # Board Games task config; it is not worker-selected data.
         researcher = ChatGPTPlanResearcher(
@@ -1457,6 +1504,12 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 require_protocol_intent=fixture is not None,
             ),
         )
+        if hasattr(researcher, "dispatch_observer"):
+            researcher.dispatch_observer = observe_dispatch("researcher")
+        if hasattr(researcher, "dispatch_guard"):
+            researcher.dispatch_guard = guard_dispatch
+        if hasattr(researcher, "http_invocation_observer"):
+            researcher.http_invocation_observer = observe_http_invocation("researcher")
         try:
             researcher.check_model()
         except SIWCError as exc:
@@ -1476,6 +1529,13 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 model=args.model, timeout_seconds=args.timeout_seconds,
                 remaining_calls=None if benchmark_time_only else args.approve_up_to_calls,
                 call_observer=lambda receipt: observe_call("independent_verifier", receipt),
+                dispatch_observer=observe_dispatch(
+                    "independent_verifier", runtime.adapter.campaign_deadline_epoch,
+                ),
+                dispatch_guard=lambda: guard_dispatch(runtime.adapter.campaign_deadline_epoch),
+                http_invocation_observer=observe_http_invocation(
+                    "independent_verifier", runtime.adapter.campaign_deadline_epoch,
+                ),
                 deadline_epoch=runtime.adapter.campaign_deadline_epoch,
             )
             verifier_calls += int(reviews_before["calls_used"])
@@ -1531,6 +1591,13 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 remaining_calls=(None if benchmark_time_only else
                     max(0, args.approve_up_to_calls - verifier_calls - researcher_calls)),
                 call_observer=lambda receipt: observe_call("independent_verifier", receipt),
+                dispatch_observer=observe_dispatch(
+                    "independent_verifier", runtime.adapter.campaign_deadline_epoch,
+                ),
+                dispatch_guard=lambda: guard_dispatch(runtime.adapter.campaign_deadline_epoch),
+                http_invocation_observer=observe_http_invocation(
+                    "independent_verifier", runtime.adapter.campaign_deadline_epoch,
+                ),
                 deadline_epoch=runtime.adapter.campaign_deadline_epoch,
             )
             result["protocol_reviews"] = reviews_after["reviews"]

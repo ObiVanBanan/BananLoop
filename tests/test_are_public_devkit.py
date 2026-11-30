@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import subprocess
+import os
+import signal
+import sys
+from pathlib import Path
 
 import pytest
 
 from benchmarks.autoresearchexam.public_devkit import (
-    PublicDevkitDispatchExpired, PublicDevkitError, PublicDevkitTimeoutError, run_public_devkit,
+    PublicDevkitCleanupError, PublicDevkitDispatchExpired, PublicDevkitError, PublicDevkitTimeoutError,
+    run_public_devkit,
 )
 from benchmarks.autoresearchexam.public_devkit import _run_bounded_container
 
@@ -159,14 +164,264 @@ def test_dev_container_timeout_explicitly_kills_container_and_cli(monkeypatch):
     )
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
     )
-    with pytest.raises(PublicDevkitError, match="timed out"):
+    monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group", lambda p: (p.terminate(), p.wait(timeout=1), True)[-1])
+    with pytest.raises(PublicDevkitTimeoutError, match="timed out") as raised:
         _run_bounded_container(
             ["docker", "run"], docker_binary="docker", container_name="are-test",
             timeout_seconds=1,
         )
     assert stopped == [("docker", "are-test")]
+    assert "candidate" not in str(raised.value)
+    assert raised.value.cleanup_receipt["status"] == "VERIFIED_STOPPED"
+
+
+def test_timeout_cleanup_failure_still_stops_process_group_and_records_safe_cause(monkeypatch):
+    cleanup_calls = []
+
+    class FakeStdout:
+        def fileno(self):
+            return 95
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+    process = FakeProcess()
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.subprocess.Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.time.monotonic",
+        iter([10.0, 12.0]).__next__,
+    )
+
+    def fail_container_cleanup(*_args):
+        cleanup_calls.append("container")
+        raise PublicDevkitCleanupError("private docker output")
+
+    def stop_process_group(_process):
+        cleanup_calls.append("process_group")
+        return True
+
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container", fail_container_cleanup,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        stop_process_group,
+    )
+
+    with pytest.raises(PublicDevkitCleanupError) as raised:
+        _run_bounded_container(
+            ["docker", "run"], docker_binary="docker", container_name="are-test",
+            timeout_seconds=1,
+        )
+
+    assert raised.value.timeout_observed is True
+    assert cleanup_calls == ["container", "process_group"]
+    assert "private docker output" not in str(raised.value)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="private process sessions require POSIX")
+def test_nonzero_container_cli_exit_stops_same_session_descendant(tmp_path, monkeypatch):
+    pid_file = tmp_path / "child.pid"
+    detached_pid_file = tmp_path / "detached.pid"
+    child_source = "import time; time.sleep(60)"
+    parent_source = (
+        "import subprocess,sys; "
+        f"child=subprocess.Popen([sys.executable, '-c', {child_source!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid)); "
+        f"detached=subprocess.Popen([sys.executable, '-c', {child_source!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+        "start_new_session=True); "
+        f"open({str(detached_pid_file)!r}, 'w').write(str(detached.pid)); "
+        "sys.exit(23)"
+    )
+    stopped_containers = []
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda _docker, name: stopped_containers.append(name) or {"container_absent": True},
+    )
+
+    try:
+        result = _run_bounded_container(
+            [sys.executable, "-c", parent_source], docker_binary="docker",
+            container_name="are-nonzero-test", timeout_seconds=5,
+        )
+        child_pid = int(pid_file.read_text())
+        detached_pid = int(detached_pid_file.read_text())
+        assert result is None
+        assert stopped_containers == ["are-nonzero-test"]
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+        os.kill(detached_pid, 0)
+    finally:
+        if pid_file.exists():
+            try:
+                child_pid = int(pid_file.read_text())
+                os.killpg(os.getpgid(child_pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if detached_pid_file.exists():
+            try:
+                detached_pid = int(detached_pid_file.read_text())
+                os.killpg(os.getpgid(detached_pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="private process sessions require POSIX")
+def test_successful_container_cli_exit_cleans_same_group_and_preserves_output(tmp_path):
+    child_pid_file = tmp_path / "success-child.pid"
+    detached_pid_file = tmp_path / "success-detached.pid"
+    child_source = "import time; time.sleep(60)"
+    parent_source = (
+        "import subprocess,sys; "
+        "print('valid terminal output', flush=True); "
+        f"child=subprocess.Popen([sys.executable, '-c', {child_source!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(child_pid_file)!r}, 'w').write(str(child.pid)); "
+        f"detached=subprocess.Popen([sys.executable, '-c', {child_source!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+        "start_new_session=True); "
+        f"open({str(detached_pid_file)!r}, 'w').write(str(detached.pid))"
+    )
+
+    try:
+        result = _run_bounded_container(
+            [sys.executable, "-c", parent_source], docker_binary="docker",
+            container_name="are-success-test", timeout_seconds=5,
+        )
+        child_pid = int(child_pid_file.read_text())
+        detached_pid = int(detached_pid_file.read_text())
+        assert result == "valid terminal output\n"
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+        os.kill(detached_pid, 0)
+    finally:
+        for pid_file in (child_pid_file, detached_pid_file):
+            if not pid_file.exists():
+                continue
+            try:
+                pid = int(pid_file.read_text())
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+def test_success_result_is_rejected_when_process_group_absence_is_unknown(monkeypatch):
+    class FakeStdout:
+        def fileno(self):
+            return 96
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.subprocess.Popen",
+        lambda *_args, **_kwargs: FakeProcess(),
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.time.monotonic", lambda: 10.0,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.select.select",
+        lambda *_args, **_kwargs: ([96], [], []),
+    )
+    chunks = iter([b"valid terminal output\n", b""])
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.os.read", lambda *_args: next(chunks),
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        lambda _process: False,
+    )
+
+    with pytest.raises(PublicDevkitCleanupError) as raised:
+        _run_bounded_container(
+            ["docker", "run"], docker_binary="docker", container_name="are-test",
+            timeout_seconds=30,
+        )
+
+    assert raised.value.timeout_observed is False
+
+
+def test_dev_container_final_wait_timeout_is_typed_and_cleaned_up(monkeypatch):
+    stopped = []
+    waits = []
+
+    class FakeStdout:
+        def fileno(self):
+            return 93
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -15
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            if len(waits) == 1:
+                raise subprocess.TimeoutExpired(["docker", "run"], timeout)
+            return self.returncode
+
+        def kill(self):
+            self.returncode = -9
+
+    process = FakeProcess()
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.subprocess.Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.select.select",
+        lambda *_args, **_kwargs: ([93], [], []),
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.os.read", lambda *_args: b"",
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.time.monotonic", lambda: 10.0,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
+    )
+    monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group", lambda p: (p.terminate(), p.wait(timeout=1), True)[-1])
+
+    with pytest.raises(PublicDevkitTimeoutError, match="timed out") as raised:
+        _run_bounded_container(
+            ["docker", "run"], docker_binary="docker", container_name="are-test",
+            timeout_seconds=30,
+        )
+
+    assert str(raised.value) == "public ARE DEV container timed out"
+    assert stopped == [("docker", "are-test")]
+    assert process.returncode == -15
+    assert len(waits) == 2  # One final reap attempt, then cleanup reap after terminate.
 
 
 def test_dev_cli_wait_timeout_after_eof_is_typed_and_cleans_up(monkeypatch):
@@ -217,7 +472,11 @@ def test_dev_cli_wait_timeout_after_eof_is_typed_and_cleans_up(monkeypatch):
     )
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        lambda process: (process.terminate(), process.wait(timeout=1), True)[-1],
     )
 
     with pytest.raises(PublicDevkitError) as raised:
@@ -275,7 +534,11 @@ def test_absolute_deadline_near_boundary_launch_uses_only_remaining_time(monkeyp
     monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit.select.select", select_ready)
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        lambda process: (process.terminate(), process.wait(timeout=1), True)[-1],
     )
 
     with pytest.raises(PublicDevkitTimeoutError):
@@ -331,8 +594,9 @@ def test_dev_container_output_is_bounded_and_stopped(monkeypatch):
     )
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
     )
+    monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group", lambda p: (p.terminate(), p.wait(timeout=1), True)[-1])
     with pytest.raises(PublicDevkitError, match="output exceeded"):
         _run_bounded_container(
             ["docker", "run"], docker_binary="docker", container_name="are-test",
@@ -376,10 +640,16 @@ def test_dev_container_nonzero_exit_explicitly_stops_named_container(monkeypatch
     )
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
+    )
+    process_groups_stopped = []
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        lambda process: process_groups_stopped.append(process) or True,
     )
     assert _run_bounded_container(
         ["docker", "run"], docker_binary="docker", container_name="are-test",
         timeout_seconds=30,
     ) is None
     assert stopped == [("docker", "are-test")]
+    assert len(process_groups_stopped) == 1

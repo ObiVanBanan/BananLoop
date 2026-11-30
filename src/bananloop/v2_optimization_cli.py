@@ -28,7 +28,14 @@ from .roles import (
     TeamManifestAuthority, TeamRequestV1,
 )
 from .trusted_evaluator import (
-    TrustedEvaluatorAdapter, TrustedEvaluatorError, TrustedPublicEvaluatorFailure,
+    EvaluatorDispatchNotStarted, TrustedEvaluatorAdapter, TrustedEvaluatorError,
+    TrustedPublicEvaluatorFailure,
+)
+from .provider_observability import (
+    ProviderDispatchDeadlineExpired,
+    check_provider_dispatch_deadline,
+    record_local_http_invocation,
+    record_provider_dispatch as _record_provider_dispatch,
 )
 from .v2_optimization_runtime import (
     V2OptimizationError, V2OptimizationRuntime, _atomic_write_report,
@@ -103,7 +110,9 @@ def _request_usage_summary(
             seen.add(rid)
         dispatched += 1
         usage = record.get("usage")
-        if record.get("status") not in {"COMPLETED", "FAILED"} or not isinstance(usage, dict):
+        if record.get("status") not in {
+            "COMPLETED", "FAILED", "COMPLETED_INVALID_OUTPUT",
+        } or not isinstance(usage, dict):
             unknown += 1
             continue
         complete = True
@@ -197,6 +206,49 @@ def _public_evaluator_failure_detail(exc: BaseException) -> str | None:
             detail = getattr(current, "failure_detail", None)
             if detail in TrustedPublicEvaluatorFailure.ALLOWED_FAILURE_DETAILS:
                 return detail
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _evaluator_stop_evidence(exc: BaseException) -> dict[str, str] | None:
+    """Expose only typed dispatch/timeout facts, never infer them from text."""
+    detail = _public_evaluator_failure_detail(exc)
+    if detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT":
+        # The ARE runner raises this typed timeout only inside evaluate_dev;
+        # Core marks the durable external-dispatch checkpoint immediately
+        # before that callback. The score and evaluator usage are indeterminate.
+        return {
+            "dispatch_state": "DISPATCHED",
+            "outcome": "UNKNOWN",
+            "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+        }
+    if detail in {
+        "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
+        "PUBLIC_DEV_CLEANUP_UNVERIFIED",
+    }:
+        # The evaluator request was dispatched, but containment cleanup did
+        # not produce the complete receipt required to classify a timeout as
+        # safely stopped.  Do not turn this into a terminal score or retry.
+        suffix = (
+            "TIMEOUT_CLEANUP_UNVERIFIED"
+            if detail == "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED"
+            else "CLEANUP_UNVERIFIED"
+        )
+        return {
+            "dispatch_state": "DISPATCHED",
+            "outcome": "UNKNOWN",
+            "stop_reason": f"PUBLIC_DEV_{suffix}_AFTER_DISPATCH",
+        }
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, EvaluatorDispatchNotStarted):
+            return {
+                "dispatch_state": "NOT_DISPATCHED",
+                "outcome": "CANCELLED_WITHOUT_EVALUATOR_USAGE",
+                "stop_reason": "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+            }
         current = current.__cause__ or current.__context__
     return None
 
@@ -845,17 +897,61 @@ def run_v2_optimize(args: Namespace, *,
                 database, {"role_id": role_id, **receipt},
             )
 
+        def observe_dispatch(role_id: str):
+            def record(receipt: dict[str, Any]) -> None:
+                try:
+                    _record_provider_dispatch(
+                        database, {"role_id": role_id, **receipt},
+                        deadline_epoch=task_deadline_epoch,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2OptimizationCLIError(str(exc)) from exc
+            return record
+
+        def guard_dispatch() -> None:
+            try:
+                check_provider_dispatch_deadline(task_deadline_epoch)
+            except ProviderDispatchDeadlineExpired as exc:
+                raise V2OptimizationCLIError(str(exc)) from exc
+
+        def observe_http_invocation(role_id: str):
+            def record(event: dict[str, Any]) -> None:
+                try:
+                    record_local_http_invocation(
+                        database, {"role_id": role_id, **event},
+                        deadline_epoch=task_deadline_epoch,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2OptimizationCLIError(str(exc)) from exc
+            return record
+
         optimizer_ctor = optimizer_factory or ChatGPTPlanOptimizer
         verifier_ctor = verifier_factory or ChatGPTPlanIntegrationVerifier
+        optimizer_kwargs: dict[str, Any] = {
+            "call_observer": observe("optimizer"),
+        }
+        verifier_kwargs: dict[str, Any] = {
+            "call_observer": observe("integration_verifier"),
+        }
+        # Custom test/owner supplied transports keep their established contract;
+        # the production HTTP adapters persist a write-ahead dispatch event.
+        if optimizer_factory is None:
+            optimizer_kwargs["dispatch_observer"] = observe_dispatch("optimizer")
+            optimizer_kwargs["dispatch_guard"] = guard_dispatch
+            optimizer_kwargs["http_invocation_observer"] = observe_http_invocation("optimizer")
+        if verifier_factory is None:
+            verifier_kwargs["dispatch_observer"] = observe_dispatch("integration_verifier")
+            verifier_kwargs["dispatch_guard"] = guard_dispatch
+            verifier_kwargs["http_invocation_observer"] = observe_http_invocation("integration_verifier")
         optimizer = optimizer_ctor(
             auth, approved_model=optimizer_role.model,
             timeout_seconds=initial_model_timeout,
-            call_observer=observe("optimizer"),
+            **optimizer_kwargs,
         )
         verifier = verifier_ctor(
             auth, approved_model=verifier_role.model,
             timeout_seconds=initial_model_timeout,
-            call_observer=observe("integration_verifier"),
+            **verifier_kwargs,
         )
         try:
             optimizer.check_model()
@@ -944,6 +1040,8 @@ def run_v2_optimize(args: Namespace, *,
                 deadline_stop_requested=(
                     lambda: _campaign_deadline_reached(task_deadline_epoch)
                 ) if benchmark_time_only and task_deadline_epoch is not None else None,
+                deadline_epoch=(float(task_deadline_epoch)
+                                if benchmark_time_only and task_deadline_epoch is not None else None),
             )
             if benchmark_time_only and result.get("status") == "BUDGET_EXHAUSTED":
                 result["technical_limit_status"] = result.get("status")
@@ -1002,6 +1100,10 @@ def run_v2_optimize(args: Namespace, *,
                     for name, provider in providers.items()
                 },
             }
+            evaluator_stop = _evaluator_stop_evidence(exc)
+            if evaluator_stop is not None:
+                report["evaluator_stop"] = evaluator_stop
+                report["termination_reason"] = evaluator_stop["stop_reason"]
             site = safe_failure_site(exc)
             if site is not None:
                 report["failure_site"] = site
