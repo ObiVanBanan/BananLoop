@@ -355,6 +355,9 @@ def test_unknown_disposition_is_non_scoring_idempotent_and_fences_late_result(tm
         def graph_revision(self):
             return len(self.mutations)
 
+        def set_admission_deadline(self, *_args):
+            return None
+
         def mutate(self, command):
             self.mutations.append(command)
             self.responses[command.command_id] = {"graph_revision": len(self.mutations)}
@@ -415,6 +418,85 @@ def test_unknown_at_deadline_gets_terminal_trace_without_followup(tmp_path):
     assert queue.terminal_unknown_candidate_node_ids("campaign-deadline-u") == {"candidate-deadline"}
     assert queue.get_job("eval-deadline-u")["state"] == "UNKNOWN"
     queue.close()
+
+
+def test_campaign_dispatch_deadline_fences_claim_and_mark_dispatched(tmp_path, monkeypatch):
+    from bananloop.worker_queue import WorkerAdmissionDeadlineError
+
+    path = tmp_path / "dispatch-deadline.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("campaign-dispatch", {"evaluator_calls": 4})
+    ledger.close()
+    queue = DurableWorkerQueue(path)
+    clock = [150.0]
+    monkeypatch.setattr("bananloop.worker_queue.time.time", lambda: clock[0])
+    queue.set_campaign_admission_deadline("campaign-dispatch", 200.0)
+    queue.enqueue(job_id="eval-before-deadline", enqueue_key="enqueue:eval-before-deadline",
+                  campaign_id="campaign-dispatch", action_id="evaluator:dispatch-boundary",
+                  resource="evaluator_calls", upper_bound=2,
+                  request={"candidate_snapshot_id": "f" * 40})
+    queue.enqueue(job_id="eval-after-deadline", enqueue_key="enqueue:eval-after-deadline",
+                  campaign_id="campaign-dispatch", action_id="evaluator:after-deadline",
+                  resource="evaluator_calls", upper_bound=1,
+                  request={"candidate_snapshot_id": "f" * 40})
+    lease = queue.claim("eval-before-deadline", "worker", lease_seconds=60, now=150)
+    with pytest.raises(WorkerAdmissionDeadlineError, match="closed at its deadline"):
+        queue.mark_dispatched("eval-before-deadline", "worker", lease["fence"], now=200)
+    assert queue.get_job("eval-before-deadline")["state"] == "LEASED"
+    assert "JOB_DISPATCHED" not in {event["event_type"] for event in queue.events("eval-before-deadline")}
+    # Caller cancellation is provably pre-dispatch and releases the hold.
+    assert queue.cancel("eval-before-deadline", reason="deadline admission refused") == "CANCELLED"
+    ledger = BudgetLedger(path)
+    budget = ledger.snapshot("campaign-dispatch")["evaluator_calls"]
+    assert budget["reserved"] == budget["unknown"] == budget["spent"] == 0
+    ledger.close()
+    clock[0] = 201.0
+    with pytest.raises(WorkerAdmissionDeadlineError):
+        queue.claim("eval-after-deadline", "worker", lease_seconds=60, now=201)
+    assert queue.get_job("eval-after-deadline")["state"] == "READY"
+    queue.close()
+
+
+def test_restarted_unknown_repair_after_deadline_never_admits_followup(tmp_path, monkeypatch):
+    from bananloop.v2_optimization_runtime import V2OptimizationRuntime
+
+    disposition = {
+        "graph_command_id": "retire-unknown:restart",
+        "champion_snapshot_id": "1" * 40,
+        "candidate_node_id": "unknown-node",
+        "followup_node_id": "candidate-after-deadline",
+        "followup_payload": {"source_snapshot_id": "1" * 40},
+    }
+
+    class Queue:
+        def candidate_dispositions(self, campaign_id):
+            assert campaign_id == "campaign-restart-deadline"
+            return [disposition]
+
+        def set_campaign_admission_deadline(self, *_args):
+            return None
+
+    class Graph:
+        def __init__(self):
+            self.mutations = []
+
+        def command_response(self, _command_id):
+            return None
+
+        def set_admission_deadline(self, *_args):
+            return None
+
+        def mutate(self, command):
+            self.mutations.append(command)
+
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.graph, runtime.queue = Graph(), Queue()
+    runtime.campaign_id, runtime.state_root = "campaign-restart-deadline", tmp_path
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 500.0)
+    monkeypatch.setattr("bananloop.v2_optimization_runtime._run_git",
+                        lambda *_args, **_kwargs: pytest.fail("post-deadline repair touched Champion Git"))
+    runtime._repair_unknown_candidate_followups(deadline_epoch=500.0)
+    assert runtime.graph.mutations == []
 
 
 def test_lease_renewal_and_dispatch_result_are_fenced(tmp_path):

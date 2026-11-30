@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 import fnmatch
@@ -30,7 +31,7 @@ from .capabilities import (
 from .chatgpt_responses import CompletedInvalidModelResponse
 from .contracts import OptimizationCampaignSpecV2, RuntimePaths, utc_now
 from .evaluator_verification import EvaluatorProtocolAuthority
-from .graph_store import AddEdge, AddNode, MutateGraph, TransitionNodeStatus
+from .graph_store import AddEdge, AddNode, GraphStoreError, MutateGraph, TransitionNodeStatus
 from .optimization_lifecycle import OptimizationAttemptCoordinator, OptimizationLifecycleError
 from .roles import (
     PinnedRoleExecutorV1, RoleContextSourceV1, RoleContractError,
@@ -38,7 +39,9 @@ from .roles import (
     build_role_context,
 )
 from .scheduler import HybridScheduler, SchedulerPlan
-from .worker_queue import DurableWorkerQueue, WorkerBudgetError, WorkerQueueError
+from .worker_queue import (
+    DurableWorkerQueue, WorkerAdmissionDeadlineError, WorkerBudgetError, WorkerQueueError,
+)
 
 
 class V2OptimizationError(RuntimeError):
@@ -1335,6 +1338,14 @@ class V2OptimizationRuntime:
         """
         if not isinstance(benchmark_time_only, bool):
             raise V2OptimizationError("benchmark_time_only must be a boolean")
+        if benchmark_time_only and deadline_epoch is None:
+            raise V2OptimizationError("Time Only requires its inherited deadline for authority admission fencing")
+        if deadline_epoch is not None:
+            if (isinstance(deadline_epoch, bool) or not isinstance(deadline_epoch, (int, float))
+                    or not math.isfinite(deadline_epoch) or deadline_epoch <= 0):
+                raise V2OptimizationError("deadline_epoch must be a positive finite timestamp")
+            self.graph.set_admission_deadline(self.campaign_id, float(deadline_epoch))
+            self.queue.set_campaign_admission_deadline(self.campaign_id, float(deadline_epoch))
         step_ceiling = 100 if not benchmark_time_only else None
         if (max_steps is None and not benchmark_time_only) or (
             max_steps is not None and (isinstance(max_steps, bool)
@@ -1345,7 +1356,8 @@ class V2OptimizationRuntime:
         steps: list[dict[str, Any]] = []
         while max_steps is None or len(steps) < max_steps:
             plan = self.plan()
-            if deadline_stop_requested is not None and deadline_stop_requested():
+            if ((deadline_epoch is not None and time.time() >= deadline_epoch)
+                    or (deadline_stop_requested is not None and deadline_stop_requested())):
                 if not benchmark_time_only:
                     raise V2OptimizationError("deadline stop is only supported in Time Only")
                 self.stop(reason="campaign deadline reached")
@@ -1357,7 +1369,17 @@ class V2OptimizationRuntime:
             # A disposition is committed before its graph follow-up. Repair the
             # second half after a crash only while the inherited deadline lives.
             if benchmark_time_only and deadline_epoch is not None:
-                self._repair_unknown_candidate_followups(deadline_epoch=deadline_epoch)
+                try:
+                    self._repair_unknown_candidate_followups(deadline_epoch=deadline_epoch)
+                except GraphStoreError:
+                    if time.time() < deadline_epoch:
+                        raise
+                    self.stop(reason="campaign deadline reached during graph admission")
+                    return self._finish_campaign_run({
+                        "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
                 plan = self.plan()
             if not plan.candidates:
                 if plan.reason in {"ALL_NODES_COMPLETE", "CANDIDATE_ITERATION_LIMIT"}:
@@ -1426,7 +1448,24 @@ class V2OptimizationRuntime:
                     "followup": followup,
                 })
                 continue
+            except GraphStoreError:
+                if deadline_epoch is None or time.time() < deadline_epoch:
+                    raise
+                self.stop(reason="campaign deadline reached during graph admission")
+                return self._finish_campaign_run({
+                    "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                    "steps_this_call": len(steps), "steps": steps,
+                    "graph_revision": self.graph.graph_revision(),
+                })
             except WorkerQueueError as exc:
+                if (deadline_epoch is not None and time.time() >= deadline_epoch
+                        and isinstance(exc, WorkerAdmissionDeadlineError)):
+                    self.stop(reason="campaign deadline reached at worker dispatch admission")
+                    return self._finish_campaign_run({
+                        "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
                 current = self.plan()
                 if current.reason in {"PAUSED", "STOP_REQUESTED"}:
                     return self._finish_campaign_run({
@@ -1526,12 +1565,20 @@ class V2OptimizationRuntime:
             followup_payload=follow_payload, deadline_epoch=deadline_epoch,
             related_jobs=unknown_attempt.get("related_jobs", []),
         )
-        self._repair_unknown_candidate_followups(deadline_epoch=deadline_epoch)
+        try:
+            self._repair_unknown_candidate_followups(deadline_epoch=deadline_epoch)
+        except GraphStoreError:
+            if time.time() < deadline_epoch:
+                raise
         scheduled = self.graph.command_response(command_id) is not None
         return {"status": "SCHEDULED" if scheduled else "PENDING_DEADLINE_REPAIR",
                 "node_id": new_node_id, "replayed": False}
 
     def _repair_unknown_candidate_followups(self, *, deadline_epoch: float) -> None:
+        # Register the same immutable authority fence even when repair is
+        # invoked directly during recovery, before considering any intent.
+        self.graph.set_admission_deadline(self.campaign_id, deadline_epoch)
+        self.queue.set_campaign_admission_deadline(self.campaign_id, deadline_epoch)
         for disposition in self.queue.candidate_dispositions(self.campaign_id):
             if self.graph.command_response(disposition["graph_command_id"]) is not None:
                 continue

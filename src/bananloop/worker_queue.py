@@ -36,6 +36,10 @@ class WorkerBudgetError(WorkerQueueError):
     """Worker action could not obtain or settle its budget reservation."""
 
 
+class WorkerAdmissionDeadlineError(WorkerQueueError):
+    """Campaign admission or dispatch was fenced by its immutable deadline."""
+
+
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
@@ -121,6 +125,13 @@ class DurableWorkerQueue:
           BEFORE UPDATE ON worker_events BEGIN SELECT RAISE(ABORT,'worker event history is immutable'); END;
         CREATE TRIGGER IF NOT EXISTS worker_events_no_delete
           BEFORE DELETE ON worker_events BEGIN SELECT RAISE(ABORT,'worker event history is immutable'); END;
+        CREATE TABLE IF NOT EXISTS worker_campaign_admission_deadlines (
+          campaign_id TEXT PRIMARY KEY, deadline_epoch REAL NOT NULL, created_at TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS worker_campaign_admission_deadlines_no_update
+          BEFORE UPDATE ON worker_campaign_admission_deadlines BEGIN SELECT RAISE(ABORT,'campaign admission deadline is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS worker_campaign_admission_deadlines_no_delete
+          BEFORE DELETE ON worker_campaign_admission_deadlines BEGIN SELECT RAISE(ABORT,'campaign admission deadline is immutable'); END;
         CREATE TABLE IF NOT EXISTS worker_campaign_controls (
           campaign_id TEXT PRIMARY KEY,
           state TEXT NOT NULL CHECK(state IN ('RUNNING','PAUSED','STOPPED')),
@@ -405,6 +416,7 @@ class DurableWorkerQueue:
                     if actual_token != wanted_token:
                         raise WorkerQueueError("replayed role-bound job has a different token allocation")
                 return self._job_view(replay)
+            self._require_before_campaign_deadline(campaign_id, time.time())
             if role_allocation is not None:
                 pinned = self.conn.execute(
                     "SELECT calls_limit FROM team_role_call_allocations WHERE campaign_id=? AND manifest_digest=? AND role_instance_id=? AND role_id=?",
@@ -473,6 +485,7 @@ class DurableWorkerQueue:
             job = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
             if job is None or job["state"] != "READY":
                 raise WorkerQueueError("job is missing or not READY")
+            self._require_before_campaign_deadline(job["campaign_id"], float(effective_now))
             control = self.conn.execute(
                 "SELECT state FROM worker_campaign_controls WHERE campaign_id=?",
                 (job["campaign_id"],),
@@ -540,6 +553,7 @@ class DurableWorkerQueue:
             raise WorkerQueueError("now must be a finite timestamp")
         with self._transaction():
             job = self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
+            self._require_before_campaign_deadline(job["campaign_id"], float(effective_now))
             changed = self.conn.execute(
                 "UPDATE worker_jobs SET state='DISPATCHED',updated_at=? WHERE job_id=? AND state='LEASED' AND fence=? AND lease_until>?",
                 (utc_now(), job_id, fence, effective_now),
@@ -887,6 +901,32 @@ class DurableWorkerQueue:
         if row is None:
             raise WorkerQueueError("unknown job")
         return self._job_view(row)
+
+    def set_campaign_admission_deadline(self, campaign_id: str, deadline_epoch: float) -> None:
+        """Persist one immutable dispatch deadline for the campaign."""
+        if (not isinstance(campaign_id, str) or not campaign_id
+                or isinstance(deadline_epoch, bool) or not isinstance(deadline_epoch, (int, float))
+                or not math.isfinite(deadline_epoch) or deadline_epoch <= 0):
+            raise WorkerQueueError("campaign admission deadline is invalid")
+        with self._transaction():
+            row = self.conn.execute(
+                "SELECT deadline_epoch FROM worker_campaign_admission_deadlines WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()
+            if row is not None and float(row[0]) != float(deadline_epoch):
+                raise WorkerQueueError("campaign admission deadline cannot be extended or changed")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO worker_campaign_admission_deadlines VALUES(?,?,?)",
+                (campaign_id, float(deadline_epoch), utc_now()),
+            )
+
+    def _require_before_campaign_deadline(self, campaign_id: str, now: float) -> None:
+        row = self.conn.execute(
+            "SELECT deadline_epoch FROM worker_campaign_admission_deadlines WHERE campaign_id=?",
+            (campaign_id,),
+        ).fetchone()
+        if row is not None and now >= float(row[0]):
+            raise WorkerAdmissionDeadlineError("campaign dispatch admission is closed at its deadline")
 
     def get_job_for_action(self, campaign_id: str, action_id: str) -> dict[str, Any] | None:
         """Find a previously admitted action for deterministic crash recovery."""

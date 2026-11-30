@@ -366,7 +366,9 @@ def test_deadline_finalization_stops_before_dispatching_another_step():
     )
     runtime.graph = SimpleNamespace(
         campaign_spec=lambda: SimpleNamespace(benchmark_integration_tier="dev"),
+        set_admission_deadline=lambda *_args: None,
     )
+    runtime.queue = SimpleNamespace(set_campaign_admission_deadline=lambda *_args: None)
     stopped = []
     runtime.stop = lambda *, reason: stopped.append(reason)
     runtime.run_one = lambda **_kwargs: (_ for _ in ()).throw(
@@ -378,6 +380,7 @@ def test_deadline_finalization_stops_before_dispatching_another_step():
         visible_paths=["src"],
         benchmark_time_only=True,
         deadline_stop_requested=lambda: True,
+        deadline_epoch=150,
     )
 
     assert result["status"] == "DEADLINE_REACHED"

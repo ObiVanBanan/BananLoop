@@ -46,7 +46,13 @@ The graph DB and queue registry are separate SQLite databases, so cross-DB
 atomicity is not claimed. Recovery is instead a durable two-step protocol:
 record disposition and complete follow-up intent in the registry, then issue
 the deterministic graph command. A crash between these commits is repairable
-before the deadline. A corrupt digest, stale job trace, changed reservation,
+before the deadline. The immutable campaign deadline is registered separately
+in both authorities; `GraphRepository.mutate` checks it inside the same
+`BEGIN IMMEDIATE` transaction that adds graph nodes, and `DurableWorkerQueue`
+checks it inside claim and dispatch transactions. A deadline-crossing graph
+mutation therefore rolls back, while a dispatch denied after lease acquisition
+is still provably pre-dispatch and its reservation is released by cancellation.
+A corrupt digest, stale job trace, changed reservation,
 missing Champion object, or expired deadline prevents repair and further
 dispatch. The old graph node remains as historical graph state but is filtered
 from scheduling only after its matching disposition validates.
