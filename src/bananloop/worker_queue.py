@@ -22,6 +22,7 @@ from .contracts import utc_now
 _WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
 _JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_GIT_OBJECT_ID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _RESOURCES = frozenset({
     "agent_calls", "evaluator_calls", "model_tokens", "evaluation_units", "experiments", "attempts",
 })
@@ -91,6 +92,35 @@ class DurableWorkerQueue:
           response_json TEXT NOT NULL,
           created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS evaluator_candidate_dispositions (
+          disposition_id TEXT PRIMARY KEY,
+          campaign_id TEXT NOT NULL,
+          candidate_node_id TEXT NOT NULL,
+          candidate_snapshot_id TEXT NOT NULL,
+          unknown_job_id TEXT NOT NULL UNIQUE REFERENCES worker_jobs(job_id),
+          disposition TEXT NOT NULL CHECK(disposition='UNKNOWN_TERMINAL'),
+          trace_json TEXT NOT NULL,
+          trace_digest TEXT NOT NULL,
+          cleanup_receipt_json TEXT NOT NULL,
+          champion_snapshot_id TEXT NOT NULL,
+          champion_revision INTEGER NOT NULL CHECK(champion_revision>0),
+          followup_node_id TEXT NOT NULL,
+          graph_command_id TEXT NOT NULL UNIQUE,
+          followup_payload_json TEXT NOT NULL,
+          deadline_epoch REAL NOT NULL,
+          created_at TEXT NOT NULL,
+          UNIQUE(campaign_id,candidate_node_id,candidate_snapshot_id)
+        );
+        CREATE INDEX IF NOT EXISTS evaluator_candidate_dispositions_campaign_idx
+          ON evaluator_candidate_dispositions(campaign_id,created_at);
+        CREATE TRIGGER IF NOT EXISTS evaluator_candidate_dispositions_no_update
+          BEFORE UPDATE ON evaluator_candidate_dispositions BEGIN SELECT RAISE(ABORT,'evaluator candidate dispositions are immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS evaluator_candidate_dispositions_no_delete
+          BEFORE DELETE ON evaluator_candidate_dispositions BEGIN SELECT RAISE(ABORT,'evaluator candidate dispositions are immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS worker_events_no_update
+          BEFORE UPDATE ON worker_events BEGIN SELECT RAISE(ABORT,'worker event history is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS worker_events_no_delete
+          BEFORE DELETE ON worker_events BEGIN SELECT RAISE(ABORT,'worker event history is immutable'); END;
         CREATE TABLE IF NOT EXISTS worker_campaign_controls (
           campaign_id TEXT PRIMARY KEY,
           state TEXT NOT NULL CHECK(state IN ('RUNNING','PAUSED','STOPPED')),
@@ -885,6 +915,315 @@ class DurableWorkerQueue:
         return [{**dict(row), "payload": json.loads(row["payload_json"])} for row in self.conn.execute(
             "SELECT * FROM worker_events WHERE job_id=? ORDER BY event_id", (job_id,)
         )]
+
+    def record_unknown_candidate_disposition(
+        self, *, campaign_id: str, candidate_node_id: str,
+        candidate_snapshot_id: str, job_id: str,
+        cleanup_receipt: dict[str, Any], champion_snapshot_id: str,
+        champion_revision: int, followup_node_id: str,
+        graph_command_id: str, followup_payload: dict[str, Any],
+        deadline_epoch: float, now: float | None = None,
+        related_jobs: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Retire one proven-stopped UNKNOWN evaluation without settling it.
+
+        The worker job and its UNKNOWN budget reservations remain unchanged.
+        This append-only sidecar is a non-scoring terminal disposition used by
+        the scheduler to skip exactly this candidate after restart.
+        """
+        for value, label in ((campaign_id, "campaign_id"),
+                             (candidate_node_id, "candidate_node_id"),
+                             (followup_node_id, "followup_node_id"),
+                             (graph_command_id, "graph_command_id")):
+            if not isinstance(value, str) or not _JOB_ID.fullmatch(value):
+                raise WorkerQueueError(f"{label} is invalid")
+        for value, label in ((candidate_snapshot_id, "candidate_snapshot_id"),
+                             (champion_snapshot_id, "champion_snapshot_id")):
+            if not isinstance(value, str) or not _GIT_OBJECT_ID.fullmatch(value):
+                raise WorkerQueueError(f"{label} must be a full Git object ID")
+        if (isinstance(champion_revision, bool) or not isinstance(champion_revision, int)
+                or champion_revision < 1):
+            raise WorkerQueueError("champion_revision must be positive")
+        effective_now = time.time() if now is None else now
+        if (isinstance(effective_now, bool) or not isinstance(effective_now, (int, float))
+                or not math.isfinite(effective_now) or isinstance(deadline_epoch, bool)
+                or not isinstance(deadline_epoch, (int, float)) or not math.isfinite(deadline_epoch)
+                or effective_now >= deadline_epoch):
+            raise WorkerQueueError("UNKNOWN disposition cannot schedule after its inherited deadline")
+        if (not isinstance(cleanup_receipt, dict)
+                or cleanup_receipt.get("status") != "VERIFIED_STOPPED"
+                or cleanup_receipt.get("container_absent") is not True
+                or cleanup_receipt.get("evaluator_process_group_absent") is not True
+                or cleanup_receipt.get("candidate_mount_readonly") is not True):
+            raise WorkerQueueError("UNKNOWN candidate cleanup/isolation is not proven")
+        if not isinstance(followup_payload, dict):
+            raise WorkerQueueError("followup_payload must be an object")
+        try:
+            followup_payload_json = _canonical(followup_payload)
+            cleanup_json = _canonical(cleanup_receipt)
+        except (TypeError, ValueError) as exc:
+            raise WorkerQueueError("disposition payload is not canonical JSON") from exc
+        attempt_key = _digest(_canonical({
+            "campaign_id": campaign_id, "candidate_node_id": candidate_node_id,
+            "candidate_snapshot_id": candidate_snapshot_id, "job_id": job_id,
+        }))
+        with self._transaction():
+            existing = self.conn.execute(
+                "SELECT * FROM evaluator_candidate_dispositions WHERE disposition_id=?",
+                (attempt_key,),
+            ).fetchone()
+            if existing is not None:
+                actual = self._candidate_disposition_view(existing, verify=True)
+                expected = (campaign_id, candidate_node_id, candidate_snapshot_id,
+                            job_id, champion_snapshot_id, champion_revision,
+                            followup_node_id, graph_command_id, followup_payload_json,
+                            float(deadline_epoch), cleanup_json)
+                observed = (actual["campaign_id"], actual["candidate_node_id"],
+                            actual["candidate_snapshot_id"], actual["unknown_job_id"],
+                            actual["champion_snapshot_id"], actual["champion_revision"],
+                            actual["followup_node_id"], actual["graph_command_id"],
+                            actual["followup_payload_json"], actual["deadline_epoch"],
+                            actual["cleanup_receipt_json"])
+                if expected != observed:
+                    raise WorkerQueueError("UNKNOWN candidate disposition replay conflicts with durable intent")
+                return actual
+
+            job = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
+            if (job is None or job["state"] != "UNKNOWN"
+                    or job["campaign_id"] != campaign_id
+                    or job["resource"] != "evaluator_calls"
+                    or not str(job["action_id"]).startswith("evaluator:")
+                    or int(job["fence"]) < 1):
+                raise WorkerQueueError("candidate disposition requires its campaign's UNKNOWN evaluator job")
+            request = json.loads(job["request_json"])
+            if request.get("candidate_snapshot_id") != candidate_snapshot_id:
+                raise WorkerQueueError("UNKNOWN evaluator job candidate scope changed")
+            if self.conn.execute(
+                    "SELECT 1 FROM worker_results WHERE job_id=?", (job_id,)).fetchone() is not None:
+                raise WorkerQueueError("UNKNOWN evaluator job unexpectedly has a result")
+            events = self.events(job_id)
+            dispatched = [event for event in events if event["event_type"] == "JOB_DISPATCHED"
+                          and int(event["fence"]) == int(job["fence"])]
+            unknown = [event for event in events if event["event_type"] == "JOB_UNKNOWN"
+                       and int(event["fence"]) == int(job["fence"])]
+            if (not dispatched or not unknown
+                    or "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH"
+                    not in unknown[-1]["payload"].get("reason", "")):
+                raise WorkerQueueError("UNKNOWN job trace lacks the matching dispatch and timeout evidence")
+            reservations = self._reservation_rows(job)
+            if not reservations:
+                raise WorkerQueueError("UNKNOWN evaluator job has no preserved reservation")
+            for reservation in reservations:
+                row = self.conn.execute(
+                    "SELECT * FROM budget_reservations WHERE reservation_id=?",
+                    (reservation["reservation_id"],),
+                ).fetchone()
+                if (row is None or row["state"] != "UNKNOWN"
+                        or row["dispatch_state"] != "DISPATCHED"
+                        or int(row["fence"]) != int(job["fence"])):
+                    raise WorkerQueueError("UNKNOWN evaluator reservation is not preserved unchanged")
+                reservation.update(dict(row))
+            self._event(job_id, "EVALUATOR_ATTEMPT_TERMINAL_UNKNOWN", int(job["fence"]), {
+                "disposition_id": attempt_key,
+                "candidate_node_id": candidate_node_id,
+                "candidate_snapshot_id": candidate_snapshot_id,
+                "cleanup_status": "VERIFIED_STOPPED",
+                "scoring": False,
+            })
+            trace = {
+                "job": {
+                    "job_id": job_id, "campaign_id": campaign_id,
+                    "action_id": job["action_id"], "state": "UNKNOWN",
+                    "fence": int(job["fence"]), "request_hash": job["request_hash"],
+                    "candidate_snapshot_id": candidate_snapshot_id,
+                },
+                "events": self.events(job_id),
+                "reservations": reservations,
+                "cleanup_receipt": cleanup_receipt,
+                "disposition": "UNKNOWN_TERMINAL_NON_SCORING",
+                "related_jobs": related_jobs or [],
+                "continuation": {
+                    "champion_snapshot_id": champion_snapshot_id,
+                    "champion_revision": champion_revision,
+                    "followup_node_id": followup_node_id,
+                    "graph_command_id": graph_command_id,
+                    "followup_payload": followup_payload,
+                    "deadline_epoch": float(deadline_epoch),
+                },
+            }
+            trace_json = _canonical(trace)
+            trace_digest = _digest(trace_json)
+            self.conn.execute(
+                "INSERT INTO evaluator_candidate_dispositions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (attempt_key, campaign_id, candidate_node_id, candidate_snapshot_id,
+                 job_id, "UNKNOWN_TERMINAL", trace_json, trace_digest, cleanup_json,
+                 champion_snapshot_id, champion_revision, followup_node_id,
+                 graph_command_id, followup_payload_json, float(deadline_epoch), utc_now()),
+            )
+            row = self.conn.execute(
+                "SELECT * FROM evaluator_candidate_dispositions WHERE disposition_id=?",
+                (attempt_key,),
+            ).fetchone()
+            return self._candidate_disposition_view(row, verify=True)
+
+    def record_unknown_terminal_without_followup(
+        self, *, campaign_id: str, candidate_node_id: str,
+        candidate_snapshot_id: str, job_id: str,
+        cleanup_receipt: dict[str, Any], reason: str,
+    ) -> dict[str, Any]:
+        """Durably close a proven UNKNOWN attempt when no deadline remains."""
+        if (not isinstance(cleanup_receipt, dict)
+                or cleanup_receipt.get("status") != "VERIFIED_STOPPED"
+                or cleanup_receipt.get("container_absent") is not True
+                or cleanup_receipt.get("evaluator_process_group_absent") is not True
+                or cleanup_receipt.get("candidate_mount_readonly") is not True
+                or not isinstance(reason, str) or not reason.strip() or len(reason) > 200):
+            raise WorkerQueueError("terminal UNKNOWN lacks cleanup proof or a safe stop reason")
+        with self._transaction():
+            job = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
+            if (job is None or job["state"] != "UNKNOWN" or job["campaign_id"] != campaign_id
+                    or job["resource"] != "evaluator_calls"
+                    or json.loads(job["request_json"]).get("candidate_snapshot_id") != candidate_snapshot_id):
+                raise WorkerQueueError("terminal UNKNOWN attempt scope does not match its job")
+            reservations = []
+            for item in self._reservation_rows(job):
+                row = self.conn.execute(
+                    "SELECT * FROM budget_reservations WHERE reservation_id=?",
+                    (item["reservation_id"],),
+                ).fetchone()
+                if (row is None or row["state"] != "UNKNOWN"
+                        or row["dispatch_state"] != "DISPATCHED"
+                        or int(row["fence"]) != int(job["fence"])):
+                    raise WorkerQueueError("terminal UNKNOWN reservation is not preserved")
+                reservations.append({**item, **dict(row)})
+            prior_events = [event for event in self.events(job_id)
+                            if event["event_type"] != "EVALUATOR_ATTEMPT_TERMINAL_UNKNOWN"]
+            payload = {
+                "disposition": "UNKNOWN_TERMINAL_NON_SCORING",
+                "campaign_id": campaign_id, "candidate_node_id": candidate_node_id,
+                "candidate_snapshot_id": candidate_snapshot_id, "job_id": job_id,
+                "fence": int(job["fence"]), "reason": reason,
+                "cleanup_receipt": cleanup_receipt, "reservations": reservations,
+                "events_before": prior_events,
+                "scoring": False, "followup_scheduled": False,
+            }
+            existing = [event for event in self.events(job_id)
+                        if event["event_type"] == "EVALUATOR_ATTEMPT_TERMINAL_UNKNOWN"]
+            if existing:
+                if existing[-1]["payload"] != payload:
+                    raise WorkerQueueError("terminal UNKNOWN replay conflicts with durable trace")
+                return existing[-1]
+            self._event(job_id, "EVALUATOR_ATTEMPT_TERMINAL_UNKNOWN", int(job["fence"]), payload)
+            return self.events(job_id)[-1]
+
+    def candidate_dispositions(self, campaign_id: str) -> list[dict[str, Any]]:
+        if not isinstance(campaign_id, str) or not campaign_id:
+            raise WorkerQueueError("campaign_id must be nonempty")
+        rows = self.conn.execute(
+            "SELECT * FROM evaluator_candidate_dispositions WHERE campaign_id=? ORDER BY created_at,disposition_id",
+            (campaign_id,),
+        ).fetchall()
+        return [self._candidate_disposition_view(row, verify=True) for row in rows]
+
+    def terminal_unknown_candidate_node_ids(self, campaign_id: str) -> set[str]:
+        """Return nodes with a validated sidecar or event-only terminal record."""
+        nodes = {item["candidate_node_id"] for item in self.candidate_dispositions(campaign_id)}
+        for row in self.conn.execute(
+            "SELECT e.payload_json,j.campaign_id FROM worker_events e "
+            "JOIN worker_jobs j ON j.job_id=e.job_id "
+            "WHERE e.event_type='EVALUATOR_ATTEMPT_TERMINAL_UNKNOWN' AND j.campaign_id=?",
+            (campaign_id,),
+        ):
+            payload = json.loads(row["payload_json"])
+            if (payload.get("campaign_id") == campaign_id
+                    and payload.get("disposition") == "UNKNOWN_TERMINAL_NON_SCORING"
+                    and payload.get("scoring") is False):
+                candidate_node_id = payload.get("candidate_node_id")
+                if isinstance(candidate_node_id, str):
+                    nodes.add(candidate_node_id)
+        return nodes
+
+    def _candidate_disposition_view(self, row: sqlite3.Row, *, verify: bool) -> dict[str, Any]:
+        trace_json = row["trace_json"]
+        if _digest(trace_json) != row["trace_digest"]:
+            raise WorkerQueueError("UNKNOWN candidate disposition trace digest is corrupt")
+        value = dict(row)
+        value["trace"] = json.loads(trace_json)
+        value["cleanup_receipt"] = json.loads(row["cleanup_receipt_json"])
+        value["followup_payload"] = json.loads(row["followup_payload_json"])
+        if verify:
+            continuation = value["trace"].get("continuation", {})
+            if (continuation.get("champion_snapshot_id") != row["champion_snapshot_id"]
+                    or continuation.get("champion_revision") != int(row["champion_revision"])
+                    or continuation.get("followup_node_id") != row["followup_node_id"]
+                    or continuation.get("graph_command_id") != row["graph_command_id"]
+                    or _canonical(continuation.get("followup_payload")) != row["followup_payload_json"]
+                    or continuation.get("deadline_epoch") != float(row["deadline_epoch"])
+                    or _canonical(value["cleanup_receipt"]) != row["cleanup_receipt_json"]
+                    or value["trace"].get("job", {}).get("candidate_snapshot_id") != row["candidate_snapshot_id"]):
+                raise WorkerQueueError("UNKNOWN disposition continuation evidence is corrupt")
+            job = self.conn.execute(
+                "SELECT * FROM worker_jobs WHERE job_id=?",
+                (row["unknown_job_id"],),
+            ).fetchone()
+            current_events = self.events(row["unknown_job_id"])
+            if (job is None or job["state"] != "UNKNOWN"
+                    or job["campaign_id"] != row["campaign_id"]
+                    or int(job["fence"]) != int(value["trace"]["job"]["fence"])
+                    or job["request_hash"] != value["trace"]["job"].get("request_hash")
+                    or job["action_id"] != value["trace"]["job"].get("action_id")
+                    or current_events != value["trace"].get("events")
+                    or self.conn.execute(
+                        "SELECT 1 FROM worker_results WHERE job_id=?", (row["unknown_job_id"],),
+                    ).fetchone() is not None):
+                raise WorkerQueueError("UNKNOWN candidate disposition no longer matches its fenced job trace")
+            current_job = self.conn.execute(
+                "SELECT * FROM worker_jobs WHERE job_id=?", (row["unknown_job_id"],),
+            ).fetchone()
+            for reservation in self._reservation_rows(current_job):
+                usage = self.conn.execute(
+                    "SELECT * FROM budget_reservations WHERE reservation_id=?",
+                    (reservation["reservation_id"],),
+                ).fetchone()
+                if (usage is None or usage["state"] != "UNKNOWN"
+                        or usage["dispatch_state"] != "DISPATCHED"
+                        or int(usage["fence"]) != int(job["fence"])):
+                    raise WorkerQueueError("UNKNOWN disposition reservation state was changed")
+                observed = {**reservation, **dict(usage)}
+                expected = next((item for item in value["trace"].get("reservations", [])
+                                 if item.get("reservation_id") == reservation["reservation_id"]), None)
+                if expected != observed:
+                    raise WorkerQueueError("UNKNOWN disposition reservation usage evidence changed")
+            for related in value["trace"].get("related_jobs", []):
+                related_id = related.get("job", {}).get("job_id")
+                related_row = self.conn.execute(
+                    "SELECT * FROM worker_jobs WHERE job_id=?", (related_id,),
+                ).fetchone()
+                if (related_row is None
+                        or related_row["state"] not in {"COMPLETED", "CANCELLED"}
+                        or related.get("events") != self.events(related_id)
+                        or related["job"].get("state") != related_row["state"]
+                        or related["job"].get("fence") != int(related_row["fence"])
+                        or related["job"].get("request_hash") != related_row["request_hash"]
+                        or related["job"].get("campaign_id") != related_row["campaign_id"]
+                        or related["job"].get("action_id") != related_row["action_id"]):
+                    raise WorkerQueueError("UNKNOWN repeatability sibling trace changed")
+                has_result = self.conn.execute(
+                    "SELECT 1 FROM worker_results WHERE job_id=?", (related_id,),
+                ).fetchone() is not None
+                if has_result != (related_row["state"] == "COMPLETED"):
+                    raise WorkerQueueError("UNKNOWN repeatability sibling result state changed")
+                for reservation in related.get("reservations", []):
+                    usage = self.conn.execute(
+                        "SELECT * FROM budget_reservations WHERE reservation_id=?",
+                        (reservation.get("reservation_id"),),
+                    ).fetchone()
+                    if usage is None or {**{k: v for k, v in reservation.items()
+                                            if k not in dict(usage).keys()}, **dict(usage)} != reservation:
+                        raise WorkerQueueError("UNKNOWN repeatability sibling usage trace changed")
+            if not value["cleanup_receipt"].get("status") == "VERIFIED_STOPPED":
+                raise WorkerQueueError("UNKNOWN candidate disposition lacks verified cleanup")
+        return value
 
     def events_after(self, cursor: int, *, limit: int = 200) -> list[dict[str, Any]]:
         """Read the authoritative event stream for replayable projections."""

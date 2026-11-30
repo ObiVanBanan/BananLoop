@@ -63,11 +63,12 @@ class TrustedPublicEvaluatorFailure(TrustedEvaluatorError):
 
     ALLOWED_FAILURE_DETAILS = frozenset({"PUBLIC_DEV_CANDIDATE_TIMEOUT"})
 
-    def __init__(self, failure_detail: str):
+    def __init__(self, failure_detail: str, *, cleanup_receipt: dict[str, Any] | None = None):
         if failure_detail not in self.ALLOWED_FAILURE_DETAILS:
             raise ValueError("public evaluator failure detail is not allowlisted")
         super().__init__("public evaluator failed")
         self.failure_detail = failure_detail
+        self.cleanup_receipt = cleanup_receipt
 
 
 class EvaluatorBudgetProofV1(BaseModel):

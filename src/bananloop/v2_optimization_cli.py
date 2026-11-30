@@ -971,6 +971,8 @@ def run_v2_optimize(args: Namespace, *,
                 deadline_stop_requested=(
                     lambda: _campaign_deadline_reached(task_deadline_epoch)
                 ) if benchmark_time_only and task_deadline_epoch is not None else None,
+                deadline_epoch=(float(task_deadline_epoch)
+                                if benchmark_time_only and task_deadline_epoch is not None else None),
             )
             if benchmark_time_only and result.get("status") == "BUDGET_EXHAUSTED":
                 result["technical_limit_status"] = result.get("status")

@@ -120,8 +120,9 @@ def test_dev_container_timeout_explicitly_kills_container_and_cli(monkeypatch):
     )
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
     )
+    monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group", lambda p: (p.terminate(), p.wait(timeout=1), True)[-1])
     with pytest.raises(PublicDevkitTimeoutError, match="timed out") as raised:
         _run_bounded_container(
             ["docker", "run"], docker_binary="docker", container_name="are-test",
@@ -129,6 +130,7 @@ def test_dev_container_timeout_explicitly_kills_container_and_cli(monkeypatch):
         )
     assert stopped == [("docker", "are-test")]
     assert "candidate" not in str(raised.value)
+    assert raised.value.cleanup_receipt["status"] == "VERIFIED_STOPPED"
 
 
 def test_dev_container_final_wait_timeout_is_typed_and_cleaned_up(monkeypatch):
@@ -178,8 +180,9 @@ def test_dev_container_final_wait_timeout_is_typed_and_cleaned_up(monkeypatch):
     )
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
     )
+    monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group", lambda p: (p.terminate(), p.wait(timeout=1), True)[-1])
 
     with pytest.raises(PublicDevkitTimeoutError, match="timed out") as raised:
         _run_bounded_container(
@@ -236,8 +239,9 @@ def test_dev_container_output_is_bounded_and_stopped(monkeypatch):
     )
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
     )
+    monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group", lambda p: (p.terminate(), p.wait(timeout=1), True)[-1])
     with pytest.raises(PublicDevkitError, match="output exceeded"):
         _run_bounded_container(
             ["docker", "run"], docker_binary="docker", container_name="are-test",

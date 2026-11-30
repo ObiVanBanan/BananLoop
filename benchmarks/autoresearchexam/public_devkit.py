@@ -5,6 +5,7 @@ import math
 import os
 import re
 import select
+import signal
 import subprocess
 import tempfile
 import time
@@ -28,6 +29,14 @@ class PublicDevkitError(RuntimeError):
 
 class PublicDevkitTimeoutError(PublicDevkitError):
     """The bounded public DEV process exceeded its assigned time budget."""
+
+    def __init__(self, message: str, *, cleanup_receipt: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.cleanup_receipt = cleanup_receipt
+
+
+class PublicDevkitCleanupError(PublicDevkitError):
+    """The evaluator stopped without proof that its workload is isolated."""
 
 
 def run_public_devkit(
@@ -152,25 +161,34 @@ def _run_bounded_container(
             return output.decode("utf-8")
         except UnicodeDecodeError:
             raise PublicDevkitError("public ARE DEV output is not UTF-8") from None
-    except BaseException:
-        _stop_container(docker_binary, container_name)
+    except BaseException as exc:
         try:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=2)
-        except OSError:
-            pass
+            container_receipt = _stop_container(docker_binary, container_name)
+            process_group_absent = _stop_evaluator_process_group(process)
+        except PublicDevkitCleanupError:
+            raise
+        except Exception:
+            raise PublicDevkitCleanupError(
+                "public DEV timeout cleanup could not be verified",
+            ) from None
+        if not process_group_absent:
+            raise PublicDevkitCleanupError(
+                "public DEV evaluator process group remains after cleanup",
+            ) from None
+        if isinstance(exc, PublicDevkitTimeoutError):
+            exc.cleanup_receipt = {
+                "status": "VERIFIED_STOPPED",
+                "container_absent": container_receipt["container_absent"],
+                "evaluator_process_group_absent": True,
+                "candidate_mount_readonly": True,
+            }
         raise
     finally:
         process.stdout.close()
 
 
-def _stop_container(docker_binary: str, container_name: str) -> None:
-    """Best-effort bounded kill/remove; timeout never leaves a running job."""
+def _stop_container(docker_binary: str, container_name: str) -> dict[str, Any]:
+    """Stop/remove the named container and verify it is absent."""
     for args in (("kill", container_name), ("rm", "-f", container_name)):
         try:
             subprocess.run(
@@ -178,4 +196,60 @@ def _stop_container(docker_binary: str, container_name: str) -> None:
                 stderr=subprocess.DEVNULL, timeout=10, check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
-            continue
+            raise PublicDevkitCleanupError(
+                "public DEV container stop/remove command did not finish",
+            ) from None
+    try:
+        inspected = subprocess.run(
+            [docker_binary, "ps", "-aq", "--filter", f"name=^/{container_name}$"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise PublicDevkitCleanupError(
+            "public DEV container absence could not be verified",
+        ) from None
+    if inspected.returncode != 0 or inspected.stdout.strip():
+        raise PublicDevkitCleanupError(
+            "public DEV container remains or its absence is unknown",
+        )
+    return {"container_absent": True}
+
+
+def _stop_evaluator_process_group(process: subprocess.Popen[Any]) -> bool:
+    """Kill the private docker-client session and verify the process group is gone."""
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    try:
+        process.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        return False
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        time.sleep(0.01)
+    try:
+        os.killpg(process.pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False

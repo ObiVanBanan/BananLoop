@@ -451,7 +451,10 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         if scenario == "public_candidate_timeout":
             from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
 
-            raise PublicDevkitTimeoutError("public ARE DEV container timed out")
+            raise PublicDevkitTimeoutError("public ARE DEV container timed out", cleanup_receipt={
+                "status": "VERIFIED_STOPPED", "container_absent": True,
+                "evaluator_process_group_absent": True, "candidate_mount_readonly": True,
+            })
         raise RuntimeError("synthetic transport uncertainty")
 
     runner = runner_class(

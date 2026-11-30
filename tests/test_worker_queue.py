@@ -298,6 +298,125 @@ def test_dispatched_expiry_is_unknown_until_receipt_reconciliation(tmp_path):
     ledger.close()
 
 
+def test_unknown_disposition_is_non_scoring_idempotent_and_fences_late_result(tmp_path, monkeypatch):
+    path = tmp_path / "disposition.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("campaign-u", {"evaluator_calls": 4})
+    ledger.close()
+    queue = DurableWorkerQueue(path)
+    candidate, champion = "a" * 40, "b" * 40
+    queue.enqueue(job_id="eval-unknown", enqueue_key="enqueue:eval-unknown",
+                  campaign_id="campaign-u", action_id="evaluator:dev:repeat-0",
+                  resource="evaluator_calls", upper_bound=2,
+                  request={"candidate_snapshot_id": candidate, "tier": "dev"})
+    lease = queue.claim("eval-unknown", "evaluator-worker", lease_seconds=60, now=100)
+    queue.mark_dispatched("eval-unknown", "evaluator-worker", lease["fence"], now=101)
+    assert queue.cancel("eval-unknown", reason="PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH") == "UNKNOWN"
+    cleanup = {"status": "VERIFIED_STOPPED", "container_absent": True,
+               "evaluator_process_group_absent": True, "candidate_mount_readonly": True}
+    kwargs = dict(campaign_id="campaign-u", candidate_node_id="candidate-node",
+                  candidate_snapshot_id=candidate, job_id="eval-unknown",
+                  cleanup_receipt=cleanup, champion_snapshot_id=champion,
+                  champion_revision=2, followup_node_id="candidate-next",
+                  graph_command_id="retire-unknown:command-1",
+                  followup_payload={"source_snapshot_id": champion, "candidate_iteration": 2},
+                  deadline_epoch=200, now=150)
+    recorded = queue.record_unknown_candidate_disposition(**kwargs)
+    replay = queue.record_unknown_candidate_disposition(**kwargs)
+    assert replay["disposition_id"] == recorded["disposition_id"]
+    assert recorded["trace"]["disposition"] == "UNKNOWN_TERMINAL_NON_SCORING"
+    assert recorded["trace"]["job"]["state"] == "UNKNOWN"
+    assert recorded["trace"]["reservations"][0]["state"] == "UNKNOWN"
+    assert queue.get_job("eval-unknown")["state"] == "UNKNOWN"
+    assert queue.conn.execute("SELECT COUNT(*) FROM worker_results").fetchone()[0] == 0
+    ledger = BudgetLedger(path)
+    budget = ledger.snapshot("campaign-u")["evaluator_calls"]
+    assert budget["unknown"] == 2 and budget["spent"] == 0 and budget["reserved"] == 0
+    ledger.close()
+    with pytest.raises(WorkerQueueError):
+        queue.complete("eval-unknown", "evaluator-worker", lease["fence"],
+                       output_digest="c" * 64, receipt_digest="d" * 64,
+                       actual_amount=1, now=160)
+    assert queue.candidate_dispositions("campaign-u")[0]["unknown_job_id"] == "eval-unknown"
+    with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+        queue.conn.execute("UPDATE evaluator_candidate_dispositions SET trace_digest=?",
+                           ("0" * 64,))
+    from bananloop.v2_optimization_runtime import V2OptimizationRuntime
+    monkeypatch.setattr("bananloop.v2_optimization_runtime._run_git", lambda *_args, **_kwargs: champion)
+
+    class Graph:
+        def __init__(self):
+            self.responses = {}
+            self.mutations = []
+
+        def command_response(self, command_id):
+            return self.responses.get(command_id)
+
+        def graph_revision(self):
+            return len(self.mutations)
+
+        def mutate(self, command):
+            self.mutations.append(command)
+            self.responses[command.command_id] = {"graph_revision": len(self.mutations)}
+
+    graph = Graph()
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.graph, runtime.queue, runtime.campaign_id = graph, queue, "campaign-u"
+    runtime.state_root = tmp_path
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 200)
+    runtime._repair_unknown_candidate_followups(deadline_epoch=200)
+    assert graph.mutations == []
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 151)
+    runtime._repair_unknown_candidate_followups(deadline_epoch=200)
+    # A restarted runtime replays the durable command response without making a second node.
+    restarted = object.__new__(V2OptimizationRuntime)
+    restarted.graph, restarted.queue, restarted.campaign_id = graph, queue, "campaign-u"
+    restarted.state_root = tmp_path
+    restarted._repair_unknown_candidate_followups(deadline_epoch=200)
+    assert len(graph.mutations) == 1
+    assert graph.mutations[0].changes[0].node_id == "candidate-next"
+    assert graph.mutations[0].changes[0].payload["source_snapshot_id"] == champion
+    assert graph.mutations[0].changes[0].payload["candidate_iteration"] == 2
+    assert queue.conn.execute("SELECT COUNT(*) FROM worker_jobs").fetchone()[0] == 1
+    assert queue.conn.execute("SELECT COUNT(*) FROM worker_results").fetchone()[0] == 0
+
+    queue.conn.execute("DROP TRIGGER evaluator_candidate_dispositions_no_update")
+    queue.conn.execute("UPDATE evaluator_candidate_dispositions SET trace_digest=?",
+                       ("0" * 64,))
+    with pytest.raises(WorkerQueueError, match="trace digest is corrupt"):
+        queue.candidate_dispositions("campaign-u")
+    queue.close()
+
+
+def test_unknown_at_deadline_gets_terminal_trace_without_followup(tmp_path):
+    path = tmp_path / "deadline-unknown.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("campaign-deadline-u", {"evaluator_calls": 2})
+    ledger.close()
+    queue = DurableWorkerQueue(path)
+    candidate = "e" * 40
+    queue.enqueue(job_id="eval-deadline-u", enqueue_key="enqueue:eval-deadline-u",
+                  campaign_id="campaign-deadline-u", action_id="evaluator:dev:repeat-0",
+                  resource="evaluator_calls", upper_bound=1,
+                  request={"candidate_snapshot_id": candidate})
+    lease = queue.claim("eval-deadline-u", "evaluator-worker", lease_seconds=60, now=100)
+    queue.mark_dispatched("eval-deadline-u", "evaluator-worker", lease["fence"], now=101)
+    queue.cancel("eval-deadline-u", reason="PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH")
+    args = dict(campaign_id="campaign-deadline-u", candidate_node_id="candidate-deadline",
+                candidate_snapshot_id=candidate, job_id="eval-deadline-u",
+                cleanup_receipt={"status": "VERIFIED_STOPPED", "container_absent": True,
+                                 "evaluator_process_group_absent": True,
+                                 "candidate_mount_readonly": True},
+                reason="DEADLINE_REACHED")
+    first = queue.record_unknown_terminal_without_followup(**args)
+    assert first["payload"]["followup_scheduled"] is False
+    assert first["payload"]["scoring"] is False
+    assert queue.record_unknown_terminal_without_followup(**args) == first
+    assert queue.terminal_unknown_candidate_node_ids("campaign-deadline-u") == {"candidate-deadline"}
+    assert queue.get_job("eval-deadline-u")["state"] == "UNKNOWN"
+    queue.close()
+
+
 def test_lease_renewal_and_dispatch_result_are_fenced(tmp_path):
     _, queue = _queue(tmp_path, cap=8)
     _enqueue(queue, "job-renew", amount=4)

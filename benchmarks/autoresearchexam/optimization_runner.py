@@ -178,8 +178,19 @@ class AREPublicEvaluatorRunner:
                 )
             except TrustedPublicEvaluatorFailure:
                 raise
-            except PublicDevkitTimeoutError:
-                raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT") from None
+            except PublicDevkitTimeoutError as exc:
+                cleanup = getattr(exc, "cleanup_receipt", None)
+                if (not isinstance(cleanup, dict)
+                        or cleanup.get("status") != "VERIFIED_STOPPED"
+                        or cleanup.get("container_absent") is not True
+                        or cleanup.get("evaluator_process_group_absent") is not True
+                        or cleanup.get("candidate_mount_readonly") is not True):
+                    raise TrustedEvaluatorError(
+                        "public DEV timeout cleanup is UNKNOWN; candidate cannot be retried",
+                    ) from None
+                raise TrustedPublicEvaluatorFailure(
+                    "PUBLIC_DEV_CANDIDATE_TIMEOUT", cleanup_receipt=cleanup,
+                ) from None
             except Exception:
                 raise TrustedEvaluatorError("public ARE DEV evaluation failed; details withheld") from None
             if not isinstance(response, Mapping) or response.get("status") != "GRADED":
