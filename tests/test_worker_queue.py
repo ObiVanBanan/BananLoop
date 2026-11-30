@@ -824,15 +824,18 @@ def test_completed_invalid_model_response_can_settle_known_provider_usage(tmp_pa
 
     path = tmp_path / "completed-invalid-provider-response.sqlite3"
     ledger = BudgetLedger(path)
-    ledger.create_root("root", {"agent_calls": 2, "model_tokens": 1000})
+    ledger.create_root("root", {"agent_calls": 2, "model_tokens": 1000,
+                                 "experiments": 2, "attempts": 2})
     ledger.close()
     queue = DurableWorkerQueue(path)
     queue.enqueue(
         job_id="job-known-invalid-response", enqueue_key="enqueue:known-invalid-response",
-        campaign_id="root", action_id="action:known-invalid-response",
+        campaign_id="root", action_id="optimization:known-invalid-response",
         resource="agent_calls", upper_bound=1,
-        resource_bounds={"agent_calls": 1, "model_tokens": 500},
-        request={"operation": "optimizer", "job": "known-invalid-response"},
+        resource_bounds={"agent_calls": 1, "experiments": 1,
+                         "attempts": 1, "model_tokens": 500},
+        request={"operation": "optimizer", "job": "known-invalid-response",
+                 "node_id": "optimizer-node"},
     )
     lease = queue.claim("job-known-invalid-response", "worker-known-invalid", lease_seconds=30)
     queue.mark_dispatched("job-known-invalid-response", "worker-known-invalid", lease["fence"])
@@ -850,6 +853,31 @@ def test_completed_invalid_model_response_can_settle_known_provider_usage(tmp_pa
     assert result["status"] == "COMPLETED_INVALID_MODEL_RESPONSE"
     assert result["provider_request_id"] == "resp-terminal-invalid-json"
     assert result["usage"]["total_tokens"] == 52
+    assert [item["job_id"] for item in queue.completed_invalid_optimizer_jobs("root")] == [
+        "job-known-invalid-response",
+    ]
+    queue.set_campaign_admission_deadline("root", 20)
+    intent = queue.record_completed_invalid_optimizer_followup(
+        campaign_id="root", job_id="job-known-invalid-response", node_id="optimizer-node",
+        champion_snapshot_id="a" * 40, champion_revision=1,
+        followup_node_id="optimizer-node-followup", graph_command_id="invalid-followup-command",
+        followup_payload={"source_snapshot_id": "a" * 40}, deadline_epoch=20, now=10,
+    )
+    assert intent["followup_payload"] == {"source_snapshot_id": "a" * 40}
+    assert queue.completed_invalid_optimizer_retired_node_ids("root") == {"optimizer-node"}
+    assert queue.record_completed_invalid_optimizer_followup(
+        campaign_id="root", job_id="job-known-invalid-response", node_id="optimizer-node",
+        champion_snapshot_id="a" * 40, champion_revision=1,
+        followup_node_id="optimizer-node-followup", graph_command_id="invalid-followup-command",
+        followup_payload={"source_snapshot_id": "a" * 40}, deadline_epoch=20, now=11,
+    ) == intent
+    with pytest.raises(WorkerQueueError, match="deadline"):
+        queue.record_completed_invalid_optimizer_followup(
+            campaign_id="root", job_id="job-known-invalid-response", node_id="optimizer-node",
+            champion_snapshot_id="a" * 40, champion_revision=1,
+            followup_node_id="late-node", graph_command_id="late-command",
+            followup_payload={"source_snapshot_id": "a" * 40}, deadline_epoch=20, now=20,
+        )
     adapter = object.__new__(V2OptimizationCandidateAdapter)
     adapter.queue = queue
     with pytest.raises(V2OptimizationError, match="will not be replayed"):

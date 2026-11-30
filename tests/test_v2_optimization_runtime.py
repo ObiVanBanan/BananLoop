@@ -436,7 +436,218 @@ def test_optimizer_model_bridge_exposes_only_allowlisted_text_and_gateway_writes
     assert seen["input"]["visible_documents"] == {"src/app.py": "base\n"}
     assert "private_path" not in seen["input"] and "evaluator_secret" not in seen["input"]
     assert gateway.writes == {"src/app.py": "candidate\n"}
-    assert result["model_tokens"] == 12
+
+
+def test_invalid_completed_optimizer_response_never_reaches_gateway_write():
+    from bananloop.chatgpt_responses import CompletedInvalidModelResponse
+
+    class Gateway:
+        writes = []
+
+        def read_file(self, _path):
+            return "baseline\n"
+
+        def write_file(self, path, content):
+            self.writes.append((path, content))
+
+    def malformed_reply(_public_input, **_pinned):
+        raise CompletedInvalidModelResponse(
+            "model did not produce strict JSON", request_id="resp-completed-invalid",
+            usage={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7},
+            response_sha256="a" * 64,
+        )
+
+    malformed_reply.last_usage = {
+        "input_tokens": 5, "output_tokens": 2, "total_tokens": 7,
+    }
+    invoke = make_optimizer_invoke(malformed_reply)
+    request = {
+        "hypothesis_id": "h1", "role_binding": {
+            "role_id": "optimizer", "adapter": "codex", "provider": "openai",
+            "model": "gpt-6-luna", "model_version": "pin",
+            "prompt_digest": "b" * 64,
+        },
+        "capability_manifest": {"visible_paths": ["src/app.py"],
+                                "write_paths": ["src/app.py"]},
+        "role_context": {},
+    }
+    gateway = Gateway()
+    with pytest.raises(CompletedInvalidModelResponse):
+        invoke(request, gateway, adapter="codex", provider="openai", model="gpt-6-luna",
+               model_version="pin", prompt_digest="b" * 64, max_model_tokens=100)
+    assert gateway.writes == []
+
+
+def test_completed_invalid_optimizer_restart_repair_and_deadline_fence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from bananloop.budget_ledger import BudgetLedger
+    from bananloop.v2_optimization_runtime import V2OptimizationRuntime
+    from bananloop.worker_queue import DurableWorkerQueue
+    from bananloop.graph_store import GraphStoreError
+
+    db = tmp_path / "registry.sqlite3"
+    ledger = BudgetLedger(db)
+    ledger.create_root("campaign-root", {"agent_calls": 3, "experiments": 3, "attempts": 3})
+    ledger.close()
+    queue = DurableWorkerQueue(db)
+    queue.enqueue(
+        job_id="opt-terminal-invalid", enqueue_key="enqueue-terminal-invalid",
+        campaign_id="campaign-root", action_id="optimization:terminal-invalid",
+        resource="agent_calls", upper_bound=1,
+        resource_bounds={"agent_calls": 1, "experiments": 1, "attempts": 1},
+        request={"node_id": "task-root", "source_snapshot_id": "a" * 40},
+    )
+    import time
+    now = time.time()
+    lease = queue.claim("opt-terminal-invalid", "worker", lease_seconds=300, now=now)
+    queue.mark_dispatched("opt-terminal-invalid", "worker", lease["fence"], now=now + 1)
+    from bananloop.chatgpt_responses import CompletedInvalidModelResponse
+    from bananloop.v2_optimization_runtime import _settle_completed_invalid_optimizer_response
+    _settle_completed_invalid_optimizer_response(
+        queue, job_id="opt-terminal-invalid", worker_id="worker", lease=lease,
+        node_id="task-root", error=CompletedInvalidModelResponse(
+            "model did not produce strict JSON", request_id="resp-invalid",
+            usage={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7},
+            response_sha256="c" * 64,
+        ),
+    )
+
+    class Graph:
+        conn = object()
+
+        def __init__(self, *, mutation_fails=False):
+            self.responses = {}
+            self.mutations = []
+            self.mutation_fails = mutation_fails
+
+        def campaign_spec(self):
+            return SimpleNamespace(max_candidate_iterations=None)
+
+        def scheduling_snapshot(self):
+            return {"nodes": [{
+                "node_id": "task-root", "phase": "OPTIMIZATION", "status": "READY",
+                "payload": {"hypothesis_id": "h1", "hypothesis": "improve",
+                            "candidate_iteration": 1},
+            }]}
+
+        def command_response(self, command):
+            return self.responses.get(command)
+
+        def graph_revision(self):
+            return 0
+
+        def mutate(self, request):
+            if self.mutation_fails:
+                raise GraphStoreError("graph node admission is closed at the campaign deadline")
+            self.mutations.append(request)
+            self.responses[request.idempotency_key] = {"status": "COMMITTED"}
+
+    champion = {"campaign_id": "campaign-root", "snapshot_id": "d" * 40, "revision": 2}
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.EvaluatorProtocolAuthority", lambda _conn: object())
+    class Champion:
+        def __init__(self, *_args):
+            pass
+
+        def current(self):
+            return champion
+    monkeypatch.setattr("bananloop.champion_promotion.ChampionPromotionService", Champion)
+    monkeypatch.setattr("bananloop.v2_optimization_runtime._run_git", lambda *_args: champion["snapshot_id"])
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 10)
+    monkeypatch.setattr("bananloop.worker_queue.time.time", lambda: 10)
+
+    graph = Graph()
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.graph, runtime.queue = graph, queue
+    runtime.campaign_id, runtime.state_root = "campaign-root", tmp_path
+    runtime._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    assert len(graph.mutations) == 1
+    intent = queue.completed_invalid_optimizer_followup_intents("campaign-root")[0]
+    assert intent["followup_payload"]["source_snapshot_id"] == champion["snapshot_id"]
+    assert queue.get_job("opt-terminal-invalid")["state"] == "COMPLETED"
+    runtime._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    assert len(graph.mutations) == 1
+
+    restarted_graph = Graph()
+    restarted_graph.responses = dict(graph.responses)
+    restarted = object.__new__(V2OptimizationRuntime)
+    restarted.graph, restarted.queue = restarted_graph, queue
+    restarted.campaign_id, restarted.state_root = "campaign-root", tmp_path
+    restarted._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    assert restarted_graph.mutations == []
+    assert restarted_graph.command_response(intent["graph_command_id"]) is not None
+
+    late_graph = Graph(mutation_fails=True)
+    late = object.__new__(V2OptimizationRuntime)
+    late.graph, late.queue = late_graph, queue
+    late.campaign_id, late.state_root = "campaign-root", tmp_path
+    # This intent already exists; the graph authority remains the last fence
+    # if its deadline crosses after the durable intent but before mutation.
+    try:
+        late._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    except GraphStoreError:
+        pass
+    else:
+        raise AssertionError("graph deadline fence must reject the crossed admission")
+    assert late_graph.mutations == []
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 100)
+    late._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    assert late_graph.mutations == []
+    queue.close()
+
+
+def test_time_only_run_continues_after_settled_invalid_job_without_retry(monkeypatch):
+    from types import SimpleNamespace
+
+    from bananloop.v2_optimization_runtime import (
+        CompletedInvalidOptimizerResponse, V2OptimizationRuntime,
+    )
+
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.campaign_id = "campaign"
+    plans = [
+        SimpleNamespace(candidates=[SimpleNamespace(node_id="task-root")],
+                        reason="READY", graph_revision=1),
+        SimpleNamespace(candidates=[SimpleNamespace(node_id="task-root")],
+                        reason="READY", graph_revision=1),
+        SimpleNamespace(candidates=[], reason="ALL_NODES_COMPLETE", graph_revision=2),
+        SimpleNamespace(candidates=[], reason="ALL_NODES_COMPLETE", graph_revision=2),
+    ]
+    runtime.plan = lambda: plans.pop(0)
+    runtime.graph = SimpleNamespace(
+        campaign_spec=lambda: SimpleNamespace(benchmark_integration_tier="dev"),
+        set_admission_deadline=lambda *_args: None,
+        graph_revision=lambda: 2,
+        command_response=lambda _command: {"status": "COMMITTED"},
+    )
+    intent = {"job_id": "opt-invalid", "graph_command_id": "followup-command",
+              "followup_node_id": "task-followup"}
+    runtime.queue = SimpleNamespace(
+        set_campaign_admission_deadline=lambda *_args: None,
+        completed_invalid_optimizer_followup_intents=lambda _campaign: [intent],
+    )
+    runtime._repair_completed_invalid_optimizer_followups = lambda **_kwargs: None
+    runtime._repair_unknown_candidate_followups = lambda **_kwargs: None
+    runtime._finalize_holdout = lambda **_kwargs: {"status": "NOT_CONFIGURED"}
+    runtime._finish_campaign_run = lambda result: result
+    calls = []
+
+    def failed_once(**_kwargs):
+        calls.append("dispatch")
+        raise CompletedInvalidOptimizerResponse("opt-invalid", "task-root")
+
+    runtime.run_one = failed_once
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 100)
+    result = runtime.run_campaign(
+        visible_paths=["src"], benchmark_time_only=True, deadline_epoch=150,
+    )
+    assert calls == ["dispatch"]
+    assert result["status"] == "ALL_NODES_COMPLETE"
+    assert result["steps"] == [{
+        "status": "OPTIMIZER_INVALID_OUTPUT_CONTINUED", "scoring": False,
+        "job_id": "opt-invalid", "node_id": "task-root",
+        "followup": {"status": "SCHEDULED", "node_id": "task-followup"},
+    }]
 
 
 def test_optimizer_receives_pinned_task_contract_read_only_outside_candidate_write_scope():

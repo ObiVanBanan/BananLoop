@@ -54,6 +54,24 @@ def test_successful_request_usage_fails_closed_for_incomplete_or_cached_history(
     assert _aggregate_successful_request_usage({"optimizer": []}, spent=0) == "UNKNOWN"
 
 
+def test_completed_invalid_json_usage_is_known_but_other_unknowns_stay_unknown():
+    from bananloop.v2_optimization_cli import _request_usage_summary
+
+    history = {"optimizer": [{
+        "request_id": "resp-invalid-json", "status": "COMPLETED_INVALID_OUTPUT",
+        "dispatched": True,
+        "usage": {"input_tokens": 2079, "output_tokens": 880, "total_tokens": 2959},
+    }]}
+    summary = _request_usage_summary(history, spent=1)
+    assert summary["complete"] is True
+    assert summary["unknown_usage_requests"] == 0
+    assert summary["known_usage"] == {
+        "input_tokens": 2079, "output_tokens": 880, "total_tokens": 2959,
+    }
+    history["optimizer"][0]["usage"] = "UNKNOWN"
+    assert _request_usage_summary(history, spent=1)["complete"] is False
+
+
 def test_resume_task_detection_ignores_completed_candidate_nodes():
     root = {
         "node_id": "optimization-task-sdpa_attention",

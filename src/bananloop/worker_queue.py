@@ -121,6 +121,22 @@ class DurableWorkerQueue:
           BEFORE UPDATE ON evaluator_candidate_dispositions BEGIN SELECT RAISE(ABORT,'evaluator candidate dispositions are immutable'); END;
         CREATE TRIGGER IF NOT EXISTS evaluator_candidate_dispositions_no_delete
           BEFORE DELETE ON evaluator_candidate_dispositions BEGIN SELECT RAISE(ABORT,'evaluator candidate dispositions are immutable'); END;
+        CREATE TABLE IF NOT EXISTS optimizer_invalid_followup_intents (
+          job_id TEXT PRIMARY KEY REFERENCES worker_jobs(job_id),
+          campaign_id TEXT NOT NULL,
+          node_id TEXT NOT NULL,
+          champion_snapshot_id TEXT NOT NULL,
+          champion_revision INTEGER NOT NULL CHECK(champion_revision>0),
+          followup_node_id TEXT NOT NULL UNIQUE,
+          graph_command_id TEXT NOT NULL UNIQUE,
+          followup_payload_json TEXT NOT NULL,
+          deadline_epoch REAL NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS optimizer_invalid_followup_intents_no_update
+          BEFORE UPDATE ON optimizer_invalid_followup_intents BEGIN SELECT RAISE(ABORT,'optimizer follow-up intents are immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS optimizer_invalid_followup_intents_no_delete
+          BEFORE DELETE ON optimizer_invalid_followup_intents BEGIN SELECT RAISE(ABORT,'optimizer follow-up intents are immutable'); END;
         CREATE TRIGGER IF NOT EXISTS worker_events_no_update
           BEFORE UPDATE ON worker_events BEGIN SELECT RAISE(ABORT,'worker event history is immutable'); END;
         CREATE TRIGGER IF NOT EXISTS worker_events_no_delete
@@ -950,6 +966,138 @@ class DurableWorkerQueue:
         response = json.loads(row["response_json"])
         return {**dict(row), "response": response,
                 "result": response.get("result")}
+
+    def completed_invalid_optimizer_jobs(self, campaign_id: str) -> list[dict[str, Any]]:
+        """List only conclusive, charged invalid-JSON optimizer completions."""
+        rows = self.conn.execute(
+            "SELECT job_id FROM worker_jobs WHERE campaign_id=? AND state='COMPLETED' "
+            "AND resource='agent_calls' AND action_id LIKE 'optimization:%' "
+            "ORDER BY created_at,job_id", (campaign_id,),
+        ).fetchall()
+        found = []
+        for row in rows:
+            try:
+                result = self.get_result(row["job_id"])
+            except WorkerQueueError:
+                continue
+            payload = result.get("result")
+            if (isinstance(payload, dict)
+                    and payload.get("schema") == "v2-optimization-failure-v1"
+                    and payload.get("status") == "COMPLETED_INVALID_MODEL_RESPONSE"):
+                found.append(result)
+        return found
+
+    def record_completed_invalid_optimizer_followup(
+        self, *, campaign_id: str, job_id: str, node_id: str,
+        champion_snapshot_id: str, champion_revision: int,
+        followup_node_id: str, graph_command_id: str,
+        followup_payload: dict[str, Any], deadline_epoch: float,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Persist an idempotent continuation intent for a settled invalid response."""
+        effective_now = time.time() if now is None else now
+        if (isinstance(effective_now, bool) or not isinstance(effective_now, (int, float))
+                or not math.isfinite(effective_now) or isinstance(deadline_epoch, bool)
+                or not isinstance(deadline_epoch, (int, float))
+                or not math.isfinite(deadline_epoch) or effective_now >= deadline_epoch):
+            raise WorkerAdmissionDeadlineError("optimizer continuation is closed at the inherited deadline")
+        for value, label in ((campaign_id, "campaign_id"), (node_id, "node_id"),
+                             (followup_node_id, "followup_node_id"),
+                             (graph_command_id, "graph_command_id")):
+            if not isinstance(value, str) or not _JOB_ID.fullmatch(value):
+                raise WorkerQueueError(f"{label} is invalid")
+        if not isinstance(champion_snapshot_id, str) or not _GIT_OBJECT_ID.fullmatch(champion_snapshot_id):
+            raise WorkerQueueError("Champion snapshot ID must be a full Git object ID")
+        if (isinstance(champion_revision, bool) or not isinstance(champion_revision, int)
+                or champion_revision < 1 or not isinstance(followup_payload, dict)):
+            raise WorkerQueueError("optimizer follow-up intent is malformed")
+        payload_json = _canonical(followup_payload)
+        with self._transaction():
+            self._require_before_campaign_deadline(campaign_id, float(effective_now))
+            job = self.conn.execute("SELECT * FROM worker_jobs WHERE job_id=?", (job_id,)).fetchone()
+            if (job is None or job["campaign_id"] != campaign_id or job["state"] != "COMPLETED"
+                    or job["resource"] != "agent_calls"
+                    or not str(job["action_id"]).startswith("optimization:")):
+                raise WorkerQueueError("optimizer follow-up requires a completed optimizer job")
+            request = json.loads(job["request_json"])
+            durable = self.get_result(job_id)
+            failure = durable.get("result")
+            if (request.get("node_id") != node_id or not isinstance(failure, dict)
+                    or failure.get("schema") != "v2-optimization-failure-v1"
+                    or failure.get("status") != "COMPLETED_INVALID_MODEL_RESPONSE"
+                    or failure.get("node_id") != node_id
+                    or not isinstance(failure.get("provider_request_id"), str)
+                    or not failure.get("provider_request_id")
+                    or not isinstance(failure.get("provider_response_sha256"), str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", failure["provider_response_sha256"])
+                    or not isinstance(failure.get("usage"), dict)
+                    or any(type(failure["usage"].get(k)) is not int or failure["usage"][k] < 0
+                           for k in ("input_tokens", "output_tokens", "total_tokens"))):
+                raise WorkerQueueError("completed invalid optimizer receipt is incomplete or mismatched")
+            events = self.events(job_id)
+            dispatched = [e for e in events if e["event_type"] == "JOB_DISPATCHED"]
+            completed = [e for e in events if e["event_type"] == "JOB_COMPLETED"]
+            if (len(dispatched) != 1 or len(completed) != 1
+                    or any(e["event_type"] == "JOB_UNKNOWN" for e in events)
+                    or int(dispatched[0]["fence"]) != int(job["fence"])
+                    or int(completed[0]["fence"]) != int(job["fence"])
+                    or completed[0]["payload"].get("output_digest") != durable["output_digest"]
+                    or completed[0]["payload"].get("budget_breached") is not False):
+                raise WorkerQueueError("optimizer invalid-output trace is not a single conclusive dispatch")
+            actual_usage = completed[0]["payload"].get("actual_usage")
+            if (not isinstance(actual_usage, dict)
+                    or any(actual_usage.get(resource) != 1
+                           for resource in ("agent_calls", "experiments", "attempts"))):
+                raise WorkerQueueError("optimizer invalid-output resource accounting is incomplete")
+            reservations = self._reservation_rows(job)
+            if not reservations:
+                raise WorkerQueueError("completed invalid optimizer job lacks settled reservations")
+            for reservation in reservations:
+                row = self.conn.execute(
+                    "SELECT state,quality,actual,dispatch_state,fence FROM budget_reservations "
+                    "WHERE reservation_id=?", (reservation["reservation_id"],),
+                ).fetchone()
+                if (row is None or row["state"] != "SETTLED" or row["quality"] != "actual"
+                        or row["actual"] is None or row["dispatch_state"] != "DISPATCHED"
+                        or int(row["fence"]) != int(job["fence"])):
+                    raise WorkerQueueError("completed invalid optimizer reservation is not exactly settled")
+                if (reservation["resource"] == "model_tokens"
+                        and int(row["actual"]) != int(failure["usage"]["total_tokens"])):
+                    raise WorkerQueueError("optimizer token settlement differs from provider receipt")
+            existing = self.conn.execute(
+                "SELECT * FROM optimizer_invalid_followup_intents WHERE job_id=?", (job_id,),
+            ).fetchone()
+            expected = (campaign_id, node_id, champion_snapshot_id, champion_revision,
+                        followup_node_id, graph_command_id, payload_json, float(deadline_epoch))
+            if existing is not None:
+                observed = tuple(existing[k] for k in (
+                    "campaign_id", "node_id", "champion_snapshot_id", "champion_revision",
+                    "followup_node_id", "graph_command_id", "followup_payload_json", "deadline_epoch"))
+                if observed != expected:
+                    raise WorkerQueueError("optimizer follow-up replay conflicts with durable intent")
+                return {**dict(existing), "followup_payload": json.loads(existing["followup_payload_json"])}
+            self.conn.execute(
+                "INSERT INTO optimizer_invalid_followup_intents VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (job_id, campaign_id, node_id, champion_snapshot_id, champion_revision,
+                 followup_node_id, graph_command_id, payload_json, float(deadline_epoch), utc_now()),
+            )
+            row = self.conn.execute(
+                "SELECT * FROM optimizer_invalid_followup_intents WHERE job_id=?", (job_id,),
+            ).fetchone()
+            return {**dict(row), "followup_payload": json.loads(row["followup_payload_json"])}
+
+    def completed_invalid_optimizer_followup_intents(self, campaign_id: str) -> list[dict[str, Any]]:
+        rows = self.conn.execute(
+            "SELECT * FROM optimizer_invalid_followup_intents WHERE campaign_id=? ORDER BY created_at,job_id",
+            (campaign_id,),
+        ).fetchall()
+        return [{**dict(row), "followup_payload": json.loads(row["followup_payload_json"])}
+                for row in rows]
+
+    def completed_invalid_optimizer_retired_node_ids(self, campaign_id: str) -> set[str]:
+        """Exclude failed task nodes whose new Champion follow-up is durable."""
+        return {item["node_id"] for item in
+                self.completed_invalid_optimizer_followup_intents(campaign_id)}
 
     def events(self, job_id: str) -> list[dict[str, Any]]:
         return [{**dict(row), "payload": json.loads(row["payload_json"])} for row in self.conn.execute(

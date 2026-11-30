@@ -104,7 +104,9 @@ def _request_usage_summary(
             seen.add(rid)
         dispatched += 1
         usage = record.get("usage")
-        if record.get("status") not in {"COMPLETED", "FAILED"} or not isinstance(usage, dict):
+        if record.get("status") not in {
+            "COMPLETED", "FAILED", "COMPLETED_INVALID_OUTPUT",
+        } or not isinstance(usage, dict):
             unknown += 1
             continue
         complete = True
