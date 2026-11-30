@@ -4,9 +4,11 @@ import subprocess
 
 import json
 from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
 
+from benchmarks.autonomous_v01 import harbor_cleanup
 from benchmarks.autonomous_v01.harbor_cleanup import (
     arm_project_prefix,
     cleanup_arm_resources,
@@ -243,13 +245,22 @@ def test_arm_cleanup_stops_and_removes_only_exact_arm_scoped_compose_resources()
 
 
 @pytest.mark.parametrize("stop_failure", [False, True])
-def test_arm_cleanup_attempts_both_stops_concurrently_before_any_removal(stop_failure):
+def test_arm_cleanup_attempts_both_stops_concurrently_before_slow_removal(
+    monkeypatch, stop_failure,
+):
     arm_id = "pair-88-bananloop_full"
     docker = ArmDockerMock(arm_id)
     docker.objects["container"][CID_NEW] = {
         "project": arm_project_prefix(arm_id) + "__trial__env", "running": True,
     }
-    both_kills_started = Barrier(2)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(harbor_cleanup, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def finish_stop_delay():
+        clock.now += 3.0
+
+    both_kills_started = Barrier(2, action=finish_stop_delay)
+    removal_starts = []
 
     def run(argv, **kwargs):
         if argv[1] == "kill":
@@ -260,18 +271,49 @@ def test_arm_cleanup_attempts_both_stops_concurrently_before_any_removal(stop_fa
             for object_id in (CID, CID_NEW):
                 obj = docker.objects["container"].get(object_id)
                 assert obj is None or not obj["running"]
+            removal_starts.append(clock.now)
+            clock.now += 3.0
         return docker(argv, **kwargs)
 
-    result = cleanup_arm_resources(arm_id, creators_quiescent=True, run=run)
+    result = cleanup_arm_resources(
+        arm_id, creators_quiescent=True, run=run, wall_clock=lambda: 100.0 + clock.now,
+    )
 
     assert set(result["stopped"]) == ({CID_NEW} if stop_failure else {CID, CID_NEW})
     assert docker.objects["container"][CID_2]["running"]
     if stop_failure:
         assert result["status"] == "UNKNOWN"
         assert result["removed"] == []
+        assert removal_starts == []
     else:
         assert result["status"] == "CLEANED"
+        assert removal_starts == [3.0, 6.0]
+        assert set(result["containers_confirmed_stopped_at_utc"].values()) == {
+            "1970-01-01T00:01:43+00:00",
+        }
         assert {CID, CID_NEW}.isdisjoint(docker.objects["container"])
+
+
+def test_arm_cleanup_rejects_stop_confirmation_arriving_after_cutoff(monkeypatch):
+    arm_id = "pair-88-bananloop_full"
+    docker = ArmDockerMock(arm_id)
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(harbor_cleanup, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def run(argv, **kwargs):
+        result = docker(argv, **kwargs)
+        if argv[1:4] == ["inspect", "--format", "{{.State.Running}}"]:
+            clock.now = 5.001
+        return result
+
+    result = cleanup_arm_resources(
+        arm_id, creators_quiescent=True, run=run, wall_clock=lambda: 100.0 + clock.now,
+    )
+
+    assert result["status"] == "UNKNOWN"
+    assert "stop was not confirmed in time" in result["error"]
+    assert result["containers_confirmed_stopped_at_utc"] == {}
+    assert result["removed"] == []
 
 
 def test_arm_cleanup_rejects_invalid_arm_before_touching_docker():
