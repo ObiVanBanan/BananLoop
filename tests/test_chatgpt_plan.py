@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import sqlite3
 import stat
 import time
 from urllib.parse import parse_qs, urlparse
@@ -19,6 +20,10 @@ from bananloop.chatgpt_responses import (
     ChatGPTPlanResearcher, ChatGPTPlanOptimizer, ChatGPTPlanIntegrationVerifier,
     ChatGPTPlanProtocolVerifier, ChatGPTPlanResponseError, CompletedInvalidModelResponse, INSTRUCTIONS,
     collect_completed, _event_stream,
+)
+from bananloop.provider_observability import (
+    ProviderDispatchDeadlineExpired, check_provider_dispatch_deadline,
+    record_provider_dispatch,
 )
 
 
@@ -496,6 +501,49 @@ def test_dispatch_observer_failure_prevents_http_request(tmp_path):
     assert conn.sent == []
     assert receipts[0]["dispatched"] is False
     assert receipts[0]["dispatch_id"] is None
+
+
+def test_deadline_crossing_after_durable_admission_blocks_http_request(tmp_path, monkeypatch):
+    auth, _ = _auth(tmp_path)
+    _connect(auth)
+    database = tmp_path / "campaign.sqlite3"
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE events(event_type TEXT,payload_json TEXT,created_at TEXT)")
+    clock = [100.0]
+    deadline = 101.0
+    monkeypatch.setattr("bananloop.provider_observability.time.time", lambda: clock[0])
+    admitted = []
+
+    def observe(event):
+        record_provider_dispatch(database, event, deadline_epoch=deadline)
+        admitted.append(event)
+        # Adversarially model a slow COMMIT or process pause after the event.
+        clock[0] = deadline
+
+    conn = FakeConnection(_finished())
+    receipts = []
+    researcher = ChatGPTPlanResearcher(
+        auth, approved_model="gpt-6-luna", transport_factory=lambda *args, **kwargs: conn,
+        dispatch_observer=observe,
+        dispatch_guard=lambda: check_provider_dispatch_deadline(deadline),
+        call_observer=receipts.append,
+    )
+    public = {"protocol": "rpdi13r-researcher-one-shot-v1",
+              "role_context": {"public_task": "investigate"},
+              "visible_documents": {"README.md": "hello"}, "instruction": "test",
+              "available_research_memory": []}
+    with pytest.raises(ProviderDispatchDeadlineExpired, match="before provider HTTP"):
+        researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
+                   prompt_digest="a" * 64, max_model_tokens=100)
+    assert conn.sent == []
+    assert receipts[0]["dispatched"] is False
+    assert receipts[0]["dispatch_id"] == admitted[0]["dispatch_id"]
+    with sqlite3.connect(database) as conn_db:
+        event_type, payload = conn_db.execute(
+            "SELECT event_type,payload_json FROM events"
+        ).fetchone()
+    assert event_type == "V2_PROVIDER_DISPATCH_ADMITTED"
+    assert json.loads(payload)["admitted_at_epoch"] < deadline
 
 
 def test_optimizer_siwc_protocol_is_pinned_and_tool_free(tmp_path):

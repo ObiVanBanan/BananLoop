@@ -33,6 +33,7 @@ from .trusted_evaluator import (
 )
 from .provider_observability import (
     ProviderDispatchDeadlineExpired,
+    check_provider_dispatch_deadline,
     record_provider_dispatch as _record_provider_dispatch,
 )
 from .v2_optimization_runtime import (
@@ -889,6 +890,12 @@ def run_v2_optimize(args: Namespace, *,
                     raise V2OptimizationCLIError(str(exc)) from exc
             return record
 
+        def guard_dispatch() -> None:
+            try:
+                check_provider_dispatch_deadline(task_deadline_epoch)
+            except ProviderDispatchDeadlineExpired as exc:
+                raise V2OptimizationCLIError(str(exc)) from exc
+
         optimizer_ctor = optimizer_factory or ChatGPTPlanOptimizer
         verifier_ctor = verifier_factory or ChatGPTPlanIntegrationVerifier
         optimizer_kwargs: dict[str, Any] = {
@@ -901,8 +908,10 @@ def run_v2_optimize(args: Namespace, *,
         # the production HTTP adapters persist a write-ahead dispatch event.
         if optimizer_factory is None:
             optimizer_kwargs["dispatch_observer"] = observe_dispatch("optimizer")
+            optimizer_kwargs["dispatch_guard"] = guard_dispatch
         if verifier_factory is None:
             verifier_kwargs["dispatch_observer"] = observe_dispatch("integration_verifier")
+            verifier_kwargs["dispatch_guard"] = guard_dispatch
         optimizer = optimizer_ctor(
             auth, approved_model=optimizer_role.model,
             timeout_seconds=initial_model_timeout,

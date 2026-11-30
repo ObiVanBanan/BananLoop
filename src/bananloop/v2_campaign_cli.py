@@ -33,7 +33,8 @@ from .graph_store import GraphRepository
 from .migrations import create_v5_graph_schema
 from .registry import CampaignRegistry
 from .provider_observability import (
-    ProviderDispatchDeadlineExpired, record_provider_dispatch,
+    ProviderDispatchDeadlineExpired, check_provider_dispatch_deadline,
+    record_provider_dispatch,
 )
 from .roles import RoleDefinitionV1, RoleRegistryV1, TeamManifestAuthority
 from .capabilities import CapabilityPolicyV2
@@ -1023,6 +1024,7 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
                                        remaining_calls: int | None,
                                        call_observer: Any,
                                        dispatch_observer: Any = None,
+                                       dispatch_guard: Any = None,
                                        deadline_epoch: float | None = None,
                                        trusted_public_evidence_digests: tuple[str, ...] = ()) -> dict[str, Any]:
     """Recover proposal records and spend only the explicitly available verifier calls."""
@@ -1053,6 +1055,8 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
     )
     if dispatch_observer is not None and hasattr(verifier, "dispatch_observer"):
         verifier.dispatch_observer = dispatch_observer
+    if dispatch_guard is not None and hasattr(verifier, "dispatch_guard"):
+        verifier.dispatch_guard = dispatch_guard
     results: list[dict[str, Any]] = []
     used_calls = 0
     for proposal in authority.pending_proposals(campaign_id):
@@ -1466,6 +1470,14 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                     raise V2CampaignCLIError(str(exc)) from exc
             return record
 
+        def guard_dispatch(deadline: float | None = None) -> None:
+            active_deadline = (runtime.adapter.campaign_deadline_epoch
+                               if deadline is None else deadline)
+            try:
+                check_provider_dispatch_deadline(active_deadline)
+            except ProviderDispatchDeadlineExpired as exc:
+                raise V2CampaignCLIError(str(exc)) from exc
+
         # Core inserts this exact registered catalog after reading the frozen
         # Board Games task config; it is not worker-selected data.
         researcher = ChatGPTPlanResearcher(
@@ -1478,6 +1490,8 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
         )
         if hasattr(researcher, "dispatch_observer"):
             researcher.dispatch_observer = observe_dispatch("researcher")
+        if hasattr(researcher, "dispatch_guard"):
+            researcher.dispatch_guard = guard_dispatch
         try:
             researcher.check_model()
         except SIWCError as exc:
@@ -1500,6 +1514,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 dispatch_observer=observe_dispatch(
                     "independent_verifier", runtime.adapter.campaign_deadline_epoch,
                 ),
+                dispatch_guard=lambda: guard_dispatch(runtime.adapter.campaign_deadline_epoch),
                 deadline_epoch=runtime.adapter.campaign_deadline_epoch,
             )
             verifier_calls += int(reviews_before["calls_used"])
@@ -1558,6 +1573,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 dispatch_observer=observe_dispatch(
                     "independent_verifier", runtime.adapter.campaign_deadline_epoch,
                 ),
+                dispatch_guard=lambda: guard_dispatch(runtime.adapter.campaign_deadline_epoch),
                 deadline_epoch=runtime.adapter.campaign_deadline_epoch,
             )
             result["protocol_reviews"] = reviews_after["reviews"]

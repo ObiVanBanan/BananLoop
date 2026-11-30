@@ -70,12 +70,12 @@ def test_provider_dispatch_event_is_durable_and_deadline_fenced(tmp_path):
         row = conn.execute(
             "SELECT event_type,payload_json,created_at FROM events"
         ).fetchone()
-    assert row is not None and row[0] == "V2_PROVIDER_DISPATCH_STARTED"
+    assert row is not None and row[0] == "V2_PROVIDER_DISPATCH_ADMITTED"
     payload = json.loads(row[1])
     assert payload["dispatch_id"] == "dispatch-1"
     assert payload["role_id"] == "optimizer"
-    assert payload["task_deadline_epoch"] > payload["dispatch_started_at_epoch"]
-    assert payload["dispatch_started_at_utc"] == row[2]
+    assert payload["task_deadline_epoch"] > payload["admitted_at_epoch"]
+    assert payload["admitted_at_utc"] == row[2]
 
     with pytest.raises(ProviderDispatchDeadlineExpired, match="deadline expired"):
         _record_provider_dispatch(

@@ -386,6 +386,7 @@ class ChatGPTPlanResearcher:
                  instructions: str = INSTRUCTIONS,
                  call_observer: Callable[[dict[str, Any]], None] | None = None,
                  dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
                  input_fields: frozenset[str] = frozenset({
                      "protocol", "role_context", "visible_documents", "instruction",
                      "available_research_memory",
@@ -402,6 +403,7 @@ class ChatGPTPlanResearcher:
         self.instructions = instructions
         self.call_observer = call_observer
         self.dispatch_observer = dispatch_observer
+        self.dispatch_guard = dispatch_guard
         self.request_history: list[dict[str, Any]] = []
         self.input_fields = input_fields
         self.last_usage: dict[str, Any] | None = None
@@ -504,6 +506,10 @@ class ChatGPTPlanResearcher:
                     "request_timeout_seconds": request_timeout,
                 })
             self.last_dispatch_id = dispatch_id
+            # The durable admission transaction may have taken time or the process
+            # may have been paused after it; check again at the HTTP-call boundary.
+            if self.dispatch_guard is not None:
+                self.dispatch_guard()
             self.last_status = "DISPATCHED"
             dispatched = True
             connection.request(
@@ -570,7 +576,8 @@ class ChatGPTPlanOptimizer(ChatGPTPlanResearcher):
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
                  call_observer: Callable[[dict[str, Any]], None] | None = None,
-                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None):
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
@@ -578,6 +585,7 @@ class ChatGPTPlanOptimizer(ChatGPTPlanResearcher):
                          instructions=OPTIMIZER_INSTRUCTIONS,
                          call_observer=call_observer,
                          dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
                          input_fields=frozenset({
                              "protocol", "role_context", "selected_hypothesis_id", "visible_documents",
                              "writable_paths", "instruction",
@@ -591,7 +599,8 @@ class ChatGPTPlanIntegrationVerifier(ChatGPTPlanResearcher):
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
                  call_observer: Callable[[dict[str, Any]], None] | None = None,
-                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None):
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
@@ -599,6 +608,7 @@ class ChatGPTPlanIntegrationVerifier(ChatGPTPlanResearcher):
                          instructions=INTEGRATION_VERIFIER_INSTRUCTIONS,
                          call_observer=call_observer,
                          dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
                          input_fields=frozenset({
                              "protocol", "role_context", "candidate_snapshot_id",
                              "protocol_digest",
@@ -662,7 +672,8 @@ class ChatGPTPlanProtocolVerifier(ChatGPTPlanResearcher):
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
                  call_observer: Callable[[dict[str, Any]], None] | None = None,
-                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None):
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
@@ -670,6 +681,7 @@ class ChatGPTPlanProtocolVerifier(ChatGPTPlanResearcher):
                          instructions=PROTOCOL_VERIFIER_INSTRUCTIONS,
                          call_observer=call_observer,
                          dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
                          input_fields=frozenset({"protocol", "role_context", "proposal_digest"}))
 
     def executor(self, manifest: Any, instance_id: str):
