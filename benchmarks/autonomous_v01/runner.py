@@ -9,8 +9,9 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import json
 import inspect
+import io
+import json
 import os
 import random
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -230,6 +232,27 @@ def _read_protocol_review_attestation(descriptor: dict[str, Any]) -> bytes | Non
     return raw
 
 
+def _validate_fixture_runtime_sources(adapter_id: str, fixture: dict[str, Any]) -> None:
+    """Reject pinned fixtures whose bundled runtime code is stale for this checkout."""
+    if adapter_id != "sketched-newton-public-v1":
+        return
+    from benchmarks.autoresearchexam.sketched_newton_runner import _RUNTIME_FILES
+
+    try:
+        encoded = fixture["evaluator_bundle_base64"]
+        if not isinstance(encoded, str):
+            raise ValueError
+        bundle = base64.b64decode(encoded, validate=True)
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            for name, source_path in _RUNTIME_FILES.items():
+                if archive.read(name) != source_path.read_bytes():
+                    raise ValueError
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        raise ValueError(
+            "evaluator fixture bundle runtime sources differ from this checkout; rebuild the fixture",
+        ) from None
+
+
 def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, Any]]) -> list[str]:
     """Verify per-task source, fixture, overlay, and launch pins without running them."""
     from benchmarks.autoresearchexam.prepare_safe_harbor_task import validate_local_public_dev_overlay
@@ -270,6 +293,7 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
             if (not fixture.is_file() or fixture.is_symlink()
                     or hashlib.sha256(fixture.read_bytes()).hexdigest() != descriptor.get("fixture_sha256")):
                 raise ValueError("evaluator fixture is missing or its SHA differs from descriptor")
+            _validate_fixture_runtime_sources(adapter.get("adapter_id", ""), read_json(fixture))
             if (not overlay.is_dir() or not overlay_task.is_file() or overlay_task.is_symlink()
                     or hashlib.sha256(overlay_task.read_bytes()).hexdigest()
                     != descriptor.get("overlay_task_sha256")):

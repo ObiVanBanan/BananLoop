@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -24,6 +27,7 @@ from benchmarks.autonomous_v01.runner import (
     authorize_benchmark_pivot,
     canonical_sha,
     _exploration_usage_observation,
+    _validate_fixture_runtime_sources,
     offline_preflight,
     parse_codex_jsonl_usage,
     run_fake_series,
@@ -33,6 +37,28 @@ from benchmarks.autonomous_v01.runner import (
 )
 from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
+
+
+def test_newton_fixture_preflight_rejects_stale_runtime_bundle_sources():
+    from benchmarks.autoresearchexam.sketched_newton_runner import _RUNTIME_FILES
+
+    def fixture_bundle(*, stale: bool) -> dict[str, str]:
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w") as archive:
+            for name, source_path in _RUNTIME_FILES.items():
+                content = source_path.read_bytes()
+                if stale and name == "public_devkit.py":
+                    content += b"\n# stale runtime fixture\n"
+                archive.writestr(name, content)
+        return {"evaluator_bundle_base64": base64.b64encode(bundle.getvalue()).decode("ascii")}
+
+    _validate_fixture_runtime_sources("sketched-newton-public-v1", fixture_bundle(stale=False))
+    with pytest.raises(ValueError, match="runtime sources differ.*rebuild the fixture"):
+        _validate_fixture_runtime_sources("sketched-newton-public-v1", fixture_bundle(stale=True))
+
+
+def test_other_task_fixture_preflight_does_not_apply_newton_bundle_rules():
+    _validate_fixture_runtime_sources("shortest-ci-public-v1", {"evaluator_bundle_base64": "invalid"})
 
 
 def _dispatch_fake_executables_through_python(monkeypatch, *paths):
