@@ -1339,6 +1339,7 @@ class V2OptimizationRuntime:
         worker_id: str = "v2-optimization",
         deadline_stop_requested: Callable[[], bool] | None = None,
         deadline_epoch: float | None = None,
+        deadline_cleanup_handoff: bool = False,
     ) -> dict[str, Any]:
         """Run scheduler-selected Optimization/evaluation/verification steps.
 
@@ -1423,6 +1424,13 @@ class V2OptimizationRuntime:
                     "reason": "INSUFFICIENT_TIME_FOR_APPROVED_DEV_WINDOW_AND_CLEANUP",
                     "deadline_epoch": deadline_epoch,
                 })
+                if deadline_cleanup_handoff:
+                    self.stop(reason="DEV admission closed; launcher owns deadline finalization")
+                    return self._finish_campaign_run({
+                        "status": "DEADLINE_DRAINING", "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
                 while (remaining := deadline_epoch - time.time()) > 0:
                     time.sleep(min(remaining, 1.0))
                 self.stop(reason="campaign deadline reached")

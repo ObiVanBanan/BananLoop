@@ -328,7 +328,7 @@ def inspect_harbor_result(job_dir: Path, *, task_id: str, overlay_path: str,
     if status not in {"ALL_NODES_COMPLETE", "STEP_LIMIT", "ITERATION_LIMIT",
                       "DEADLINE_EXCEEDED", "CONVERGED_REPEATED_EXPERIMENT", "COMPLETED",
                       "LIMIT_EXHAUSTED", "RUN_FAILED", "DEADLINE_FINALIZED",
-                      "DEADLINE_NO_VERIFIED_CHAMPION"}:
+                      "DEADLINE_NO_VERIFIED_CHAMPION", "DEADLINE_DRAINING"}:
         raise ValueError("BananLoop bridge returned an unrecognized terminal status")
     calls = bananloop.get("provider_call_attempts")
     if type(calls) is not int or calls < 0:

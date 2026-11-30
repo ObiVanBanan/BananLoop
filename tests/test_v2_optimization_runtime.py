@@ -391,7 +391,8 @@ def test_deadline_finalization_stops_before_dispatching_another_step():
     assert stopped == ["campaign deadline reached"]
 
 
-def test_time_only_waits_for_original_deadline_after_dev_refusal(monkeypatch):
+@pytest.mark.parametrize("handoff", [False, True])
+def test_time_only_drains_after_dev_refusal(monkeypatch, handoff):
     from types import SimpleNamespace
 
     from bananloop import v2_optimization_runtime as module
@@ -426,11 +427,12 @@ def test_time_only_waits_for_original_deadline_after_dev_refusal(monkeypatch):
 
     result = runtime.run_campaign(
         visible_paths=["src"], benchmark_time_only=True, deadline_epoch=131.0,
+        deadline_cleanup_handoff=handoff,
     )
 
     assert attempts == [100.0]
-    assert stops == [131.0]
-    assert result["status"] == "DEADLINE_REACHED"
+    assert stops == ([100.0] if handoff else [131.0])
+    assert result["status"] == ("DEADLINE_DRAINING" if handoff else "DEADLINE_REACHED")
     assert result["steps"][0]["status"] == "EVALUATOR_REFUSED_BEFORE_DISPATCH"
 
 

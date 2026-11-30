@@ -165,6 +165,10 @@ class AREBananLoopOptimizationAgent(BaseAgent):
         benchmark_time_only = raw.get("benchmark_time_only", False)
         if not isinstance(benchmark_time_only, bool):
             raise RuntimeError("benchmark_time_only must be a boolean")
+        if "deadline_cleanup_handoff" in raw and (
+                not isinstance(raw["deadline_cleanup_handoff"], bool)
+                or (raw["deadline_cleanup_handoff"] and not benchmark_time_only)):
+            raise RuntimeError("deadline cleanup handoff is only supported in Time Only")
         if local_public_dev_only and (
                 adapter_id not in _LOCAL_PUBLIC_DEV_ADAPTERS or contract_probe_only):
             raise RuntimeError("local public DEV mode requires one allowlisted task adapter")
@@ -858,6 +862,7 @@ class AREBananLoopOptimizationAgent(BaseAgent):
 
         report = await asyncio.to_thread(
             run_v2_optimize, args, evaluator_runner_factory=runner_factory,
+            deadline_cleanup_handoff=raw.get("deadline_cleanup_handoff", False),
         )
         context.metadata = {
             **(context.metadata or {}),

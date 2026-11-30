@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import subprocess
 import time
@@ -68,7 +69,11 @@ def cleanup_arm_resources(
     if (isinstance(total_timeout, bool) or not isinstance(total_timeout, (int, float))
             or not 0 < total_timeout <= TOTAL_CLEANUP_SECONDS
             or isinstance(stop_timeout, bool) or not isinstance(stop_timeout, (int, float))
-            or not 0 < stop_timeout <= min(STOP_CLEANUP_SECONDS, total_timeout)):
+            or not 0 < stop_timeout <= total_timeout
+            or (arm_deadline_epoch is None and stop_timeout > STOP_CLEANUP_SECONDS)
+            or (arm_deadline_epoch is not None
+                and (type(arm_deadline_epoch) not in {float, int}
+                     or not math.isfinite(arm_deadline_epoch)))):
         return {"status": "UNKNOWN", "found": [], "stopped": [], "removed": [],
                 "error": "invalid cleanup timeout"}
     try:

@@ -714,7 +714,8 @@ def _safe_paths(visible_paths: list[str], write_paths: list[str]) -> tuple[list[
 def run_v2_optimize(args: Namespace, *,
                     optimizer_factory: Callable[..., Any] | None = None,
                     verifier_factory: Callable[..., Any] | None = None,
-                    evaluator_runner_factory: Callable[[Any], Any] | None = None) -> dict[str, Any]:
+                    evaluator_runner_factory: Callable[[Any], Any] | None = None,
+                    deadline_cleanup_handoff: bool = False) -> dict[str, Any]:
     """Run one bounded Optimization child using its frozen spec and role registry.
 
     Provider request allowance is shared by optimizer and integration verifier.
@@ -1042,6 +1043,7 @@ def run_v2_optimize(args: Namespace, *,
                 ) if benchmark_time_only and task_deadline_epoch is not None else None,
                 deadline_epoch=(float(task_deadline_epoch)
                                 if benchmark_time_only and task_deadline_epoch is not None else None),
+                deadline_cleanup_handoff=deadline_cleanup_handoff,
             )
             if benchmark_time_only and result.get("status") == "BUDGET_EXHAUSTED":
                 result["technical_limit_status"] = result.get("status")

@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -204,9 +205,15 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
     except ValueError:
         receipt = {}
     deadline_outcome = _deadline_outcome(worker, receipt, deadline)
+    bridge = receipt.get("harbor_bridge_receipt")
+    drained = (worker.get("status") == "COMPLETED"
+               and worker.get("creator_quiescence") == "PROVEN"
+               and receipt.get("status") == "DEADLINE_DRAINING"
+               and isinstance(bridge, dict)
+               and bridge.get("bananloop_status") == "DEADLINE_DRAINING")
     deadline_recovery: dict[str, Any] | None = None
     partial: dict[str, Any] = {"status": "UNKNOWN", "files": []}
-    if deadline_outcome is None:
+    if deadline_outcome is None and not drained:
         # The worker owns artifact capture. Re-copying its source into the same
         # exclusive destination can turn a valid CAPTURED receipt into UNKNOWN.
         worker_artifact = receipt.get("final_artifact") if receipt else None
@@ -226,7 +233,7 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
     # Cleanup only after worker process-group exit. UNKNOWN project derivation
     # authorizes no Docker calls; partial cleanup receipts remain visible.
     from .harbor_trial_projects import identify_trial_compose_projects
-    from .harbor_cleanup import cleanup_arm_resources
+    from .harbor_cleanup import STOP_CLEANUP_SECONDS, TOTAL_CLEANUP_SECONDS, cleanup_arm_resources
     # A worker receipt with one of these backend terminal states proves it
     # returned before the Harbor run invocation. With its isolated jobs_root
     # absent, there are no Harbor side effects to clean and its outcome remains
@@ -277,11 +284,18 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
         # cleanup works even when Harbor did not persist its final artifacts.
         # Convert the absolute arm deadline to the remaining 5-second stop
         # window so watchdog return latency cannot extend AC-02's limit.
-        stop_budget = max(0.0, min(5.0, 5.0 + deadline.remaining()))
+        stop_limit = TOTAL_CLEANUP_SECONDS if drained else STOP_CLEANUP_SECONDS
+        stop_budget = max(0.0, min(stop_limit, STOP_CLEANUP_SECONDS + deadline.remaining()))
         cleanup = cleanup_arm_resources(arm_id, creators_quiescent=True,
                                         stop_timeout=stop_budget,
                                         arm_deadline_epoch=deadline.epoch)
     cleanup_ok = cleanup.get("status") == "CLEANED"
+    if drained:
+        # No creator or research worker is left. Only the launcher waits,
+        # so Harbor can release its containers before the original deadline.
+        while (remaining := deadline.remaining()) > 0:
+            time.sleep(min(remaining, 1.0))
+        deadline_outcome = "COOPERATIVE_DEADLINE_DRAIN"
     if deadline_outcome is not None:
         result["deadline_outcome"] = "DEADLINE_REACHED"
         result["deadline_stop_source"] = deadline_outcome

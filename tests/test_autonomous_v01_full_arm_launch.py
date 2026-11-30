@@ -479,7 +479,20 @@ def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champio
         "jobs_root": str(arm_root / "harbor-jobs"), "harbor_binary": "/bin/false",
         "manifest_sha256": manifest["manifest_sha256"],
     }}
-    if mode == "before":
+    def sleep(seconds):
+        assert calls == ["cleanup"]
+        # The launcher cannot export until the original deadline is reached.
+        assert not (arm_root / "recovered-project").exists()
+        remaining[0] -= seconds
+
+    calls = []
+    remaining = [25.0]
+    if mode == "drained":
+        from types import SimpleNamespace
+
+        deadline = SimpleNamespace(epoch=time.time() + 25, remaining=lambda: remaining[0])
+        monkeypatch.setattr(launch, "time", SimpleNamespace(sleep=sleep))
+    elif mode == "before":
         deadline = ArmDeadline(time.time() + 60, time.monotonic() + 60)
     else:
         deadline = ArmDeadline(time.time(), time.monotonic())
@@ -496,6 +509,15 @@ def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champio
                 _database(campaign_root, baseline, champion, revision=1, campaign_id=campaign_id)
             else:
                 _database(campaign_root, baseline, revision=0, campaign_id=campaign_id)
+        if mode == "drained":
+            (arm_root / "worker-result.json").write_text(json.dumps({
+                "status": "DEADLINE_DRAINING", "arm_id": arm_id, "task_id": "task-4",
+                "manifest_sha256": manifest["manifest_sha256"], "deadline_epoch": deadline.epoch,
+                "usage_unknown": False,
+                "harbor_bridge_receipt": {"bananloop_status": "DEADLINE_DRAINING"},
+            }))
+            return {"status": "COMPLETED", "returncode": 0,
+                    "deadline_epoch": deadline.epoch, "creator_quiescence": "PROVEN"}
         if mode == "cooperative" or mode == "before":
             artifacts = arm_root / "final-artifacts"
             artifacts.mkdir()
@@ -520,10 +542,17 @@ def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champio
     monkeypatch.setattr("benchmarks.autonomous_v01.harbor_trial_projects.identify_trial_compose_projects",
                         lambda _root: {"status": "KNOWN", "projects": [], "configs_seen": 0,
                                        "inventory_complete": True, "error": None})
-    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
-                        lambda *_args, **_kwargs: {"status": cleanup_status, "arm_id": arm_id,
-                            "found": [], "stopped": [], "removed": [],
-                            **({"error": "synthetic cleanup failure"} if cleanup_status != "CLEANED" else {})})
+    def clean(*_args, **kwargs):
+        if mode == "drained":
+            assert remaining == [25.0]
+            assert kwargs["stop_timeout"] == 15.0
+            assert kwargs["arm_deadline_epoch"] == deadline.epoch
+            remaining[0] -= 9.0  # Docker takes longer than the post-cutoff stop window.
+            calls.append("cleanup")
+        return {"status": cleanup_status, "arm_id": arm_id, "found": [], "stopped": [], "removed": [],
+                **({"error": "synthetic cleanup failure"} if cleanup_status != "CLEANED" else {})}
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources", clean)
     record = launch.launch_full_arm(
         manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
         expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4",
@@ -531,6 +560,25 @@ def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champio
         arm_root=arm_root, candidate_path=candidate, deadline=deadline,
     )
     return record, arm_root, checkout, baseline, champion
+
+
+@pytest.mark.parametrize("cleanup_status", ["CLEANED", "UNKNOWN"])
+def test_launcher_cleans_drained_arm_before_deadline_and_gates_recovery(
+        tmp_path, monkeypatch, cleanup_status):
+    record, arm_root, _, _, champion = _launch_synthetic_deadline(
+        tmp_path, monkeypatch, mode="drained", cleanup_status=cleanup_status,
+    )
+
+    result = record["result"]
+    assert result["deadline_stop_source"] == "COOPERATIVE_DEADLINE_DRAIN"
+    assert result["deadline_outcome"] == "DEADLINE_REACHED"
+    if cleanup_status == "CLEANED":
+        assert result["status"] == "DEADLINE_FINALIZED"
+        assert result["champion_snapshot_id"] == champion
+        assert (arm_root / "final-artifacts" / "answer.py").read_text() == "earlier verified Champion\n"
+    else:
+        assert result["result_status"] == "RECOVERY_NOT_ATTEMPTED"
+        assert not (arm_root / "recovered-project").exists()
 
 
 @pytest.mark.parametrize("mode", ["cooperative", "watchdog"])

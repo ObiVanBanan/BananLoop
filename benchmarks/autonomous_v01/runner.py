@@ -1803,6 +1803,8 @@ class BananLoopFullBackend:
                                for item in harbor_tasks)):
                 raise ValueError("Harbor job does not consume the arm-scoped task overlay")
             bl_config["deadline_epoch"] = deadline_epoch
+            if bl_config.get("benchmark_time_only") is True:
+                bl_config["deadline_cleanup_handoff"] = True
             bl_config["time_limit_seconds"] = max(1, min(3600, int(remaining)))
             bl_config["repo"] = str(repo)
             bl_config["state_dir"] = str(state_dir)
@@ -1867,6 +1869,15 @@ class BananLoopFullBackend:
                     status = "LIMIT_EXHAUSTED"
                 elif bridge_receipt.get("public_submission_unknown"):
                     status = "INTERRUPTED_UNKNOWN"
+                elif bridge_receipt.get("bananloop_status") == "DEADLINE_DRAINING":
+                    return {
+                        "status": "DEADLINE_DRAINING", "deadline_epoch": deadline_epoch,
+                        "exploration_status": explore_report.get("status"),
+                        "child_campaign_id": pivot["child_campaign_id"],
+                        "harbor_bridge_receipt": bridge_receipt,
+                        "model_turns_observed": observed_calls + optimization_calls,
+                        "usage_unknown": usage_unknown,
+                    }
                 elif bridge_receipt.get("bananloop_status") in {"DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION"}:
                     status = bridge_receipt["bananloop_status"]
                 elif bridge_receipt.get("bananloop_status") == "RUN_FAILED":
