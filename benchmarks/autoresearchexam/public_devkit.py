@@ -38,6 +38,12 @@ class PublicDevkitTimeoutError(PublicDevkitError):
 class PublicDevkitCleanupError(PublicDevkitError):
     """The evaluator stopped without proof that its workload is isolated."""
 
+    def __init__(self, message: str, *, timeout_observed: bool = False):
+        super().__init__(message)
+        # A safe, closed vocabulary fact for the trusted adapter.  Do not keep
+        # exception text, candidate data, or container output here.
+        self.timeout_observed = timeout_observed
+
 
 def run_public_devkit(
     candidate: bytes,
@@ -162,23 +168,29 @@ def _run_bounded_container(
         except UnicodeDecodeError:
             raise PublicDevkitError("public ARE DEV output is not UTF-8") from None
     except BaseException as exc:
+        # Attempt both containment cleanup operations even if the first one
+        # fails.  A Docker CLI stop/remove error must not skip killing/reaping
+        # the local process group.
+        timeout_observed = isinstance(exc, PublicDevkitTimeoutError)
+        container_absent = False
         try:
             container_receipt = _stop_container(docker_binary, container_name)
-            process_group_absent = _stop_evaluator_process_group(process)
-        except PublicDevkitCleanupError:
-            raise
+            container_absent = container_receipt.get("container_absent") is True
         except Exception:
+            container_receipt = None
+        try:
+            process_group_absent = _stop_evaluator_process_group(process)
+        except Exception:
+            process_group_absent = False
+        if not container_absent or not process_group_absent:
             raise PublicDevkitCleanupError(
-                "public DEV timeout cleanup could not be verified",
-            ) from None
-        if not process_group_absent:
-            raise PublicDevkitCleanupError(
-                "public DEV evaluator process group remains after cleanup",
+                "public DEV cleanup could not be verified",
+                timeout_observed=timeout_observed,
             ) from None
         if isinstance(exc, PublicDevkitTimeoutError):
             exc.cleanup_receipt = {
                 "status": "VERIFIED_STOPPED",
-                "container_absent": container_receipt["container_absent"],
+                "container_absent": True,
                 "evaluator_process_group_absent": True,
                 "candidate_mount_readonly": True,
             }

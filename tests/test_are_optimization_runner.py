@@ -15,7 +15,8 @@ from bananloop.trusted_evaluator import TrustedEvaluatorAdapter, TrustedEvaluato
 from bananloop.worker_queue import DurableWorkerQueue
 from bananloop.trusted_evaluator import _case_protocol_digest
 from bananloop.v2_optimization_cli import (
-    V2OptimizationCLIError, _public_evaluator_failure_detail, _task_request_timeout,
+    V2OptimizationCLIError, _evaluator_stop_evidence,
+    _public_evaluator_failure_detail, _task_request_timeout,
 )
 from benchmarks.autoresearchexam.optimization_runner import AREPublicEvaluatorRunner
 from benchmarks.autoresearchexam.public_grader import PublicAREGrader, PublicGraderError
@@ -370,6 +371,7 @@ def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path, re
 @pytest.mark.parametrize("runner_mode", ["base", "checkpoint"])
 @pytest.mark.parametrize("scenario", [
     "expired", "reserve", "transport_unknown", "public_candidate_timeout",
+    "timeout_cleanup_unverified", "cleanup_unverified",
 ])
 def test_adapter_accounts_only_real_are_dispatches_durably(
         tmp_path, monkeypatch, runner_mode, scenario):
@@ -431,6 +433,8 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         "expired": (120.0, 120.0),
         "reserve": (100.0, 120.0),
         "transport_unknown": (100.0, 200.0),
+        "timeout_cleanup_unverified": (100.0, 200.0),
+        "cleanup_unverified": (100.0, 200.0),
         # This is the production edge: dispatch is allowed at 31s remaining,
         # and the public evaluator receives the exact remaining budget less
         # the existing 25s cleanup allowance (6s), not an artificial 90s gate.
@@ -455,6 +459,13 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
                 "status": "VERIFIED_STOPPED", "container_absent": True,
                 "evaluator_process_group_absent": True, "candidate_mount_readonly": True,
             })
+        if scenario in {"timeout_cleanup_unverified", "cleanup_unverified"}:
+            from benchmarks.autoresearchexam.public_devkit import PublicDevkitCleanupError
+
+            raise PublicDevkitCleanupError(
+                "private cleanup diagnostics",
+                timeout_observed=scenario == "timeout_cleanup_unverified",
+            )
         raise RuntimeError("synthetic transport uncertainty")
 
     runner = runner_class(
@@ -533,10 +544,26 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         assert called == ["dev"]
         events = queue.events(job_id)
         assert "JOB_DISPATCHED" in {event["event_type"] for event in events}
+        assert sum(event["event_type"] == "JOB_DISPATCHED" for event in events) == 1
         if scenario == "public_candidate_timeout":
             assert _public_evaluator_failure_detail(raised.value) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
             assert timeouts == [6]
             assert any("PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH" in event["payload"].get("reason", "")
+                       and "UNKNOWN" in event["payload"].get("reason", "") for event in events)
+        elif scenario in {"timeout_cleanup_unverified", "cleanup_unverified"}:
+            expected_detail = (
+                "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED"
+                if scenario == "timeout_cleanup_unverified"
+                else "PUBLIC_DEV_CLEANUP_UNVERIFIED"
+            )
+            assert _public_evaluator_failure_detail(raised.value) == expected_detail
+            assert "private cleanup diagnostics" not in str(raised.value)
+            stop = _evaluator_stop_evidence(raised.value)
+            assert stop == {
+                "dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+                "stop_reason": expected_detail + "_AFTER_DISPATCH",
+            }
+            assert any(stop["stop_reason"] in event["payload"].get("reason", "")
                        and "UNKNOWN" in event["payload"].get("reason", "") for event in events)
         else:
             assert _public_evaluator_failure_detail(raised.value) is None

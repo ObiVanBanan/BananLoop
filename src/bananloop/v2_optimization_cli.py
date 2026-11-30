@@ -222,6 +222,23 @@ def _evaluator_stop_evidence(exc: BaseException) -> dict[str, str] | None:
             "outcome": "UNKNOWN",
             "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
         }
+    if detail in {
+        "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
+        "PUBLIC_DEV_CLEANUP_UNVERIFIED",
+    }:
+        # The evaluator request was dispatched, but containment cleanup did
+        # not produce the complete receipt required to classify a timeout as
+        # safely stopped.  Do not turn this into a terminal score or retry.
+        suffix = (
+            "TIMEOUT_CLEANUP_UNVERIFIED"
+            if detail == "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED"
+            else "CLEANUP_UNVERIFIED"
+        )
+        return {
+            "dispatch_state": "DISPATCHED",
+            "outcome": "UNKNOWN",
+            "stop_reason": f"PUBLIC_DEV_{suffix}_AFTER_DISPATCH",
+        }
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:

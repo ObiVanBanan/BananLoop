@@ -23,7 +23,7 @@ from bananloop.trusted_evaluator import (
     _manifest_from_bytes,
 )
 
-from .public_devkit import PublicDevkitTimeoutError
+from .public_devkit import PublicDevkitCleanupError, PublicDevkitTimeoutError
 from .public_grader import PublicAREGrader, PublicGraderError
 
 
@@ -191,6 +191,12 @@ class AREPublicEvaluatorRunner:
                 raise TrustedPublicEvaluatorFailure(
                     "PUBLIC_DEV_CANDIDATE_TIMEOUT", cleanup_receipt=cleanup,
                 ) from None
+            except PublicDevkitCleanupError as exc:
+                failure_detail = (
+                    "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED"
+                    if exc.timeout_observed else "PUBLIC_DEV_CLEANUP_UNVERIFIED"
+                )
+                raise TrustedPublicEvaluatorFailure(failure_detail) from None
             except Exception:
                 raise TrustedEvaluatorError("public ARE DEV evaluation failed; details withheld") from None
             if not isinstance(response, Mapping) or response.get("status") != "GRADED":

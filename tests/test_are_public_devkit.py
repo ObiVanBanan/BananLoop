@@ -5,7 +5,8 @@ import subprocess
 import pytest
 
 from benchmarks.autoresearchexam.public_devkit import (
-    PublicDevkitError, PublicDevkitTimeoutError, run_public_devkit,
+    PublicDevkitCleanupError, PublicDevkitError, PublicDevkitTimeoutError,
+    run_public_devkit,
 )
 from benchmarks.autoresearchexam.public_devkit import _run_bounded_container
 
@@ -131,6 +132,56 @@ def test_dev_container_timeout_explicitly_kills_container_and_cli(monkeypatch):
     assert stopped == [("docker", "are-test")]
     assert "candidate" not in str(raised.value)
     assert raised.value.cleanup_receipt["status"] == "VERIFIED_STOPPED"
+
+
+def test_timeout_cleanup_failure_still_stops_process_group_and_records_safe_cause(monkeypatch):
+    cleanup_calls = []
+
+    class FakeStdout:
+        def fileno(self):
+            return 95
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+    process = FakeProcess()
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.subprocess.Popen",
+        lambda *_args, **_kwargs: process,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.time.monotonic",
+        iter([10.0, 12.0]).__next__,
+    )
+
+    def fail_container_cleanup(*_args):
+        cleanup_calls.append("container")
+        raise PublicDevkitCleanupError("private docker output")
+
+    def stop_process_group(_process):
+        cleanup_calls.append("process_group")
+        return True
+
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container", fail_container_cleanup,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        stop_process_group,
+    )
+
+    with pytest.raises(PublicDevkitCleanupError) as raised:
+        _run_bounded_container(
+            ["docker", "run"], docker_binary="docker", container_name="are-test",
+            timeout_seconds=1,
+        )
+
+    assert raised.value.timeout_observed is True
+    assert cleanup_calls == ["container", "process_group"]
+    assert "private docker output" not in str(raised.value)
 
 
 def test_dev_container_final_wait_timeout_is_typed_and_cleaned_up(monkeypatch):

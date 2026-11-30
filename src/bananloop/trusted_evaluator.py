@@ -61,7 +61,11 @@ class EvaluatorDispatchNotStarted(TrustedEvaluatorError):
 class TrustedPublicEvaluatorFailure(TrustedEvaluatorError):
     """A fixed public evaluator failure code safe for owner-facing diagnostics."""
 
-    ALLOWED_FAILURE_DETAILS = frozenset({"PUBLIC_DEV_CANDIDATE_TIMEOUT"})
+    ALLOWED_FAILURE_DETAILS = frozenset({
+        "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+        "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
+        "PUBLIC_DEV_CLEANUP_UNVERIFIED",
+    })
 
     def __init__(self, failure_detail: str, *, cleanup_receipt: dict[str, Any] | None = None):
         if failure_detail not in self.ALLOWED_FAILURE_DETAILS:
@@ -967,6 +971,15 @@ class TrustedEvaluatorAdapter:
                 elif (isinstance(exc, TrustedPublicEvaluatorFailure)
                       and getattr(exc, "failure_detail", None) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"):
                     reason = "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH; score and usage are UNKNOWN"
+                elif (isinstance(exc, TrustedPublicEvaluatorFailure)
+                      and getattr(exc, "failure_detail", None) in {
+                          "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
+                          "PUBLIC_DEV_CLEANUP_UNVERIFIED",
+                      }):
+                    reason = (
+                        f"{exc.failure_detail}_AFTER_DISPATCH; "
+                        "score and usage are UNKNOWN"
+                    )
                 elif dispatched:
                     reason = "TRUSTED_EVALUATOR_FAILURE_AFTER_DISPATCH; score and usage are UNKNOWN"
                 else:
