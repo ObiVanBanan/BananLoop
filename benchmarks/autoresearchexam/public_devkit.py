@@ -141,7 +141,10 @@ def _run_bounded_container(
             elif process.poll() is not None:
                 # Keep draining until EOF after the CLI has exited.
                 continue
-        returncode = process.wait(timeout=max(1, min(10, deadline - time.monotonic())))
+        try:
+            returncode = process.wait(timeout=max(1, min(10, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            raise PublicDevkitTimeoutError("public ARE DEV container timed out") from None
         if returncode != 0:
             _stop_container(docker_binary, container_name)
             return None
