@@ -140,6 +140,7 @@ def _run_bounded_container(
     output = bytearray()
     deadline = time.monotonic() + timeout_seconds
     fd = process.stdout.fileno()
+    nonzero_exit = False
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -161,12 +162,12 @@ def _run_bounded_container(
         except subprocess.TimeoutExpired:
             raise PublicDevkitTimeoutError("public ARE DEV container timed out") from None
         if returncode != 0:
-            _stop_container(docker_binary, container_name)
-            return None
-        try:
-            return output.decode("utf-8")
-        except UnicodeDecodeError:
-            raise PublicDevkitError("public ARE DEV output is not UTF-8") from None
+            nonzero_exit = True
+        else:
+            try:
+                result = output.decode("utf-8")
+            except UnicodeDecodeError:
+                raise PublicDevkitError("public ARE DEV output is not UTF-8") from None
     except BaseException as exc:
         # Attempt both containment cleanup operations even if the first one
         # fails.  A Docker CLI stop/remove error must not skip killing/reaping
@@ -197,6 +198,28 @@ def _run_bounded_container(
         raise
     finally:
         process.stdout.close()
+
+    if nonzero_exit:
+        # Docker can exit nonzero after leaving a same-session helper behind.
+        # The process was launched in a private session, so this group is
+        # bounded to this evaluator invocation and safe to terminate here.
+        container_absent = False
+        try:
+            receipt = _stop_container(docker_binary, container_name)
+            container_absent = receipt.get("container_absent") is True
+        except Exception:
+            pass
+        try:
+            process_group_absent = _stop_evaluator_process_group(process)
+        except Exception:
+            process_group_absent = False
+        if not container_absent or not process_group_absent:
+            raise PublicDevkitCleanupError(
+                "public DEV cleanup could not be verified",
+                timeout_observed=False,
+            )
+        return None
+    return result
 
 
 def _stop_container(docker_binary: str, container_name: str) -> dict[str, Any]:

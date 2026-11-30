@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -184,6 +188,55 @@ def test_timeout_cleanup_failure_still_stops_process_group_and_records_safe_caus
     assert "private docker output" not in str(raised.value)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private process sessions require POSIX")
+def test_nonzero_container_cli_exit_stops_same_session_descendant(tmp_path, monkeypatch):
+    pid_file = tmp_path / "child.pid"
+    detached_pid_file = tmp_path / "detached.pid"
+    child_source = "import time; time.sleep(60)"
+    parent_source = (
+        "import subprocess,sys; "
+        f"child=subprocess.Popen([sys.executable, '-c', {child_source!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid)); "
+        f"detached=subprocess.Popen([sys.executable, '-c', {child_source!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+        "start_new_session=True); "
+        f"open({str(detached_pid_file)!r}, 'w').write(str(detached.pid)); "
+        "sys.exit(23)"
+    )
+    stopped_containers = []
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda _docker, name: stopped_containers.append(name) or {"container_absent": True},
+    )
+
+    try:
+        result = _run_bounded_container(
+            [sys.executable, "-c", parent_source], docker_binary="docker",
+            container_name="are-nonzero-test", timeout_seconds=5,
+        )
+        child_pid = int(pid_file.read_text())
+        detached_pid = int(detached_pid_file.read_text())
+        assert result is None
+        assert stopped_containers == ["are-nonzero-test"]
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+        os.kill(detached_pid, 0)
+    finally:
+        if pid_file.exists():
+            try:
+                child_pid = int(pid_file.read_text())
+                os.killpg(os.getpgid(child_pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        if detached_pid_file.exists():
+            try:
+                detached_pid = int(detached_pid_file.read_text())
+                os.killpg(os.getpgid(detached_pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
 def test_dev_container_final_wait_timeout_is_typed_and_cleaned_up(monkeypatch):
     stopped = []
     waits = []
@@ -336,10 +389,16 @@ def test_dev_container_nonzero_exit_explicitly_stops_named_container(monkeypatch
     )
     monkeypatch.setattr(
         "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: stopped.append((docker, name)) or {"container_absent": True},
+    )
+    process_groups_stopped = []
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        lambda process: process_groups_stopped.append(process) or True,
     )
     assert _run_bounded_container(
         ["docker", "run"], docker_binary="docker", container_name="are-test",
         timeout_seconds=30,
     ) is None
     assert stopped == [("docker", "are-test")]
+    assert len(process_groups_stopped) == 1
