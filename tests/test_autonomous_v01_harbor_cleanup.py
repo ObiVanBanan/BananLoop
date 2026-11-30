@@ -3,6 +3,9 @@ from __future__ import annotations
 import subprocess
 
 import json
+from threading import Barrier
+
+import pytest
 
 from benchmarks.autonomous_v01.harbor_cleanup import (
     arm_project_prefix,
@@ -235,8 +238,40 @@ def test_arm_cleanup_stops_and_removes_only_exact_arm_scoped_compose_resources()
     assert "other-net" in docker.objects["network"]
     assert "other-vol" in docker.objects["volume"]
     kill_calls = [kwargs["timeout"] for argv, kwargs in docker.calls if argv[1] == "kill"]
-    assert kill_calls and all(0 < timeout <= 5 for timeout in kill_calls)
+    assert kill_calls and all(0 < timeout <= 4 for timeout in kill_calls)
     assert all(kwargs["timeout"] <= 15 for _, kwargs in docker.calls)
+
+
+@pytest.mark.parametrize("stop_failure", [False, True])
+def test_arm_cleanup_attempts_both_stops_concurrently_before_any_removal(stop_failure):
+    arm_id = "pair-88-bananloop_full"
+    docker = ArmDockerMock(arm_id)
+    docker.objects["container"][CID_NEW] = {
+        "project": arm_project_prefix(arm_id) + "__trial__env", "running": True,
+    }
+    both_kills_started = Barrier(2)
+
+    def run(argv, **kwargs):
+        if argv[1] == "kill":
+            both_kills_started.wait(timeout=2)
+            if stop_failure and argv[-1] == CID:
+                return docker.result("", 1, "container stop failed")
+        if argv[1] == "rm":
+            for object_id in (CID, CID_NEW):
+                obj = docker.objects["container"].get(object_id)
+                assert obj is None or not obj["running"]
+        return docker(argv, **kwargs)
+
+    result = cleanup_arm_resources(arm_id, creators_quiescent=True, run=run)
+
+    assert set(result["stopped"]) == ({CID_NEW} if stop_failure else {CID, CID_NEW})
+    assert docker.objects["container"][CID_2]["running"]
+    if stop_failure:
+        assert result["status"] == "UNKNOWN"
+        assert result["removed"] == []
+    else:
+        assert result["status"] == "CLEANED"
+        assert {CID, CID_NEW}.isdisjoint(docker.objects["container"])
 
 
 def test_arm_cleanup_rejects_invalid_arm_before_touching_docker():

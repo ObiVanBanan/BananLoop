@@ -6,6 +6,7 @@ import json
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -76,12 +77,12 @@ def cleanup_arm_resources(
         return {"status": "UNKNOWN", "found": [], "stopped": [], "removed": [],
                 "error": str(exc)}
     deadline = started + total_timeout
-    stop_deadline = started + stop_timeout
     stop_deadline_epoch = started_at_epoch + stop_timeout
     if arm_deadline_epoch is not None:
         stop_deadline_epoch = min(
             stop_deadline_epoch, float(arm_deadline_epoch) + STOP_CLEANUP_SECONDS,
         )
+    stop_deadline = started + (stop_deadline_epoch - started_at_epoch)
     found: list[dict[str, str]] = []
     stopped: list[str] = []
     stopped_at: dict[str, str] = {}
@@ -99,6 +100,17 @@ def cleanup_arm_resources(
         if result.returncode != 0:
             raise CleanupUnknown((result.stderr or "docker command failed").strip())
         return result.stdout
+
+    def stop_container(object_id: str) -> str:
+        docker("kill", object_id, before=stop_deadline)
+        running = docker("inspect", "--format", "{{.State.Running}}",
+                         object_id, before=stop_deadline).strip()
+        confirmed_at = wall_clock()
+        if time.monotonic() > stop_deadline or confirmed_at > stop_deadline_epoch:
+            raise CleanupUnknown(f"container {object_id} stop was not confirmed in time")
+        if running != "false":
+            raise CleanupUnknown(f"container {object_id} is still running")
+        return datetime.fromtimestamp(confirmed_at, timezone.utc).isoformat()
 
     def inventory() -> list[dict[str, object]]:
         objects: list[dict[str, object]] = []
@@ -153,21 +165,26 @@ def cleanup_arm_resources(
                     found_keys.add(key)
                     found.append({"kind": key[0], "id": key[1], "project": str(item["project"])})
             containers = [item for item in resources if item["kind"] == "container"]
+            running_ids = [str(item["id"]) for item in containers if item["running"]]
+            if running_ids:
+                # Each kill and its confirmation share the original stop
+                # deadline. Removal starts only after all stops are confirmed.
+                failures = []
+                with ThreadPoolExecutor(max_workers=min(8, len(running_ids))) as pool:
+                    pending = {object_id: pool.submit(stop_container, object_id)
+                               for object_id in running_ids}
+                    for object_id, task in pending.items():
+                        try:
+                            stopped_at[object_id] = task.result()
+                        except CleanupUnknown as exc:
+                            failures.append(str(exc))
+                        else:
+                            if object_id not in stopped:
+                                stopped.append(object_id)
+                if failures:
+                    raise CleanupUnknown("; ".join(failures))
             for item in containers:
                 object_id = str(item["id"])
-                if item["running"]:
-                    # Never extend a stop attempt beyond the five-second
-                    # compute-stop budget. If Docker cannot confirm it in time,
-                    # leave the campaign UNKNOWN for operator intervention.
-                    docker("kill", object_id, before=stop_deadline)
-                    running = docker("inspect", "--format", "{{.State.Running}}",
-                                     object_id, before=stop_deadline).strip()
-                    if running != "false":
-                        raise CleanupUnknown(f"container {object_id} is still running")
-                    if object_id not in stopped:
-                        stopped.append(object_id)
-                    stopped_at[object_id] = datetime.fromtimestamp(
-                        wall_clock(), timezone.utc).isoformat()
                 docker("rm", object_id)
                 removed_keys.add(("container", object_id))
                 removed.append({"kind": "container", "id": object_id})
