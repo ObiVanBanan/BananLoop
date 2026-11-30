@@ -391,6 +391,49 @@ def test_deadline_finalization_stops_before_dispatching_another_step():
     assert stopped == ["campaign deadline reached"]
 
 
+def test_time_only_waits_for_original_deadline_after_dev_refusal(monkeypatch):
+    from types import SimpleNamespace
+
+    from bananloop import v2_optimization_runtime as module
+    from bananloop.trusted_evaluator import EvaluatorDeadlineAdmissionClosed
+
+    runtime = object.__new__(module.V2OptimizationRuntime)
+    runtime.campaign_id = "campaign"
+    runtime.graph = SimpleNamespace(
+        set_admission_deadline=lambda *_: None,
+        graph_revision=lambda: 7,
+    )
+    runtime.queue = SimpleNamespace(set_campaign_admission_deadline=lambda *_: None)
+    runtime.plan = lambda: SimpleNamespace(candidates=[object()], graph_revision=7)
+    runtime._repair_completed_invalid_optimizer_followups = lambda **_: None
+    runtime._repair_unknown_candidate_followups = lambda **_: None
+    now = 100.0
+    attempts = []
+    stops = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def refuse(**_):
+        attempts.append(now)
+        raise EvaluatorDeadlineAdmissionClosed("not enough time")
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: now, sleep=sleep))
+    runtime.run_one = refuse
+    runtime.stop = lambda **_: stops.append(now)
+    runtime._finish_campaign_run = lambda result: result
+
+    result = runtime.run_campaign(
+        visible_paths=["src"], benchmark_time_only=True, deadline_epoch=131.0,
+    )
+
+    assert attempts == [100.0]
+    assert stops == [131.0]
+    assert result["status"] == "DEADLINE_REACHED"
+    assert result["steps"][0]["status"] == "EVALUATOR_REFUSED_BEFORE_DISPATCH"
+
+
 def test_optimizer_model_bridge_exposes_only_allowlisted_text_and_gateway_writes():
     class Gateway:
         def __init__(self):

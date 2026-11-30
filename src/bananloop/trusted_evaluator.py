@@ -58,6 +58,10 @@ class EvaluatorDispatchNotStarted(TrustedEvaluatorError):
     """A bounded evaluator refused before any external evaluator dispatch."""
 
 
+class EvaluatorDeadlineAdmissionClosed(EvaluatorDispatchNotStarted):
+    """The approved evaluator window plus cleanup cannot fit before cutoff."""
+
+
 class TrustedPublicEvaluatorFailure(TrustedEvaluatorError):
     """A fixed public evaluator failure code safe for owner-facing diagnostics."""
 

@@ -39,6 +39,7 @@ from .roles import (
     build_role_context,
 )
 from .scheduler import HybridScheduler, SchedulerPlan
+from .trusted_evaluator import EvaluatorDeadlineAdmissionClosed
 from .worker_queue import (
     DurableWorkerQueue, WorkerAdmissionDeadlineError, WorkerBudgetError, WorkerQueueError,
 )
@@ -1414,6 +1415,22 @@ class V2OptimizationRuntime:
                     integration_verifier_executor=integration_verifier_executor,
                     worker_id=worker_id,
                 )
+            except EvaluatorDeadlineAdmissionClosed:
+                if not benchmark_time_only or deadline_epoch is None:
+                    raise
+                steps.append({
+                    "status": "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+                    "reason": "INSUFFICIENT_TIME_FOR_APPROVED_DEV_WINDOW_AND_CLEANUP",
+                    "deadline_epoch": deadline_epoch,
+                })
+                while (remaining := deadline_epoch - time.time()) > 0:
+                    time.sleep(min(remaining, 1.0))
+                self.stop(reason="campaign deadline reached")
+                return self._finish_campaign_run({
+                    "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                    "steps_this_call": len(steps), "steps": steps,
+                    "graph_revision": self.graph.graph_revision(),
+                })
             except CompletedInvalidOptimizerResponse as exc:
                 if not benchmark_time_only or deadline_epoch is None:
                     raise

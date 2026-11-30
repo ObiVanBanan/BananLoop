@@ -296,7 +296,7 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
         grader=PublicAREGrader(
             tmp_path / "ledger.sqlite3", task_id="are-task", contract_sha256="f" * 64,
             call_tool=lambda *_: pytest.fail("DEV must not contact the grader"),
-            deadline_epoch=153.311,
+            deadline_epoch=425.311,
             clock=lambda: 100.0,
         ),
         publish_candidate=lambda _: pytest.fail("DEV must not upload to the Harbor grader"),
@@ -320,11 +320,11 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
     assert payload["metrics"]["imputation_r2"]["value"] == 0.12
     assert payload["diagnostics"]["split"] == "public_dev"
     assert len(calls) == 1 and calls[0][0] == b"candidate"
-    assert calls[0][1] <= 3600
+    assert calls[0][1] == protocol.timeout_seconds
     assert dispatch_events == ["checkpoint", "evaluator"]
 
 
-@pytest.mark.parametrize("remaining", [25.0, 20.0])
+@pytest.mark.parametrize("remaining", [20.0, 25.0, 31.0, 324.999])
 def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path, remaining):
     from bananloop.trusted_evaluator import EvaluatorDispatchNotStarted
 
@@ -374,7 +374,7 @@ def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path, re
 
 @pytest.mark.parametrize("runner_mode", ["base", "checkpoint"])
 @pytest.mark.parametrize("scenario", [
-    "expired", "reserve", "transport_unknown", "public_candidate_timeout",
+    "expired", "reserve", "short_dev_window", "transport_unknown", "public_candidate_timeout",
     "timeout_cleanup_unverified", "cleanup_unverified",
 ])
 def test_adapter_accounts_only_real_are_dispatches_durably(
@@ -436,13 +436,11 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
     now, deadline = {
         "expired": (120.0, 120.0),
         "reserve": (100.0, 120.0),
-        "transport_unknown": (100.0, 200.0),
-        "timeout_cleanup_unverified": (100.0, 200.0),
-        "cleanup_unverified": (100.0, 200.0),
-        # This is the production edge: dispatch is allowed at 31s remaining,
-        # and the public evaluator receives the exact remaining budget less
-        # the existing 25s cleanup allowance (6s), not an artificial 90s gate.
-        "public_candidate_timeout": (100.0, 131.0),
+        "short_dev_window": (100.0, 131.0),
+        "transport_unknown": (100.0, 425.0),
+        "timeout_cleanup_unverified": (100.0, 425.0),
+        "cleanup_unverified": (100.0, 425.0),
+        "public_candidate_timeout": (100.0, 425.0),
     }[scenario]
     called = []
     timeouts = []
@@ -532,7 +530,7 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         runner.candidate_path: b"candidate",
     }
 
-    if scenario in {"expired", "reserve"}:
+    if scenario in {"expired", "reserve", "short_dev_window"}:
         with pytest.raises(EvaluatorDispatchNotStarted):
             adapter.run_one(job_id)
         expected = "CANCELLED"
@@ -551,7 +549,7 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         assert sum(event["event_type"] == "JOB_DISPATCHED" for event in events) == 1
         if scenario == "public_candidate_timeout":
             assert _public_evaluator_failure_detail(raised.value) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
-            assert timeouts == [6]
+            assert timeouts == [protocol.timeout_seconds]
             assert any("PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH" in event["payload"].get("reason", "")
                        and "UNKNOWN" in event["payload"].get("reason", "") for event in events)
         elif scenario in {"timeout_cleanup_unverified", "cleanup_unverified"}:

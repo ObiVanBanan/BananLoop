@@ -18,7 +18,8 @@ from typing import Any, Callable, Mapping
 from bananloop.contracts import CaseMeasurement, EvaluationResult, MetricValue
 from bananloop.evaluator_verification import EvaluatorProtocolV1
 from bananloop.trusted_evaluator import (
-    EvaluatorDispatchNotStarted, EvaluatorExecutionV1, TrustedEvaluatorError,
+    EvaluatorDeadlineAdmissionClosed, EvaluatorDispatchNotStarted, EvaluatorExecutionV1,
+    TrustedEvaluatorError,
     TrustedPublicEvaluatorFailure, _case_protocol_digest,
     _manifest_from_bytes,
 )
@@ -155,11 +156,6 @@ class AREPublicEvaluatorRunner:
             candidate = candidate_files.get(self.candidate_path)
             if not isinstance(candidate, bytes) or not candidate:
                 raise TrustedEvaluatorError("candidate snapshot lacks the approved task output file")
-            if self.clock() >= self.deadline_epoch:
-                raise EvaluatorDispatchNotStarted("campaign deadline expired before public DEV evaluation")
-            remaining = int(self.deadline_epoch - self.clock())
-            if remaining <= 25:
-                raise EvaluatorDispatchNotStarted("campaign deadline is too close for safe public DEV cleanup")
             dev_ref = next((item for item in protocol.tiers if item.tier == "dev"), None)
             if dev_ref is None:
                 raise TrustedEvaluatorError("approved evaluator protocol lacks public DEV")
@@ -175,15 +171,16 @@ class AREPublicEvaluatorRunner:
             # The shared runner owns the cleanup reserve for every DEV adapter.
             # Callback timeouts remain callback-compatible (integer seconds,
             # including image inspection and container execution).
-            remaining = int(self.deadline_epoch - self.clock())
-            callback_budget = remaining - DEV_CLEANUP_RESERVE_SECONDS
-            if callback_budget <= 0:
-                raise PublicGraderError("campaign deadline expired before public DEV dispatch")
+            callback_budget = int(self.deadline_epoch - self.clock()) - DEV_CLEANUP_RESERVE_SECONDS
+            if callback_budget < protocol.timeout_seconds:
+                raise EvaluatorDeadlineAdmissionClosed(
+                    "campaign deadline is too close for the approved public DEV timeout and cleanup",
+                )
             try:
                 if before_external_dispatch is not None:
                     before_external_dispatch()
                 response = self.evaluate_dev(
-                    candidate, min(3600, callback_budget),
+                    candidate, protocol.timeout_seconds,
                 )
             except TrustedPublicEvaluatorFailure:
                 raise

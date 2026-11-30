@@ -5,7 +5,9 @@ import hashlib
 from typing import Any
 
 from .graph_store import MutateGraph, TransitionNodePhase, TransitionNodeStatus
-from .trusted_evaluator import EvaluatorRunReceiptV1, TrustedPublicEvaluatorFailure
+from .trusted_evaluator import (
+    EvaluatorDeadlineAdmissionClosed, EvaluatorRunReceiptV1, TrustedPublicEvaluatorFailure,
+)
 from .evaluator_verification import IntegrationVerifierReceiptV1, _safe_failure_detail
 from .champion_promotion import ChampionPromotionError, ChampionPromotionService
 
@@ -73,6 +75,18 @@ class OptimizationAttemptCoordinator:
             if job.get("state") == "READY":
                 try:
                     self.trusted_evaluator.run_one(job_id, worker_id=worker_id)
+                except EvaluatorDeadlineAdmissionClosed as exc:
+                    for sibling_id in job_ids:
+                        state = self.queue.get_job(sibling_id).get("state")
+                        if sibling_id != job_id and state == "READY":
+                            self.queue.cancel(sibling_id, reason="DEV deadline admission closed")
+                            state = self.queue.get_job(sibling_id).get("state")
+                        allowed = {"CANCELLED"} if sibling_id == job_id else {"CANCELLED", "COMPLETED"}
+                        if state not in allowed:
+                            raise OptimizationLifecycleError(
+                                "DEV deadline admission closed with unsettled evaluator work",
+                            ) from exc
+                    raise
                 except Exception as exc:
                     unknown_attempt = self._verified_unknown_timeout(
                         job_id=job_id, candidate_node_id=node_id,
