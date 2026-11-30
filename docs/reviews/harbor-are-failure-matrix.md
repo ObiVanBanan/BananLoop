@@ -442,3 +442,146 @@ Found the task-specific, digest-pinned public attestation already in the reposit
 The official task contract allows public DEV runs over four public draws of 50 instances. The saved one-draw/one-instance/four-episode run is fit only as a diagnostic smoke; it establishes no representativeness, generalization, benchmark score, or external VALIDATION. The complete public DEV panel is the lawful broader set if stronger public evidence is needed; it was not run here. The BL-044 controlled-cycle wording can be scoped as a diagnostic DEV cycle without changing verifier rules, but the frozen earlier protocol remains REJECT and a new cycle remains **BLOCKED pending an ordinary verifier decision** on a newly staged, explicitly bounded diagnostic protocol. No live request was made. See [`bl044-sopcc-public-attestation-scope-20261129.md`](bl044-sopcc-public-attestation-scope-20261129.md) and its evidence JSON.
 
 **Access-boundary note for this follow-up:** a broad hash listing unintentionally read two closed panel files to compute hashes. Their contents were not displayed or inspected, and no data or derivatives were used in inference, tests, or campaigns. This session does not claim blind independence. No live calls occurred; see the linked evidence JSON for the public-only attestation checks.
+
+### Final BL-044 reconciliation · `764ce1ffb804f8212a670cbca080a83201b77476` · 29.11.2026
+
+This reconciliation uses `ObiVanBanan/bl044-sopcc-recovery-diagn` as the
+checkout base. `ObiVanBanan/bl044-sopcc-reserve` is its ancestor at
+`a9436c227ac88c7839dcc0d049f887cc2ebcdecd`. Its history already contains
+`a2c88c4` (one SOPCC cleanup-reserve owner), `c9166e8` (shared 25-second
+reserve), and `b420891` (absolute public DEV launch deadline), plus their
+regression coverage and bounded-arm evidence. The recovery-diagn branch adds
+only commit `764ce1f` after the reserve tip: validated uninitialized-Champion
+recovery, its regression tests, and the terminal reconciliation report. No
+commits were cherry-picked or merged from another branch, and no other
+worktree was changed.
+
+The reserve evidence and recovery-diagn report describe different campaigns:
+the older `3691aed` arm completed Exploration and protocol review but was
+`PROTOCOL_REJECTED` before pivot or evaluation. The later `b420891` arm passed
+protocol review and reached Optimization, but received invalid model JSON; it
+has no public candidate score receipt, records two Integration `FAIL` outcomes
+with comparison `INCOMPLETE`, and has one unknown usage event. The still older
+`d0649a2` campaign has three real public DEV scores and three independent
+Integration `FAIL` receipts. Keep those outcomes separate. Receipt lineage
+is campaign-scoped: for `d0649a2`, the report maps each run receipt to its
+candidate snapshot, score and Integration receipt, with approval/protocol,
+bundle and baseline bindings. Newton evidence likewise names its candidate
+snapshots, public DEV receipts and Integration decisions. No score, approval or
+verdict is transferred between campaigns or tiers.
+
+| BL-044 acceptance item | Status | Evidence and limit |
+|---|---|---|
+| Candidate entrypoints and binary ZIP handoff | **PASS** | A relevant profile was rerun at exact current source `764ce1ffb804f8212a670cbca080a83201b77476`: 255 passed, including `test_all_catalogue_candidates_exist_in_repository` and `test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection`. This source differs from `82b8430` across 70 files; see the exact current-source command below. |
+| CARPS historical zero-dispatch cause | **BLOCKED** | Historical DB SHA-256 `5709bed76b1c8a54c0eb7e1c1fb68679dcf02285845b9a998088ae4cb8513a08` has no initiating exception, with empty stdout/stderr and zero jobs, reservations, events, and model turns. Later scoring/import and `PROTOCOL_REJECTED` failures are separate. Do not infer the old setup cause. |
+| CARPS current public route | **PASS** | At current source `764ce1ffb804f8212a670cbca080a83201b77476`, fresh campaign `c-32ae9bdd3bda7d47d642aebf3ca1cad4` stopped at `READY_FOR_OWNER_APPROVAL`, `live_model_called=false`, `--approve-up-to-calls 0`. The pinned local public DEV scorer returned `GRADED`, 8 cells, score `-0.3746940097424377`, image `sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2`. This verifies the present public path, not the historical exception. |
+| CARPS final scorer / NumPy interpreter boundary | **PASS** for the archived launcher; current continuation-scorer replay **BLOCKED** | Checksum-verified archived CARPS receipt graded eight cells through the Harbor interpreter with NumPy 2.1.3. The continuation scorer is outside this checkout. The current public DEV route above also grades eight public cells, but does not replace that archived boundary evidence. |
+| Label-risk and shortest-CI metric semantics | **PASS** | Selected public fixtures match pinned backend/catalogue metric, field, direction and aggregation. The exact current-source 255-test profile below includes fixture-builder, CARPS and shortest-CI coverage; fixture/descriptor SHA values remain in the 82b8430 record above. This does not imply campaign approval. |
+| Newton controlled public DEV cycle | **PASS**, narrowly | Run source `bd1955580a29e8e7bd548bda6e7f3f69d0bcea8e`, campaign `c-017f5eab364c8223d8993a8618d2af89`: Exploration → approved public DEV protocol → Pivot → Optimization → two real public DEV evaluations with Integration `PASS`. Both scored `-1.0` against baseline `-1.0`; result is `NO_IMPROVEMENT`. A third evaluator timeout remains **UNKNOWN**, with no receipt and no retry. The campaign is partial evidence, not a full completion or promotion claim. See [`bl044-newton-timeonly-validated-dev-20261129.md`](bl044-newton-timeonly-validated-dev-20261129.md) for artifact hashes and run command. |
+| SOPCC public DEV evaluation and Integration decisions | **PASS**, narrowly, for the historical diagnostic cycle | Source `d0649a2dd845a0c77f0d28c75ee74af3493bb2ca`, campaign `c-000d2290286f95416737335fd15bcd70`: three candidate evaluator receipts, each score `0.0` versus baseline `3.3136`, each with an independent Integration `FAIL` receipt. A fresh read-only audit of the primary campaign DB (SHA-256 `707832e2697396008cedb435f28ec73a817c078830d0096e261266f78578f92f`) confirmed that all three run/integration/evidence records share campaign, spec, approval, protocol and candidate snapshot bindings and tier `dev`; all receipt pairs and Core Evidence digests are listed in the machine-readable evidence JSON. This proves actual public DEV evaluation and negative verification only; no passing candidate or promotion. Full receipt table is in [`bl044-sopcc-terminal-reconciliation-20261129.md`](bl044-sopcc-terminal-reconciliation-20261129.md). |
+| SOPCC earlier verifier rejection (`3691aed`) | **BLOCKED** | Campaign `c-88a5e810b32b924b86a46de0c8d1ba7c` ended `PROTOCOL_REJECTED` on receipt `c81443617e4db6d005dd3adf3065c172931c1794882ffcbf7126a9d727e9497e` before pivot or evaluator dispatch. The recorded rationale cites missing independent public contract evidence and unestablished representativeness; diagnostics are empty. This is a product decision, not an infrastructure error or UNKNOWN. |
+| SOPCC latest arm / post-fix terminal completion | **BLOCKED / UNKNOWN**, separated by campaign | Later arm source `b420891c713c0b5ba386b07f603396b7815a1d50`, campaign `c-93ef9c45563ed201f64bc8563b397e8f`, started at `2026-11-29T10:46:17Z` (`15:46:17` Yekaterinburg). A completed optimizer response had invalid JSON; the worker ended `CHAMPION_RECOVERY_FAILED`, with public score receipt `ABSENT`, zero public submissions, and no public DEV evaluator dispatch. The saved integration summary records two `FAIL` outcomes but `comparison=INCOMPLETE`; these are not scored candidate comparisons. One usage event is UNKNOWN, and the invalid-output cause remains unclassified. No retry/replay occurred. The `764ce1f` Champion recovery change resolves the missing pointer from the validated parent handoff read-only and is covered by current tests; no post-fix live arm was made. |
+| Uninitialized Champion recovery | **PASS** | Current fix at `764ce1ffb804f8212a670cbca080a83201b77476` recovers only the exact baseline bound by validated parent handoff; missing/corrupt bindings or promotion history without a pointer remain fail-closed. Current focused tests below passed. |
+
+### Exact current checks and public CARPS commands
+
+At source `764ce1ffb804f8212a670cbca080a83201b77476`, this current-card regression
+profile passed **255 tests**:
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q \
+  tests/test_autonomous_v01_harbor_trial_projects.py \
+  tests/test_protocol_review_binary_assets.py tests/test_are_carps_metric_contract.py \
+  tests/test_shortest_ci_runner.py tests/test_are_public_task_evaluator.py \
+  tests/test_are_public_fixture_builder.py tests/test_newton_paired_dev_contract.py \
+  tests/test_are_sopcc_runner.py tests/test_are_sopcc_fixture.py \
+  tests/test_are_safe_harbor_overlay.py tests/test_prepare_sketched_newton_job.py \
+  tests/test_pivot.py tests/test_v2_pivot_saga.py tests/test_v2_campaign_cli.py \
+  tests/test_autonomous_v01_runner.py tests/test_autonomous_v01_task_catalogue.py \
+  tests/test_autonomous_v01_public_task_runner.py \
+  tests/test_autonomous_v01_full_arm_series.py
+```
+
+The Champion/CARPS recovery profile passed **149 tests**:
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q \
+  tests/test_champion_recovery.py tests/test_autonomous_v01_runner.py \
+  tests/test_are_carps_metric_contract.py tests/test_evaluator_verification.py \
+  tests/test_v2_campaign_cli.py
+```
+
+The no-model CARPS setup reproduction was:
+
+```sh
+env -u OPENAI_API_KEY PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m bananloop.cli v2 explore \
+  --repo /home/sonik/orca/workspaces/BananLoop/finish-bl044 \
+  --state-dir /home/sonik/bananloop-benchmark-env/runs/bl044-carps-current-764ce1f-20261129/state \
+  --request-id bl044-carps-current-764ce1f-20261129 \
+  --goal 'Reproduce the current public CARPS setup with zero dispatch; stop at the ordinary owner-approval gate without a provider call.' \
+  --read-path benchmarks/autoresearchexam/solutions/carps/select_subset.py \
+  --optimization-write-path benchmarks/autoresearchexam/solutions/carps/select_subset.py \
+  --benchmark-auto-pivot --benchmark-time-only \
+  --evaluator-fixture /home/sonik/bananloop-benchmark-env/runs/autonomous-v01-p2-prepared-i4fjpx2i/carps-star-discrepancy-subset-select--bananloop_full/benchmark-public-dev-fixture.json \
+  --model gpt-6-luna --deadline-seconds 300 --approve-up-to-calls 0 --timeout-seconds 120
+```
+
+It returned `READY_FOR_OWNER_APPROVAL`, campaign
+`c-32ae9bdd3bda7d47d642aebf3ca1cad4`, and `live_model_called=false`. The
+pinned local public DEV score command was:
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m benchmarks.autoresearchexam.public_dev_cli score \
+  --task-id carps-star-discrepancy-subset-select \
+  --candidate benchmarks/autoresearchexam/solutions/carps/select_subset.py \
+  --source-task /home/sonik/bananloop-benchmark-env/sources/AutoResearchExam/carps-star-discrepancy-subset-select \
+  --image bananloop-are-carps-public-dev:1.1.0 \
+  --image-id sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2 \
+  --timeout-seconds 3600
+```
+
+It returned `GRADED`, eight public DEV cells, score `-0.3746940097424377`;
+stdout artifact SHA-256 `7b69a166f85485c63fbc2f211e487233ba5486cc447a9f4b0afb89c8e2ac97f1`.
+No private grader, holdout, VALIDATION submission, replay, LLM-as-judge, or
+additional SOPCC run was used in this reconciliation. The historical CARPS
+cause remains BLOCKED because its initiating data is absent. SOPCC keeps the
+`3691aed` protocol `REJECT`, the `b420891` invalid-output and usage UNKNOWNs,
+the two unscored Integration `FAIL` summaries from `b420891`, and the three
+score-bound Integration `FAIL` receipts from `d0649a2` distinct and
+campaign-bound.
+
+### SOPCC evaluator deadline and reserve boundary in the recovery base
+
+The reserve branch ancestry also includes the validated public evaluator changes:
+`a2c88c49e78301994231909458cf41e70726feae` fixes duplicate cleanup reserve,
+`c9166e83cc89b2629d22d73c54cca7e95656caa` makes the shared evaluator runner
+own the 25-second cleanup reserve, and
+`b420891c713c0b5ba386b07f603396b7815a1d50` carries the absolute monotonic
+execution deadline through SOPCC image verification and container dispatch.
+They are already ancestors of this recovery base, so I did not replay or port
+those hunks. `AREPublicEvaluatorRunner` gives each DEV adapter the remaining
+campaign time minus the shared reserve. The SOPCC adapter passes
+`cleanup_reserve_seconds=0`, avoiding a second reserve, and
+`_run_bounded_container` checks the original absolute deadline immediately
+before `Popen`. The validation path is separate and does not inherit the DEV
+reserve change.
+
+At current source `764ce1ffb804f8212a670cbca080a83201b77476`, the focused
+runner/deadline regression profile passed **36 tests**:
+
+```sh
+PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q \
+  tests/test_are_optimization_runner.py tests/test_are_public_devkit.py \
+  tests/test_are_public_sopcc.py tests/test_are_sopcc_runner.py
+```
+
+It covers the shared 25-second reserve, SOPCC zero-additional-reserve wiring,
+absolute deadline propagation, and refusal to spawn after the execution cutoff.
+
+### Existing independent review records
+
+The Obsidian card records two independent reports without findings and a prior
+formal ai-review disposition of `INCONCLUSIVE` (record
+`b43090adf98c4907b3b1bd84dcf4c55c`) because auto-approval was disabled. That
+prior disposition is not approval. This reconciliation has its own fresh review
+snapshot and bound reports under the ignored `.ai-review/` directory.
