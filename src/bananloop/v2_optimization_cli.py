@@ -31,6 +31,10 @@ from .trusted_evaluator import (
     EvaluatorDispatchNotStarted, TrustedEvaluatorAdapter, TrustedEvaluatorError,
     TrustedPublicEvaluatorFailure,
 )
+from .provider_observability import (
+    ProviderDispatchDeadlineExpired,
+    record_provider_dispatch as _record_provider_dispatch,
+)
 from .v2_optimization_runtime import (
     V2OptimizationError, V2OptimizationRuntime, _atomic_write_report,
     _render_final_report_markdown, _safe_path,
@@ -874,17 +878,40 @@ def run_v2_optimize(args: Namespace, *,
                 database, {"role_id": role_id, **receipt},
             )
 
+        def observe_dispatch(role_id: str):
+            def record(receipt: dict[str, Any]) -> None:
+                try:
+                    _record_provider_dispatch(
+                        database, {"role_id": role_id, **receipt},
+                        deadline_epoch=task_deadline_epoch,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2OptimizationCLIError(str(exc)) from exc
+            return record
+
         optimizer_ctor = optimizer_factory or ChatGPTPlanOptimizer
         verifier_ctor = verifier_factory or ChatGPTPlanIntegrationVerifier
+        optimizer_kwargs: dict[str, Any] = {
+            "call_observer": observe("optimizer"),
+        }
+        verifier_kwargs: dict[str, Any] = {
+            "call_observer": observe("integration_verifier"),
+        }
+        # Custom test/owner supplied transports keep their established contract;
+        # the production HTTP adapters persist a write-ahead dispatch event.
+        if optimizer_factory is None:
+            optimizer_kwargs["dispatch_observer"] = observe_dispatch("optimizer")
+        if verifier_factory is None:
+            verifier_kwargs["dispatch_observer"] = observe_dispatch("integration_verifier")
         optimizer = optimizer_ctor(
             auth, approved_model=optimizer_role.model,
             timeout_seconds=initial_model_timeout,
-            call_observer=observe("optimizer"),
+            **optimizer_kwargs,
         )
         verifier = verifier_ctor(
             auth, approved_model=verifier_role.model,
             timeout_seconds=initial_model_timeout,
-            call_observer=observe("integration_verifier"),
+            **verifier_kwargs,
         )
         try:
             optimizer.check_model()

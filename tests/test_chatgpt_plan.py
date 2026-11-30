@@ -408,12 +408,13 @@ def test_provider_call_observer_preserves_receipt_without_model_text(tmp_path):
               "available_research_memory": []}
     researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
                prompt_digest="a" * 64, max_model_tokens=100)
-    assert receipts == [{"request_id": "resp_mock", "status": "COMPLETED",
-                         "dispatched": True,
-                         "usage": {"input_tokens": 9, "output_tokens": 3},
-                         "response_sha256": hashlib.sha256(
-                             b'{"next_experiment":"repeat","artifact_text":{"note.txt":"proof"}}'
-                         ).hexdigest()}]
+    assert len(receipts) == 1
+    assert receipts[0] == {"request_id": "resp_mock", "dispatch_id": researcher.last_dispatch_id,
+                           "status": "COMPLETED", "dispatched": True,
+                           "usage": {"input_tokens": 9, "output_tokens": 3},
+                           "response_sha256": hashlib.sha256(
+                               b'{"next_experiment":"repeat","artifact_text":{"note.txt":"proof"}}'
+                           ).hexdigest()}
     assert "repeat" not in json.dumps(receipts)
 
 
@@ -433,13 +434,68 @@ def test_provider_call_observer_records_completed_response_before_schema_failure
     with pytest.raises(CompletedInvalidModelResponse) as caught:
         researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
                    prompt_digest="a" * 64, max_model_tokens=100)
-    assert receipts == [{"request_id": "resp_mock", "status": "COMPLETED_INVALID_OUTPUT",
-                         "dispatched": True, "usage": {"input_tokens": 4},
+    assert receipts == [{"request_id": "resp_mock", "dispatch_id": researcher.last_dispatch_id,
+                         "status": "COMPLETED_INVALID_OUTPUT", "dispatched": True,
+                         "usage": {"input_tokens": 4},
                          "response_sha256": hashlib.sha256(b"[]").hexdigest()}]
     assert caught.value.request_id == "resp_mock"
     assert caught.value.usage == {"input_tokens": 4}
     assert caught.value.response_sha256 == hashlib.sha256(b"[]").hexdigest()
     assert researcher.last_status == "COMPLETED_INVALID_OUTPUT"
+
+
+def test_durable_dispatch_observer_runs_before_http_request_and_correlates_receipt(tmp_path):
+    auth, _ = _auth(tmp_path)
+    _connect(auth)
+    ordering = []
+    conn = FakeConnection(_finished())
+    original_request = conn.request
+
+    def request(*args, **kwargs):
+        assert ordering and ordering[0]["dispatch_id"]
+        assert ordering[0]["model"] == "gpt-6-luna"
+        ordering.append("http_request")
+        return original_request(*args, **kwargs)
+
+    conn.request = request
+    receipts = []
+    researcher = ChatGPTPlanResearcher(
+        auth, approved_model="gpt-6-luna", transport_factory=lambda *args, **kwargs: conn,
+        dispatch_observer=ordering.append, call_observer=receipts.append,
+    )
+    public = {"protocol": "rpdi13r-researcher-one-shot-v1",
+              "role_context": {"public_task": "investigate"},
+              "visible_documents": {"README.md": "hello"}, "instruction": "test",
+              "available_research_memory": []}
+    researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
+               prompt_digest="a" * 64, max_model_tokens=100)
+    assert ordering[1] == "http_request"
+    assert receipts[0]["dispatch_id"] == ordering[0]["dispatch_id"]
+
+
+def test_dispatch_observer_failure_prevents_http_request(tmp_path):
+    auth, _ = _auth(tmp_path)
+    _connect(auth)
+    conn = FakeConnection(_finished())
+    receipts = []
+
+    def unavailable(_event):
+        raise OSError("durable event store unavailable")
+
+    researcher = ChatGPTPlanResearcher(
+        auth, approved_model="gpt-6-luna", transport_factory=lambda *args, **kwargs: conn,
+        dispatch_observer=unavailable, call_observer=receipts.append,
+    )
+    public = {"protocol": "rpdi13r-researcher-one-shot-v1",
+              "role_context": {"public_task": "investigate"},
+              "visible_documents": {"README.md": "hello"}, "instruction": "test",
+              "available_research_memory": []}
+    with pytest.raises(OSError, match="durable event store unavailable"):
+        researcher(public, provider="openai", model="gpt-6-luna", model_version="siwc-v1",
+                   prompt_digest="a" * 64, max_model_tokens=100)
+    assert conn.sent == []
+    assert receipts[0]["dispatched"] is False
+    assert receipts[0]["dispatch_id"] is None
 
 
 def test_optimizer_siwc_protocol_is_pinned_and_tool_free(tmp_path):
