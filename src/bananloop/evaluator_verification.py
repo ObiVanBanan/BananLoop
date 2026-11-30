@@ -1627,6 +1627,13 @@ def _build_protocol_review_material(
             "evaluator_regular_file_write_bytes_max": _MAX_OUTPUT_BYTES,
             "evaluator_result_stdout_bytes_max": _MAX_RESULT_BYTES,
             "evaluator_stderr_bytes_max": _MAX_OUTPUT_BYTES,
+            "evaluator_failure_semantics": {
+                "dispatch_boundary": "Core marks the job dispatched immediately before the external evaluator call.",
+                "pre_dispatch_refusal": "A trusted runner refusal before dispatch cancels the job; no evaluator call or score is produced.",
+                "post_dispatch_failure": "Any evaluator exception, timeout, container failure, or invalid result after dispatch produces no score and leaves the job UNKNOWN with unknown usage.",
+                "unknown_replay": "UNKNOWN jobs are not automatically retried; only trusted receipt reconciliation can resolve them.",
+                "score_eligibility": "A score is eligible only from a completed typed execution with a verified durable queue result and frozen protocol/tier bindings.",
+            },
         },
     }
 
