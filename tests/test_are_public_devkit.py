@@ -237,6 +237,91 @@ def test_nonzero_container_cli_exit_stops_same_session_descendant(tmp_path, monk
                 pass
 
 
+@pytest.mark.skipif(os.name != "posix", reason="private process sessions require POSIX")
+def test_successful_container_cli_exit_cleans_same_group_and_preserves_output(tmp_path):
+    child_pid_file = tmp_path / "success-child.pid"
+    detached_pid_file = tmp_path / "success-detached.pid"
+    child_source = "import time; time.sleep(60)"
+    parent_source = (
+        "import subprocess,sys; "
+        "print('valid terminal output', flush=True); "
+        f"child=subprocess.Popen([sys.executable, '-c', {child_source!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+        f"open({str(child_pid_file)!r}, 'w').write(str(child.pid)); "
+        f"detached=subprocess.Popen([sys.executable, '-c', {child_source!r}], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+        "start_new_session=True); "
+        f"open({str(detached_pid_file)!r}, 'w').write(str(detached.pid))"
+    )
+
+    try:
+        result = _run_bounded_container(
+            [sys.executable, "-c", parent_source], docker_binary="docker",
+            container_name="are-success-test", timeout_seconds=5,
+        )
+        child_pid = int(child_pid_file.read_text())
+        detached_pid = int(detached_pid_file.read_text())
+        assert result == "valid terminal output\n"
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+        os.kill(detached_pid, 0)
+    finally:
+        for pid_file in (child_pid_file, detached_pid_file):
+            if not pid_file.exists():
+                continue
+            try:
+                pid = int(pid_file.read_text())
+                os.killpg(os.getpgid(pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+
+def test_success_result_is_rejected_when_process_group_absence_is_unknown(monkeypatch):
+    class FakeStdout:
+        def fileno(self):
+            return 96
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.subprocess.Popen",
+        lambda *_args, **_kwargs: FakeProcess(),
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.time.monotonic", lambda: 10.0,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.select.select",
+        lambda *_args, **_kwargs: ([96], [], []),
+    )
+    chunks = iter([b"valid terminal output\n", b""])
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.os.read", lambda *_args: next(chunks),
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        lambda _process: False,
+    )
+
+    with pytest.raises(PublicDevkitCleanupError) as raised:
+        _run_bounded_container(
+            ["docker", "run"], docker_binary="docker", container_name="are-test",
+            timeout_seconds=30,
+        )
+
+    assert raised.value.timeout_observed is False
+
+
 def test_dev_container_final_wait_timeout_is_typed_and_cleaned_up(monkeypatch):
     stopped = []
     waits = []

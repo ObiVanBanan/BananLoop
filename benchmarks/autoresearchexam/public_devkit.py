@@ -219,6 +219,15 @@ def _run_bounded_container(
                 timeout_observed=False,
             )
         return None
+    try:
+        process_group_absent = _stop_evaluator_process_group(process)
+    except Exception:
+        process_group_absent = False
+    if not process_group_absent:
+        raise PublicDevkitCleanupError(
+            "public DEV cleanup could not be verified",
+            timeout_observed=False,
+        )
     return result
 
 

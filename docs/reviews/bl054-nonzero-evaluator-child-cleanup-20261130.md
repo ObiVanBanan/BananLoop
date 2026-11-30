@@ -18,4 +18,10 @@ PYTHONPATH=src .venv/bin/python -m pytest -o addopts='' -q tests/test_are_public
 git diff --check
 ```
 
-The focused suite passed 72 tests and Ruff/diff-check passed. No live campaign was run; the fix is pending independent review.
+The first focused suite passed 72 tests and Ruff/diff-check passed. No live campaign was run.
+
+## Successful-exit follow-up
+
+Independent review record `792847c4235e493081c7a902dc45e1f6` confirmed the same leak remained on exit code zero. The success path now verifies/stops the same private process group before returning decoded evaluator output; if absence cannot be verified, it fails closed with the sanitized cleanup error, so no score is accepted and the dispatched job remains UNKNOWN. The added local subprocess regression confirms valid output is preserved, the same-session sleeper is gone, and a separate-session process survives; cleanup uncertainty still maps to UNKNOWN without replay. The follow-up changed no timeout or deadline value and used no live/model/evaluator/HOLDOUT route.
+
+The follow-up focused suite passed 74 tests; Ruff and `git diff --check` passed.
