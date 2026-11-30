@@ -374,7 +374,8 @@ def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path, re
 
 @pytest.mark.parametrize("runner_mode", ["base", "checkpoint"])
 @pytest.mark.parametrize("scenario", [
-    "expired", "reserve", "short_dev_window", "transport_unknown", "public_candidate_timeout",
+    "expired", "reserve", "short_dev_window", "checkpoint_delay",
+    "transport_unknown", "public_candidate_timeout",
     "timeout_cleanup_unverified", "cleanup_unverified",
 ])
 def test_adapter_accounts_only_real_are_dispatches_durably(
@@ -437,6 +438,7 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         "expired": (120.0, 120.0),
         "reserve": (100.0, 120.0),
         "short_dev_window": (100.0, 131.0),
+        "checkpoint_delay": (100.0, 425.0),
         "transport_unknown": (100.0, 425.0),
         "timeout_cleanup_unverified": (100.0, 425.0),
         "cleanup_unverified": (100.0, 425.0),
@@ -529,6 +531,15 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
     adapter._snapshot_files = lambda *_args: {
         runner.candidate_path: b"candidate",
     }
+    if scenario == "checkpoint_delay":
+        mark_dispatched = queue.mark_dispatched
+
+        def delayed_checkpoint(*args, **kwargs):
+            nonlocal now
+            mark_dispatched(*args, **kwargs)
+            now += 1
+
+        monkeypatch.setattr(queue, "mark_dispatched", delayed_checkpoint)
 
     if scenario in {"expired", "reserve", "short_dev_window"}:
         with pytest.raises(EvaluatorDispatchNotStarted):
@@ -543,7 +554,7 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         with pytest.raises(TrustedEvaluatorError) as raised:
             adapter.run_one(job_id)
         expected = "UNKNOWN"
-        assert called == ["dev"]
+        assert called == ([] if scenario == "checkpoint_delay" else ["dev"])
         events = queue.events(job_id)
         assert "JOB_DISPATCHED" in {event["event_type"] for event in events}
         assert sum(event["event_type"] == "JOB_DISPATCHED" for event in events) == 1

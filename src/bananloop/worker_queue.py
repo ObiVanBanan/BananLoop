@@ -564,10 +564,10 @@ class DurableWorkerQueue:
 
     def mark_dispatched(self, job_id: str, worker_id: str, fence: int, *, now: float | None = None) -> None:
         """Commit the dispatch boundary before calling any external worker/provider."""
-        effective_now = time.time() if now is None else now
-        if isinstance(effective_now, bool) or not isinstance(effective_now, (int, float)) or not math.isfinite(effective_now):
-            raise WorkerQueueError("now must be a finite timestamp")
         with self._transaction():
+            effective_now = time.time() if now is None else now
+            if isinstance(effective_now, bool) or not isinstance(effective_now, (int, float)) or not math.isfinite(effective_now):
+                raise WorkerQueueError("now must be a finite timestamp")
             job = self._owned_job(job_id, worker_id, fence, state="LEASED", now=effective_now)
             self._require_before_campaign_deadline(job["campaign_id"], float(effective_now))
             changed = self.conn.execute(

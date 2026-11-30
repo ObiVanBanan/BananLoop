@@ -176,9 +176,16 @@ class AREPublicEvaluatorRunner:
                 raise EvaluatorDeadlineAdmissionClosed(
                     "campaign deadline is too close for the approved public DEV timeout and cleanup",
                 )
+            if before_external_dispatch is not None:
+                before_external_dispatch()
+                if (int(self.deadline_epoch - self.clock()) - DEV_CLEANUP_RESERVE_SECONDS
+                        < protocol.timeout_seconds):
+                    # The queue checkpoint is already durable. Leave settlement
+                    # to the adapter's conservative post-dispatch path.
+                    raise TrustedEvaluatorError(
+                        "approved public DEV window elapsed during the dispatch checkpoint",
+                    )
             try:
-                if before_external_dispatch is not None:
-                    before_external_dispatch()
                 response = self.evaluate_dev(
                     candidate, protocol.timeout_seconds,
                 )
