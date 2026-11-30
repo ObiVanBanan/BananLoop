@@ -27,7 +27,8 @@ CASES = {
 ROLES = {"researcher", "independent_verifier", "optimizer", "integration_verifier"}
 SAFE_FIELDS = ("status", "failure_type", "failure_detail", "failure_site",
                "failure_diagnostics", "error_type", "stage", "failure_stage",
-               "schema_categories", "exception_type", "error_class", "termination_reason")
+               "schema_categories", "exception_type", "error_class", "termination_reason",
+               "evaluator_stop", "deadline_reached")
 
 
 def read_object(path):

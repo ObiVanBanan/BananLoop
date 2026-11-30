@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -15,11 +16,40 @@ import pytest
 from benchmarks.autonomous_v01 import runner
 from benchmarks.autonomous_v01 import full_arm_launch as launch
 from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline
+from benchmarks.autonomous_v01.arm_watchdog import run_arm_command
 from benchmarks.autonomous_v01.runner import _copy_arm_scoped_harbor_task
 from benchmarks.autonomous_v01.harbor_cleanup import arm_project_prefix
 
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="whole-arm supervision requires POSIX")
+
+
+def test_watchdog_hard_kills_worker_at_deadline_without_provider_or_evaluator(tmp_path):
+    root = tmp_path / "arm"
+    root.mkdir()
+    started = time.monotonic()
+    result = run_arm_command(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        cwd=tmp_path, arm_root=root, deadline=ArmDeadline.start(0.2),
+    )
+    elapsed = time.monotonic() - started
+    assert result["status"] == "TIMED_OUT"
+    assert result["process_group_absent"] is True
+    assert result["active_compose_mutation_at_termination"] is False
+    assert elapsed < 5.0
+
+
+def test_dispatched_evaluator_timeout_is_not_mislabeled_as_deadline():
+    class Deadline:
+        def remaining(self):
+            return 0.1
+
+    worker = {"status": "COMPLETED"}
+    failed = {"status": "OPTIMIZATION_FAILED",
+              "termination_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+              "evaluator_stop": {"dispatch_state": "DISPATCHED", "outcome": "UNKNOWN"}}
+    assert launch._deadline_outcome(worker, failed, Deadline()) is None
+    assert launch._deadline_outcome({"status": "TIMED_OUT"}, failed, Deadline()) == "WATCHDOG_HARD_STOP"
 
 
 def evidence(tmp_path):

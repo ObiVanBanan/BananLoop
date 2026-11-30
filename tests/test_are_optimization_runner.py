@@ -319,7 +319,8 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
     assert dispatch_events == ["checkpoint", "evaluator"]
 
 
-def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path):
+@pytest.mark.parametrize("remaining", [25.0, 20.0])
+def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path, remaining):
     from bananloop.trusted_evaluator import EvaluatorDispatchNotStarted
 
     protocol, _ = _protocol_and_manifest()
@@ -351,7 +352,7 @@ def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path):
         task_id="are-task", task_version="1.1.0", contract_sha256="f" * 64,
         candidate_path="benchmarks/autoresearchexam/solutions/impute.py",
         evaluate_dev=lambda *_: evaluated.append(True),
-        clock=lambda: grader.deadline_epoch - 20,
+        clock=lambda: grader.deadline_epoch - remaining,
     )
     with pytest.raises(EvaluatorDispatchNotStarted, match="too close"):
         runner.run(
@@ -430,9 +431,13 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         "expired": (120.0, 120.0),
         "reserve": (100.0, 120.0),
         "transport_unknown": (100.0, 200.0),
-        "public_candidate_timeout": (100.0, 200.0),
+        # This is the production edge: dispatch is allowed at 31s remaining,
+        # and the public evaluator receives the exact remaining budget less
+        # the existing 25s cleanup allowance (6s), not an artificial 90s gate.
+        "public_candidate_timeout": (100.0, 131.0),
     }[scenario]
     called = []
+    timeouts = []
     grader = PublicAREGrader(
         tmp_path / f"{runner_mode}-{scenario}-grader.sqlite3",
         task_id="are-task", contract_sha256="f" * 64,
@@ -440,8 +445,9 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         deadline_epoch=deadline, clock=lambda: min(now, deadline - 1),
     )
     runner_class = AREPublicEvaluatorRunner if runner_mode == "base" else CheckpointRunner
-    def evaluate_dev(*_args):
+    def evaluate_dev(*args):
         called.append("dev")
+        timeouts.append(args[1])
         if scenario == "public_candidate_timeout":
             from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
 
@@ -513,15 +519,22 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
             adapter.run_one(job_id)
         expected = "CANCELLED"
         assert called == []
-        assert "JOB_DISPATCHED" not in {event["event_type"] for event in queue.events(job_id)}
+        events = queue.events(job_id)
+        assert "JOB_DISPATCHED" not in {event["event_type"] for event in events}
+        assert any("EVALUATOR_REFUSED_BEFORE_DISPATCH" in event["payload"].get("reason", "")
+                   for event in events)
     else:
         with pytest.raises(TrustedEvaluatorError) as raised:
             adapter.run_one(job_id)
         expected = "UNKNOWN"
         assert called == ["dev"]
-        assert "JOB_DISPATCHED" in {event["event_type"] for event in queue.events(job_id)}
+        events = queue.events(job_id)
+        assert "JOB_DISPATCHED" in {event["event_type"] for event in events}
         if scenario == "public_candidate_timeout":
             assert _public_evaluator_failure_detail(raised.value) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+            assert timeouts == [6]
+            assert any("PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH" in event["payload"].get("reason", "")
+                       and "UNKNOWN" in event["payload"].get("reason", "") for event in events)
         else:
             assert _public_evaluator_failure_detail(raised.value) is None
 

@@ -1951,6 +1951,17 @@ class BananLoopFullBackend:
         if status in {"COMPLETED", "DEADLINE_FINALIZED"} and final_artifact["status"] != "CAPTURED":
             status = "FAILED"
         return {"status": status, "exploration_status": explore_report.get("status"),
+                "termination_reason": (
+                    bridge_receipt.get("termination_reason")
+                    if isinstance(bridge_receipt, dict) else None
+                ),
+                "evaluator_stop": (
+                    bridge_receipt.get("evaluator_stop")
+                    if isinstance(bridge_receipt, dict) else None
+                ),
+                "deadline_reached": status in {
+                    "DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION", "TIMED_OUT",
+                },
                 "model_turns_observed": observed_calls + optimization_calls,
                 "usage_unknown": usage_unknown,
                 "optimization_returncode": harbor_return, "deadline_epoch": deadline_epoch,

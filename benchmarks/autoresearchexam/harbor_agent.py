@@ -870,6 +870,8 @@ class AREBananLoopOptimizationAgent(BaseAgent):
                 "provider_call_attempts": report.get("provider_call_attempts", "UNKNOWN"),
                 "usage": report.get("usage", "UNKNOWN"),
                 "usage_summary": report.get("usage_summary"),
+                "evaluator_stop": report.get("evaluator_stop"),
+                "termination_reason": report.get("termination_reason"),
                 "task_started_epoch": grader.started_epoch,
                 "task_deadline_epoch": grader.deadline_epoch,
                 "candidate_iterations_used": grader.candidate_iterations_used,

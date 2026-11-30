@@ -961,9 +961,15 @@ class TrustedEvaluatorAdapter:
             # A failure after dispatch is an unknown evaluator spend and must
             # retain its reservation for authoritative reconciliation.
             try:
-                reason = ("trusted evaluator refused before dispatch; deadline cleanup reserve not met"
-                          if isinstance(exc, EvaluatorDispatchNotStarted) and not dispatched
-                          else "trusted evaluator execution failed")
+                if isinstance(exc, EvaluatorDispatchNotStarted) and not dispatched:
+                    reason = "EVALUATOR_REFUSED_BEFORE_DISPATCH; no evaluator call or usage occurred"
+                elif (isinstance(exc, TrustedPublicEvaluatorFailure)
+                      and getattr(exc, "failure_detail", None) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"):
+                    reason = "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH; score and usage are UNKNOWN"
+                elif dispatched:
+                    reason = "TRUSTED_EVALUATOR_FAILURE_AFTER_DISPATCH; score and usage are UNKNOWN"
+                else:
+                    reason = "TRUSTED_EVALUATOR_FAILURE_BEFORE_DISPATCH"
                 site = safe_failure_site(exc)
                 if site is not None:
                     reason += f" at {site}"

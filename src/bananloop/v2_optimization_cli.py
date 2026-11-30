@@ -28,7 +28,8 @@ from .roles import (
     TeamManifestAuthority, TeamRequestV1,
 )
 from .trusted_evaluator import (
-    TrustedEvaluatorAdapter, TrustedEvaluatorError, TrustedPublicEvaluatorFailure,
+    EvaluatorDispatchNotStarted, TrustedEvaluatorAdapter, TrustedEvaluatorError,
+    TrustedPublicEvaluatorFailure,
 )
 from .v2_optimization_runtime import (
     V2OptimizationError, V2OptimizationRuntime, _atomic_write_report,
@@ -197,6 +198,32 @@ def _public_evaluator_failure_detail(exc: BaseException) -> str | None:
             detail = getattr(current, "failure_detail", None)
             if detail in TrustedPublicEvaluatorFailure.ALLOWED_FAILURE_DETAILS:
                 return detail
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def _evaluator_stop_evidence(exc: BaseException) -> dict[str, str] | None:
+    """Expose only typed dispatch/timeout facts, never infer them from text."""
+    detail = _public_evaluator_failure_detail(exc)
+    if detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT":
+        # The ARE runner raises this typed timeout only inside evaluate_dev;
+        # Core marks the durable external-dispatch checkpoint immediately
+        # before that callback. The score and evaluator usage are indeterminate.
+        return {
+            "dispatch_state": "DISPATCHED",
+            "outcome": "UNKNOWN",
+            "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+        }
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, EvaluatorDispatchNotStarted):
+            return {
+                "dispatch_state": "NOT_DISPATCHED",
+                "outcome": "CANCELLED_WITHOUT_EVALUATOR_USAGE",
+                "stop_reason": "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+            }
         current = current.__cause__ or current.__context__
     return None
 
@@ -1002,6 +1029,10 @@ def run_v2_optimize(args: Namespace, *,
                     for name, provider in providers.items()
                 },
             }
+            evaluator_stop = _evaluator_stop_evidence(exc)
+            if evaluator_stop is not None:
+                report["evaluator_stop"] = evaluator_stop
+                report["termination_reason"] = evaluator_stop["stop_reason"]
             site = safe_failure_site(exc)
             if site is not None:
                 report["failure_site"] = site
