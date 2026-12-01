@@ -56,11 +56,12 @@ def test_newton_direct_and_full_forward_same_scoring_inputs(tmp_path, monkeypatc
         runner=nr.AREPublicSketchedNewtonEvaluatorRunner(source_task_root=source,
             dev_image=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image,
             dev_image_id=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image_id)
-        full=captured['evaluate_dev'](candidate.read_bytes(),3600)
+        full=captured['evaluate_dev'](candidate.read_bytes(),120)
         direct=cli.score(task_id=task_id,candidate_path=Path(nr.CANDIDATE_PATH),source_task=source,
             image=runner.default_dev_image,image_id=runner.default_dev_image_id,timeout_seconds=3600)
     assert calls[0] == calls[1]
-    assert calls[0][1]["timeout_seconds"] == nr.PUBLIC_DEV_RUN_TIMEOUT_SECONDS == 90
+    assert calls[0][1]["timeout_seconds"] == nr.PUBLIC_DEV_EVALUATOR_TIMEOUT_SECONDS == 120
+    assert calls[0][1]["candidate_timeout_seconds"] == nr.PUBLIC_DEV_CANDIDATE_TIMEOUT_SECONDS == 90
     assert full['dev_score'] == direct['dev_score']
     assert full['dev_cells'] == direct['dev_cells']
 
@@ -88,3 +89,44 @@ def test_newton_public_timeout_keeps_typed_failure_without_container_output(tmp_
             b"candidate source", task_root=source, timeout_seconds=120,
         )
     assert "candidate source" not in str(raised.value)
+
+
+def test_newton_scorer_uses_90_second_candidate_cap_inside_120_second_wall(tmp_path, monkeypatch):
+    nr = sketched_newton_runner.newton_dev
+    task_root = tmp_path / "sketched-newton-cov-estimator"
+    task_root.mkdir()
+    monkeypatch.setattr(nr, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(nr.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {
+        "returncode": 0, "stdout": nr.DEFAULT_IMAGE_ID + "\n",
+    })())
+    observed = {}
+    def bounded(command, **kwargs):
+        observed.update(command=command, **kwargs)
+        return nr.RESULT_PREFIX + json.dumps({
+            "status": "GRADED", "panel_count": 1, "steps": 300_000,
+            "negative_relative_error": 0.0, "relative_error": 0.0,
+        })
+    monkeypatch.setattr(nr, "_run_bounded_container", bounded)
+    result = nr.run_public_newton_dev(
+        b"candidate", task_root=task_root, timeout_seconds=120,
+        candidate_timeout_seconds=90,
+    )
+    assert result["status"] == "GRADED"
+    assert observed["timeout_seconds"] <= 120
+    assert observed["command"][-1] == "90"
+
+
+def test_newton_adapter_rejects_mismatched_evaluator_wall_timeout(tmp_path, monkeypatch):
+    nr = sketched_newton_runner
+    source = tmp_path / nr.TASK_ID
+    source.mkdir()
+    monkeypatch.setattr(nr.newton_dev, "verify_public_newton_inputs", lambda _root: {})
+    captured = {}
+    monkeypatch.setattr(nr.AREPublicEvaluatorRunner, "__init__",
+                        lambda _self, **kwargs: captured.update(kwargs))
+    runner = nr.AREPublicSketchedNewtonEvaluatorRunner(
+        source_task_root=source, dev_image=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image,
+        dev_image_id=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image_id,
+    )
+    with pytest.raises(nr.TrustedEvaluatorError, match="wall timeout must be exactly 120"):
+        captured["evaluate_dev"](b"candidate", 90)

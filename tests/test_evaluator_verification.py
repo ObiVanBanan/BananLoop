@@ -16,6 +16,8 @@ from bananloop.chatgpt_responses import (
     INSTRUCTIONS, INTEGRATION_VERIFIER_INSTRUCTIONS, PROTOCOL_VERIFIER_INSTRUCTIONS,
 )
 from bananloop.evaluator_verification import (
+    _MAX_VERIFIER_CONTEXT_CHARS,
+    _build_protocol_review_material,
     _safe_failure_detail,
     EvaluatorProtocolAuthority,
     EvaluatorProtocolDraftV1,
@@ -80,6 +82,67 @@ def test_researcher_protocol_draft_instructions_preserve_private_tier_boundary()
     assert "source_snapshot_id must copy the exact trusted value" in INSTRUCTIONS
     assert "never include, request, infer, or generate validation or HOLDOUT case data" in INSTRUCTIONS
     assert "omit protocol_draft" in INSTRUCTIONS
+
+
+def _review_material_for_source(tmp_path: Path, source: str) -> dict:
+    protocol = _protocol().model_copy(update={
+        "entrypoint": ("python", "evaluate.py"),
+        "execution_backend_id": None,
+    })
+    bundle_path = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("evaluate.py", source)
+    bundle_bytes = bundle_path.read_bytes()
+    bundle_digest = hashlib.sha256(bundle_bytes).hexdigest()
+    protocol = protocol.model_copy(update={"evaluator_bundle_sha256": bundle_digest})
+    case_digest = _case_protocol_digest(protocol)
+    input_bytes = b"public test input"
+    input_digest = hashlib.sha256(input_bytes).hexdigest()
+    tier_digests = {}
+    for tier in protocol.tiers:
+        manifest = ProtocolManifest(
+            protocol_sha256=case_digest,
+            cases=(ProtocolCase(case_id=f"{tier.tier}-case", repetition=0,
+                                input_sha256=input_digest),),
+        )
+        raw = json.dumps(manifest.model_dump(mode="json"), sort_keys=True,
+                         separators=(",", ":")).encode()
+        tier_digests[tier.tier] = hashlib.sha256(raw).hexdigest()
+        (tmp_path / tier_digests[tier.tier]).write_bytes(raw)
+    protocol = protocol.model_copy(update={
+        "tiers": tuple(tier.model_copy(update={"manifest_sha256": tier_digests[tier.tier],
+                                               "case_count": 1})
+                        for tier in protocol.tiers),
+    })
+    (tmp_path / bundle_digest).write_bytes(bundle_bytes)
+    (tmp_path / input_digest).write_bytes(input_bytes)
+    proposal = _proposal().model_copy(update={
+        "protocol": protocol,
+        "evidence_refs": (f"artifact://sha256/{bundle_digest}",),
+    })
+    allowed = {bundle_digest, input_digest, *tier_digests.values()}
+    return _build_protocol_review_material(
+        proposal, published_artifact_root=tmp_path,
+        allowed_artifact_digests=allowed,
+    )
+
+
+def test_protocol_review_keeps_complete_cpu_sized_source_within_explicit_bound(tmp_path):
+    source = "# complete source\n" + ("x = 1\n" * 28_000)
+    material = _review_material_for_source(tmp_path, source)
+    serialized = json.dumps(material, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False, allow_nan=False)
+
+    assert material["evaluator_source_files"] == [{"path": "evaluate.py", "content": source}]
+    assert len(serialized) <= _MAX_VERIFIER_CONTEXT_CHARS
+
+
+def test_protocol_review_rejects_source_above_explicit_bound_without_truncating(tmp_path):
+    source = "# complete source\n" + ("x = 1\n" * 41_000)
+
+    with pytest.raises(EvaluatorVerificationError,
+                       match="complete evaluator source exceeds the independent verifier source limit"):
+        _review_material_for_source(tmp_path, source)
 
 
 def test_protocol_supports_single_trial_for_noisy_public_pilots():

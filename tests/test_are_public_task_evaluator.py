@@ -1,10 +1,14 @@
 import hashlib
+import base64
 import json
 
 import pytest
 from types import SimpleNamespace
 
-from benchmarks.autoresearchexam.public_task_evaluator import AREPublicTaskEvaluatorRunner
+from benchmarks.autoresearchexam.public_task_evaluator import (
+    ARECausalPFNPublicEvaluatorRunner,
+    AREPublicTaskEvaluatorRunner,
+)
 
 
 @pytest.mark.parametrize("adapter_id,task_id,output_path,direction,metric", [
@@ -76,6 +80,41 @@ def test_bundle_digest_pins_public_scorer_and_fixture_files():
     assert manifest["metric_direction"] == "MAXIMIZE"
     assert manifest["public_output_path"] == "/app/output/encoder.py"
     assert len(hashlib.sha256(bundle).hexdigest()) == 64
+
+
+def test_causalpfn_bundle_binds_backend_to_inspectable_evaluator_sources():
+    spec = AREPublicTaskEvaluatorRunner.spec("causalpfn-public-v1")
+    files = [{"path": f"environment/app/data/dev/realization_{index:03d}.npz",
+              "sha256": f"{index:064x}", "size_bytes": 12}
+             for index in range(spec["count"])]
+    contract = AREPublicTaskEvaluatorRunner.task_contract_digest(
+        adapter_id="causalpfn-public-v1", task_version="1.1.0",
+        task_sha256="b" * 64, instruction_sha256="c" * 64, dev_files=files,
+    )
+    bundle = json.loads(AREPublicTaskEvaluatorRunner.build_bundle(
+        adapter_id="causalpfn-public-v1", task_id=spec["task_id"],
+        task_version="1.1.0", contract_sha256=contract,
+        dev_image_id=spec["image_id"], task_sha256="b" * 64,
+        instruction_sha256="c" * 64, dev_files=files,
+    ))
+    assert bundle["backend_id"] == ARECausalPFNPublicEvaluatorRunner.backend_id
+    sources = {item["path"]: item for item in bundle["backend_source_files"]}
+    assert set(sources) == {
+        "benchmarks/autoresearchexam/public_task_evaluator.py",
+        "benchmarks/autonomous_v01/public_task_runner.py",
+        "benchmarks/autonomous_v01/public_task_dev.py",
+    }
+    decoded = {}
+    for path, item in sources.items():
+        source = base64.b64decode(item["source_base64"], validate=True)
+        assert hashlib.sha256(source).hexdigest() == item["sha256"]
+        decoded[path] = source.decode("utf-8")
+    assert "autoresearchexam-causalpfn-public-v1" in decoded[
+        "benchmarks/autoresearchexam/public_task_evaluator.py"]
+    assert "causalpfn-cate-pehe-ihdp-surfaceb" in decoded[
+        "benchmarks/autonomous_v01/public_task_runner.py"]
+    assert "if task_id == CATE" in decoded[
+        "benchmarks/autonomous_v01/public_task_dev.py"]
 
 
 @pytest.mark.parametrize("adapter_id", [

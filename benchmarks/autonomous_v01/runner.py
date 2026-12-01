@@ -364,22 +364,26 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
 
 
 def shortest_ci_timeout_guidance() -> str:
-    """Disclose that shortest-CI cannot fit the 600-second full-cycle gate."""
+    """Reject shortest-CI protocols without enough budget for the full DEV panel."""
     return (
         " The pinned shortest-CI DEV aggregate evaluates 24 settings × 32 "
         "replications = 768 candidate subprocess calls, each allowed up to 2 seconds "
         "(1536 seconds serially before overhead). This task cannot support a safe "
-        "full-cycle timeout within a 600-second campaign; do not claim a 300-second "
-        "wall timeout is safe or reduce the per-candidate timeout to pass protocol review."
+        "full-cycle timeout within a 600-second campaign; protocol review must reject "
+        "it as infeasible. Do not claim a 300-second wall timeout is safe, raise the "
+        "evaluator timeout beyond the arm deadline, or reduce the per-candidate timeout "
+        "to pass protocol review."
     )
 
 
 def sketched_newton_timeout_guidance() -> str:
-    """Use the pinned Newton task's per-run ceiling and measured DEV baseline."""
+    """Keep the candidate-run cap distinct from evaluator wall time."""
     return (
-        " Set timeout_seconds=120 and repeatability_runs=1 for the single "
-        "sketched-Newton DEV evaluation. "
-        "The pinned task stops one candidate run after 90 seconds; the frozen public "
+        " Set evaluator timeout_seconds=120 and repeatability_runs=1 for the single "
+        "sketched-Newton DEV evaluation. The adapter applies the task's 90-second "
+        "candidate-run cap (min(90, evaluator timeout)) inside that evaluator wall "
+        "timeout; these are distinct limits, so keep the protocol wall timeout at 120. "
+        "The frozen public "
         "baseline completed in 21.734 seconds on this host. This is the evaluator "
         "wall timeout, while the shared campaign deadline remains authoritative and "
         "clips any remaining evaluator time."

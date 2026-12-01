@@ -8,6 +8,7 @@ public MCP endpoint through ``PublicAREGrader``. No HOLDOUT tier is offered.
 from __future__ import annotations
 
 import hashlib
+import base64
 import json
 import math
 import re
@@ -211,6 +212,22 @@ class AREPublicTaskEvaluatorRunner(AREPublicEvaluatorRunner):
                 task_sha256=task_sha256,
                 instruction_sha256=instruction_sha256, dev_files=dev_files):
             raise ValueError("public task bundle contract digest differs from its frozen scope")
+        repo_root = Path(__file__).parents[2]
+        backend_source_paths = (
+            repo_root / "benchmarks/autoresearchexam/public_task_evaluator.py",
+            repo_root / "benchmarks/autonomous_v01/public_task_runner.py",
+            repo_root / "benchmarks/autonomous_v01/public_task_dev.py",
+        )
+        backend_sources = []
+        for path in backend_source_paths:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("public task backend source is missing or unsafe")
+            source = path.read_bytes()
+            backend_sources.append({
+                "path": path.relative_to(repo_root).as_posix(),
+                "sha256": hashlib.sha256(source).hexdigest(),
+                "source_base64": base64.b64encode(source).decode("ascii"),
+            })
         value = {
             "schema": "bananloop-are-public-task-evaluator-bundle-v1",
             "backend_id": f"autoresearchexam-{adapter_id}",
@@ -227,6 +244,7 @@ class AREPublicTaskEvaluatorRunner(AREPublicEvaluatorRunner):
                 (Path(__file__).parents[1] / "autonomous_v01" / "public_task_runner.py").read_bytes()).hexdigest(),
             "public_task_dev_scorer_sha256": hashlib.sha256(
                 (Path(__file__).parents[1] / "autonomous_v01" / "public_task_dev.py").read_bytes()).hexdigest(),
+            "backend_source_files": backend_sources,
         }
         return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 

@@ -38,7 +38,10 @@ VALIDATION_CASE_ID = "public-sketched-newton-validation-aggregate"
 METRIC_FIELD = "task_score"
 METRIC_DIRECTION = "MAXIMIZE"
 METRIC_AGGREGATION = "MEAN"
-PUBLIC_DEV_RUN_TIMEOUT_SECONDS = 90
+PUBLIC_DEV_CANDIDATE_TIMEOUT_SECONDS = 90
+PUBLIC_DEV_EVALUATOR_TIMEOUT_SECONDS = 120
+# Kept as a compatibility alias for callers that referred to the old limit.
+PUBLIC_DEV_RUN_TIMEOUT_SECONDS = PUBLIC_DEV_CANDIDATE_TIMEOUT_SECONDS
 VALIDATION_METRIC_SEMANTICS = "public_are.validation_score=higher_is_better_task_reward.v1"
 
 _RUNTIME_FILES = {
@@ -86,10 +89,15 @@ class AREPublicSketchedNewtonEvaluatorRunner(AREPublicEvaluatorRunner):
             raise ValueError("sketched-Newton public DEV inputs do not match their frozen pins") from None
 
         def evaluate_dev(candidate: bytes, timeout_seconds: int) -> Mapping[str, Any]:
+            if timeout_seconds != PUBLIC_DEV_EVALUATOR_TIMEOUT_SECONDS:
+                raise TrustedEvaluatorError(
+                    "sketched-Newton evaluator wall timeout must be exactly 120 seconds"
+                )
             result = newton_dev.run_public_newton_dev(
                 candidate, task_root=self.source_task_root,
                 image=dev_image, expected_image_id=dev_image_id,
-                timeout_seconds=min(PUBLIC_DEV_RUN_TIMEOUT_SECONDS, timeout_seconds),
+                timeout_seconds=PUBLIC_DEV_EVALUATOR_TIMEOUT_SECONDS,
+                candidate_timeout_seconds=PUBLIC_DEV_CANDIDATE_TIMEOUT_SECONDS,
             )
             return {"status": result["status"], "dev_score": result["metric"],
                     "dev_cells": result["panel_count"]}
@@ -131,6 +139,10 @@ class AREPublicSketchedNewtonEvaluatorRunner(AREPublicEvaluatorRunner):
                 "dev_target_sha256": newton_dev.DEV0_XI_SHA256,
                 "public_runner_sha256": newton_dev.RUNNER_SHA256,
                 "steps": 300_000, "replications": 1,
+                "timeout_contract": {
+                    "candidate_run_timeout_seconds": PUBLIC_DEV_CANDIDATE_TIMEOUT_SECONDS,
+                    "evaluator_wall_timeout_seconds": PUBLIC_DEV_EVALUATOR_TIMEOUT_SECONDS,
+                },
                 "public_dev_image": cls.default_dev_image,
                 "public_dev_image_id": dev_image_id,
                 "execution": {"container_network": "none", "root_filesystem_read_only": True,

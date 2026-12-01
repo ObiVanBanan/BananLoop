@@ -9,7 +9,10 @@ from bananloop.v2_optimization_cli import (
     _attach_request_usage,
     _evaluator_stop_evidence,
     _public_evaluator_failure_detail,
+    _recover_failed_dev_comparison,
 )
+from bananloop.budget_ledger import BudgetLedger
+from bananloop.worker_queue import DurableWorkerQueue
 from bananloop.v2_optimization_runtime import (
     _candidate_node_id, _iteration_schedule_command_id,
 )
@@ -202,7 +205,25 @@ def test_time_only_finite_compatibility_ceiling_does_not_stop_provider_dispatch(
     ) is True
 
 
-def test_evaluator_stop_evidence_distinguishes_dispatched_timeout_from_refusal():
+def _evaluator_queue(tmp_path, *, dispatched: bool) -> DurableWorkerQueue:
+    path = tmp_path / "registry.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("campaign-test", {"evaluator_calls": 1})
+    ledger.close()
+    queue = DurableWorkerQueue(path)
+    queue.enqueue(
+        job_id="eval-test", enqueue_key="eval-test", campaign_id="campaign-test",
+        action_id="evaluator:test", resource="evaluator_calls", upper_bound=1,
+        request={"tier": "dev"},
+    )
+    if dispatched:
+        lease = queue.claim("eval-test", "evaluator-worker", lease_seconds=60, now=100)
+        queue.mark_dispatched("eval-test", "evaluator-worker", lease["fence"], now=101)
+        assert queue.cancel("eval-test", reason="simulated evaluator failure") == "UNKNOWN"
+    return queue
+
+
+def test_evaluator_stop_evidence_uses_durable_job_state_for_refusal(tmp_path):
     timeout = TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT")
     assert _evaluator_stop_evidence(timeout) == {
         "dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
@@ -210,8 +231,48 @@ def test_evaluator_stop_evidence_distinguishes_dispatched_timeout_from_refusal()
     }
     refusal = RuntimeError("wrapped pre-dispatch refusal")
     refusal.__cause__ = EvaluatorDispatchNotStarted("deadline cleanup reserve")
+    queue = _evaluator_queue(tmp_path, dispatched=False)
     assert _evaluator_stop_evidence(refusal) == {
+        # Without the queue and campaign identity, an exception alone is not
+        # enough to claim that no dispatch occurred.
+        "dispatch_state": "UNKNOWN", "outcome": "UNKNOWN",
+        "stop_reason": "DURABLE_EVALUATOR_DISPATCH_STATE_UNAVAILABLE",
+    }
+    assert _evaluator_stop_evidence(refusal, queue=queue, campaign_id="campaign-test") == {
         "dispatch_state": "NOT_DISPATCHED",
         "outcome": "CANCELLED_WITHOUT_EVALUATOR_USAGE",
         "stop_reason": "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+        "durable_job_state": "READY", "job_id": "eval-test",
+    }
+
+
+def test_evaluator_refusal_cannot_overwrite_durable_dispatched_unknown(tmp_path):
+    refusal = RuntimeError("exception classification conflicted with queue state")
+    refusal.__cause__ = EvaluatorDispatchNotStarted("pre-dispatch typed exception")
+    queue = _evaluator_queue(tmp_path, dispatched=True)
+
+    assert _evaluator_stop_evidence(refusal, queue=queue, campaign_id="campaign-test") == {
+        "dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+        "stop_reason": "EVALUATOR_JOB_DISPATCHED_OUTCOME_UNKNOWN",
+        "durable_job_state": "UNKNOWN", "job_id": "eval-test",
+    }
+
+
+def test_failed_dev_comparison_reports_absent_promotion_truthfully():
+    import sqlite3
+    from types import SimpleNamespace
+
+    connection = sqlite3.connect(":memory:", isolation_level=None)
+    connection.execute("PRAGMA user_version=5")
+    runtime = SimpleNamespace(
+        graph=SimpleNamespace(
+            conn=connection,
+            campaign_spec=lambda: SimpleNamespace(benchmark_integration_tier="dev"),
+        ),
+        campaign_id="campaign-test",
+    )
+
+    assert _recover_failed_dev_comparison(runtime) == {
+        "status": "INCOMPLETE", "tier": "dev", "comparison_table": [],
+        "reason": "no durable Champion promotion", "promotion_status": "NOT_PROMOTED",
     }

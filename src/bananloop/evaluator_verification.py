@@ -31,10 +31,12 @@ _INTEGRATION_CHECK_NAMES = frozenset({
     "budget_receipt", "artifact_integrity", "regression_policy",
 })
 # Public ARE task adapters may need the host runner, public task harness, and
-# sanitizer sources together. Keep the complete source review bounded while
-# allowing the larger SOPCC evaluator bundle (about 143k source characters).
-_MAX_VERIFIER_SOURCE_CHARS = 160_000
-_MAX_VERIFIER_CONTEXT_CHARS = 180_000
+# sanitizer sources together. Keep both source and serialized-context budgets
+# explicit while allowing the complete CPU bundles (about 168k source chars).
+# Keep the complete evaluator source available to the independent reviewer,
+# with headroom for the public CPU bundles while retaining a hard context bound.
+_MAX_VERIFIER_SOURCE_CHARS = 240_000
+_MAX_VERIFIER_CONTEXT_CHARS = 220_000
 _MAX_INLINE_REVIEW_DATA_CHARS = 16_000
 _MAX_PUBLIC_ATTESTATION_BYTES = 4_096
 _PROTECTED_AUDIT_PATHS = {".git", "validation", "holdout", "secret", "secrets", "credentials"}

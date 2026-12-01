@@ -250,14 +250,16 @@ def test_shortest_ci_goal_distinguishes_candidate_and_evaluator_timeouts():
     assert "768 candidate subprocess calls" in guidance
     assert "1536 seconds serially before overhead" in guidance
     assert "cannot support a safe full-cycle timeout within a 600-second campaign" in guidance
-    assert "do not claim a 300-second wall timeout is safe" in guidance
+    assert "protocol review must reject it as infeasible" in guidance
+    assert "Do not claim a 300-second wall timeout is safe" in guidance
 
 
 def test_sketched_newton_timeout_guidance_matches_measured_single_instance_contract():
     guidance = sketched_newton_timeout_guidance()
-    assert "timeout_seconds=120" in guidance
+    assert "evaluator timeout_seconds=120" in guidance
     assert "repeatability_runs=1" in guidance
-    assert "stops one candidate run after 90 seconds" in guidance
+    assert "90-second candidate-run cap" in guidance
+    assert "these are distinct limits" in guidance
     assert "completed in 21.734 seconds" in guidance
     assert "shared campaign deadline remains authoritative" in guidance
 

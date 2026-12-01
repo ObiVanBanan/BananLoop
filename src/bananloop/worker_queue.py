@@ -957,6 +957,18 @@ class DurableWorkerQueue:
             raise WorkerQueueError("action identity maps to multiple durable jobs")
         return self._job_view(rows[0]) if rows else None
 
+    def get_latest_job_for_resource(self, campaign_id: str, resource: str) -> dict[str, Any] | None:
+        """Return the most recently admitted job for one campaign resource."""
+        if (not isinstance(campaign_id, str) or not campaign_id
+                or not isinstance(resource, str) or not resource):
+            raise WorkerQueueError("campaign_id and resource must be nonempty strings")
+        row = self.conn.execute(
+            "SELECT * FROM worker_jobs WHERE campaign_id=? AND resource=? "
+            "ORDER BY created_at DESC,job_id DESC LIMIT 1",
+            (campaign_id, resource),
+        ).fetchone()
+        return self._job_view(row) if row else None
+
     def get_result(self, job_id: str) -> dict[str, Any]:
         """Return the durable result payload for crash-safe downstream projection."""
         self._validate_job_id(job_id)

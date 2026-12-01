@@ -169,7 +169,15 @@ def _recover_failed_dev_comparison(runtime: V2OptimizationRuntime) -> dict[str, 
         if spec.benchmark_integration_tier != "dev":
             return {**incomplete, "reason": "not a public DEV campaign"}
         authority = EvaluatorProtocolAuthority(runtime.graph.conn)
-        champion = ChampionPromotionService(runtime.graph.conn, authority).current()
+        promotion = ChampionPromotionService(runtime.graph.conn, authority)
+        history = runtime.graph.conn.execute(
+            "SELECT 1 FROM champion_promotion_history WHERE campaign_id=? LIMIT 1",
+            (runtime.campaign_id,),
+        ).fetchone()
+        if history is None:
+            return {**incomplete, "reason": "no durable Champion promotion",
+                    "promotion_status": "NOT_PROMOTED"}
+        champion = promotion.current()
         row = runtime.graph.conn.execute(
             "SELECT integration_receipt_digest FROM champion_promotion_history "
             "WHERE campaign_id=? AND revision=? AND promoted_snapshot_id=?",
@@ -210,7 +218,31 @@ def _public_evaluator_failure_detail(exc: BaseException) -> str | None:
     return None
 
 
-def _evaluator_stop_evidence(exc: BaseException) -> dict[str, str] | None:
+def _durable_evaluator_dispatch(queue: Any, campaign_id: str) -> tuple[str, str | None, str | None]:
+    """Resolve dispatch from the latest durable evaluator job and its event log."""
+    try:
+        job = queue.get_latest_job_for_resource(campaign_id, "evaluator_calls")
+        if job is None:
+            return "UNKNOWN", None, None
+        job_id = job.get("job_id")
+        state = job.get("state")
+        events = queue.events(job_id) if isinstance(job_id, str) else []
+        dispatched_event = any(event.get("event_type") == "JOB_DISPATCHED" for event in events)
+        if state in {"DISPATCHED", "UNKNOWN"} or dispatched_event:
+            return "DISPATCHED", state if isinstance(state, str) else None, job_id
+        if state in {"READY", "LEASED", "CANCELLED"}:
+            return "NOT_DISPATCHED", state, job_id
+        # A completed latest job cannot explain a pre-dispatch failure, and an
+        # unfamiliar state must not be reported as a refusal.
+        return "UNKNOWN", state if isinstance(state, str) else None, job_id
+    except Exception:
+        # If durable evidence cannot be read, fail closed instead of asserting
+        # that no evaluator request was dispatched.
+        return "UNKNOWN", None, None
+
+
+def _evaluator_stop_evidence(exc: BaseException, *, queue: Any | None = None,
+                             campaign_id: str | None = None) -> dict[str, str] | None:
     """Expose only typed dispatch/timeout facts, never infer them from text."""
     detail = _public_evaluator_failure_detail(exc)
     if detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT":
@@ -244,10 +276,35 @@ def _evaluator_stop_evidence(exc: BaseException) -> dict[str, str] | None:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, EvaluatorDispatchNotStarted):
+            dispatch_state, durable_state, job_id = (
+                _durable_evaluator_dispatch(queue, campaign_id)
+                if queue is not None and isinstance(campaign_id, str) and campaign_id
+                else ("UNKNOWN", None, None)
+            )
+            if dispatch_state == "DISPATCHED":
+                evidence = {
+                    "dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+                    "stop_reason": "EVALUATOR_JOB_DISPATCHED_OUTCOME_UNKNOWN",
+                }
+                if durable_state:
+                    evidence["durable_job_state"] = durable_state
+                if job_id:
+                    evidence["job_id"] = job_id
+                return evidence
+            if dispatch_state == "UNKNOWN":
+                evidence = {
+                    "dispatch_state": "UNKNOWN", "outcome": "UNKNOWN",
+                    "stop_reason": "DURABLE_EVALUATOR_DISPATCH_STATE_UNAVAILABLE",
+                }
+                if job_id:
+                    evidence["job_id"] = job_id
+                return evidence
             return {
                 "dispatch_state": "NOT_DISPATCHED",
                 "outcome": "CANCELLED_WITHOUT_EVALUATOR_USAGE",
                 "stop_reason": "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+                **({"durable_job_state": durable_state} if durable_state else {}),
+                **({"job_id": job_id} if job_id else {}),
             }
         current = current.__cause__ or current.__context__
     return None
@@ -1102,7 +1159,9 @@ def run_v2_optimize(args: Namespace, *,
                     for name, provider in providers.items()
                 },
             }
-            evaluator_stop = _evaluator_stop_evidence(exc)
+            evaluator_stop = _evaluator_stop_evidence(
+                exc, queue=queue, campaign_id=args.campaign_id,
+            )
             if evaluator_stop is not None:
                 report["evaluator_stop"] = evaluator_stop
                 report["termination_reason"] = evaluator_stop["stop_reason"]

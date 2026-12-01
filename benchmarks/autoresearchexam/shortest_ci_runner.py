@@ -16,7 +16,7 @@ from bananloop.trusted_evaluator import (
     _manifest_from_bytes,
 )
 
-from .optimization_runner import AREPublicEvaluatorRunner
+from .optimization_runner import AREPublicEvaluatorRunner, DEV_CLEANUP_RESERVE_SECONDS
 from .public_mcp_contract import validate_public_mcp_contract
 from .public_shortest_ci_dev import (
     DEFAULT_REPLICATIONS_PER_SETTING,
@@ -29,6 +29,17 @@ from .public_shortest_ci_dev import (
     TASK_SHA256,
     TASK_VERSION,
 )
+
+
+def require_shortest_ci_full_panel_budget(*, available_seconds: int,
+                                          evaluator_timeout_seconds: int) -> None:
+    """Fail closed unless the evaluator and arm can cover every worst-case call."""
+    required = EXPECTED_SETTINGS * DEFAULT_REPLICATIONS_PER_SETTING * 2
+    if available_seconds < required or evaluator_timeout_seconds < required:
+        raise TrustedEvaluatorError(
+            "shortest-CI full DEV panel needs at least "
+            f"{required} seconds of arm and evaluator budget before overhead"
+        )
 
 
 class AREPublicShortestCIEvaluatorRunner(AREPublicEvaluatorRunner):
@@ -161,6 +172,14 @@ class AREPublicShortestCIEvaluatorRunner(AREPublicEvaluatorRunner):
             raise TrustedEvaluatorError("shortest-CI protocol must minimize mean relative interval length")
         if protocol.execution_backend_id != self.backend_id:
             raise TrustedEvaluatorError("shortest-CI protocol is not pinned to this public backend")
+        if kwargs.get("tier") == "dev":
+            available_seconds = max(
+                0, int(self.deadline_epoch - self.clock()) - DEV_CLEANUP_RESERVE_SECONDS,
+            )
+            require_shortest_ci_full_panel_budget(
+                available_seconds=available_seconds,
+                evaluator_timeout_seconds=protocol.timeout_seconds,
+            )
         return super().run(protocol=protocol, **kwargs)
 
     def _verify_backend_bundle(self, protocol: EvaluatorProtocolV1, bundle: bytes) -> None:
