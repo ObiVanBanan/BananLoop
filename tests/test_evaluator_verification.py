@@ -18,6 +18,7 @@ from bananloop.chatgpt_responses import (
 from bananloop.evaluator_verification import (
     _MAX_VERIFIER_CONTEXT_CHARS,
     _build_protocol_review_material,
+    _validate_public_image_rebuild_evidence,
     _safe_failure_detail,
     EvaluatorProtocolAuthority,
     EvaluatorProtocolDraftV1,
@@ -2108,3 +2109,131 @@ def test_causalpfn_full_protocol_review_contains_complete_bounded_sources(tmp_pa
     serialized = json.dumps(material, sort_keys=True, separators=(",", ":"),
                              ensure_ascii=False, allow_nan=False)
     assert len(serialized) <= _MAX_VERIFIER_CONTEXT_CHARS
+
+
+def test_carps_image_rebuild_evidence_binds_public_pin_and_rejects_mismatch():
+    root = Path(__file__).parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    comparison_bytes = (root / "carps-public-image-comparison.json").read_bytes()
+    build_bytes = (root / "carps-public-image-rebuild-evidence.json").read_bytes()
+    attestation = json.loads(
+        (root / "carps-star-discrepancy-subset-select.json").read_bytes()
+    )
+    comparison_sha = hashlib.sha256(comparison_bytes).hexdigest()
+    build_sha = hashlib.sha256(build_bytes).hexdigest()
+    result = _validate_public_image_rebuild_evidence(
+        comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+        build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+        public_attestation=attestation,
+        expected_task_id="carps-star-discrepancy-subset-select",
+        expected_task_version="1.1.0",
+        expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+        expected_pinned_image_id=(
+            "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+        ),
+    )
+    assert result["rootfs_layer_count"] == 12
+    assert result["public_app_file_count"] == 9
+    assert result["rootfs_layers_sha256"] == (
+        "0f5f538511219d7ff06d3bf151ef22212028f75b68f294379f2150dedb1d9a66"
+    )
+
+    with pytest.raises(EvaluatorVerificationError, match="differs from the clean public rebuild"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=attestation,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id="sha256:" + "0" * 64,
+        )
+    with pytest.raises(EvaluatorVerificationError, match="do not match their pinned digests"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes + b" ", comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=attestation,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+
+def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tmp_path):
+    artifact_dir = Path(__file__).parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    attestation_bytes = (artifact_dir / "carps-star-discrepancy-subset-select.json").read_bytes()
+    comparison_bytes = (artifact_dir / "carps-public-image-comparison.json").read_bytes()
+    build_bytes = (artifact_dir / "carps-public-image-rebuild-evidence.json").read_bytes()
+    attestation_sha = hashlib.sha256(attestation_bytes).hexdigest()
+    comparison_sha = hashlib.sha256(comparison_bytes).hexdigest()
+    build_sha = hashlib.sha256(build_bytes).hexdigest()
+    pinned_image = "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+
+    def review(image_id):
+        bundle_path = tmp_path / f"bundle-{image_id[-1]}.zip"
+        with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("evaluate.py", "# public evaluator entrypoint\n")
+        bundle_bytes = bundle_path.read_bytes()
+        bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+        input_bytes = json.dumps({
+            "schema": "autoresearchexam-public-carps-aggregate-v1",
+            "task_id": "carps-star-discrepancy-subset-select",
+            "task_version": "1.1.0", "tier": "dev",
+            "public_dev_image_id": image_id,
+        }, sort_keys=True, separators=(",", ":")).encode()
+        input_sha = hashlib.sha256(input_bytes).hexdigest()
+        protocol = _protocol().model_copy(update={
+            "protocol_id": "carps-public-dev", "evaluator_bundle_sha256": bundle_sha,
+            "entrypoint": ("python", "evaluate.py"),
+            "execution_backend_id": "autoresearchexam-carps-public-v1",
+            "tiers": (EvaluatorTierManifestV1(
+                tier="dev", manifest_sha256="0" * 64, case_count=1,
+            ),), "repeatability_runs": 1,
+        })
+        manifest_bytes = json.dumps(ProtocolManifest(
+            protocol_sha256=_case_protocol_digest(protocol),
+            cases=(ProtocolCase(case_id="public-carps-dev", repetition=1,
+                                input_sha256=input_sha),),
+        ).model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
+        manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+        protocol = protocol.model_copy(update={
+            "tiers": (EvaluatorTierManifestV1(
+                tier="dev", manifest_sha256=manifest_sha, case_count=1,
+            ),),
+        })
+        proposal = _proposal().model_copy(update={
+            "protocol": protocol,
+            "evidence_refs": tuple(
+                f"artifact://sha256/{digest}" for digest in (
+                    bundle_sha, manifest_sha, input_sha, attestation_sha,
+                    comparison_sha, build_sha,
+                )
+            ),
+        })
+        for digest, content in (
+            (bundle_sha, bundle_bytes), (manifest_sha, manifest_bytes),
+            (input_sha, input_bytes), (attestation_sha, attestation_bytes),
+            (comparison_sha, comparison_bytes), (build_sha, build_bytes),
+        ):
+            (tmp_path / digest).write_bytes(content)
+        return _build_protocol_review_material(
+            proposal, published_artifact_root=tmp_path,
+            allowed_artifact_digests={
+                bundle_sha, manifest_sha, input_sha, attestation_sha,
+                comparison_sha, build_sha,
+            },
+            trusted_public_evidence_digests=(attestation_sha,),
+        )
+
+    material = review(pinned_image)
+    proof = material["public_image_evidence"][0]
+    assert proof["pinned_image_id"] == pinned_image
+    assert proof["rootfs_layers_sha256"] == (
+        "0f5f538511219d7ff06d3bf151ef22212028f75b68f294379f2150dedb1d9a66"
+    )
+    assert proof["build_evidence_sha256"] == build_sha
+
+    with pytest.raises(EvaluatorVerificationError, match="differs from the clean public rebuild"):
+        review("sha256:" + "0" * 64)

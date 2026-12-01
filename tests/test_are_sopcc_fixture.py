@@ -6,9 +6,12 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from bananloop.evaluator_fixture import EvaluatorFixtureV1
 from bananloop.evaluator_verification import (
-    EvaluatorProtocolIntentV1, _build_protocol_review_material,
+    EvaluatorProtocolIntentV1, EvaluatorVerificationError,
+    _build_protocol_review_material,
 )
 from bananloop.roles import RoleContextV1
 from benchmarks.autoresearchexam.build_sopcc_fixture import TASK_ID, TASK_VERSION, build_fixture
@@ -97,8 +100,43 @@ def test_sopcc_fixture_binds_public_task_and_backend_without_private_assets(tmp_
         evidence_refs=draft.evidence_refs, proposal_digest="b" * 64,
         source_job_id="job-sopcc", source_output_digest="c" * 64,
     )
+    # Source projection remains bounded for generic bundles; the registered
+    # SOPCC protocol itself must fail closed until image evidence is available.
+    from bananloop.contracts import ProtocolManifest
+    from bananloop.trusted_evaluator import _case_protocol_digest
+    generic_protocol = draft.protocol.model_copy(update={"execution_backend_id": None})
+    generic_protocol_digest = _case_protocol_digest(generic_protocol)
+    manifest_replacements = {}
+    generic_tiers = []
+    for tier in generic_protocol.tiers:
+        old_raw = (published / tier.manifest_sha256).read_bytes()
+        manifest = ProtocolManifest.model_validate_json(old_raw).model_copy(update={
+            "protocol_sha256": generic_protocol_digest,
+        })
+        new_raw = json.dumps(
+            manifest.model_dump(mode="json"), sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        new_digest = hashlib.sha256(new_raw).hexdigest()
+        (published / new_digest).write_bytes(new_raw)
+        allowed.add(new_digest)
+        manifest_replacements[tier.manifest_sha256] = new_digest
+        generic_tiers.append(tier.model_copy(update={"manifest_sha256": new_digest}))
+    generic_protocol = generic_protocol.model_copy(update={"tiers": tuple(generic_tiers)})
+    generic_refs = []
+    for ref in proposal.evidence_refs:
+        digest = ref.removeprefix("artifact://sha256/")
+        generic_refs.append(
+            f"artifact://sha256/{manifest_replacements.get(digest, digest)}"
+        )
+    generic_source_proposal = SimpleNamespace(
+        protocol=generic_protocol, researcher_intent=intent,
+        evidence_refs=tuple(generic_refs), proposal_digest=proposal.proposal_digest,
+        source_job_id=proposal.source_job_id,
+        source_output_digest=proposal.source_output_digest,
+    )
     review = _build_protocol_review_material(
-        proposal, published_artifact_root=published,
+        generic_source_proposal, published_artifact_root=published,
         allowed_artifact_digests=allowed,
     )
     reviewed_sources = review["evaluator_source_files"]
@@ -116,6 +154,11 @@ def test_sopcc_fixture_binds_public_task_and_backend_without_private_assets(tmp_
         role_id="independent_verifier", campaign_goal="Review public evaluator",
         public_task=context,
     )
+    with pytest.raises(EvaluatorVerificationError, match="trusted task attestation"):
+        _build_protocol_review_material(
+            proposal, published_artifact_root=published,
+            allowed_artifact_digests=allowed,
+        )
 
 
 def test_sopcc_public_validation_attestation_pins_task_and_official_sources():

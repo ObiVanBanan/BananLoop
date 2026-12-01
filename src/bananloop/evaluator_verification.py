@@ -1202,6 +1202,113 @@ def _read_published_blob(published_root: str | Path | None, digest: str,
     return content
 
 
+def _validate_public_image_rebuild_evidence(
+    *, comparison_bytes: bytes, comparison_sha256: str,
+    build_evidence_bytes: bytes, build_evidence_sha256: str,
+    public_attestation: dict[str, Any], expected_task_id: str,
+    expected_task_version: str, expected_source_revision: str,
+    expected_pinned_image_id: str,
+) -> dict[str, Any]:
+    """Validate the public image comparison and its source build receipt."""
+    if (hashlib.sha256(comparison_bytes).hexdigest() != comparison_sha256
+            or hashlib.sha256(build_evidence_bytes).hexdigest() != build_evidence_sha256):
+        raise EvaluatorVerificationError("public image evidence bytes do not match their pinned digests")
+    try:
+        comparison = json.loads(comparison_bytes)
+        build = json.loads(build_evidence_bytes)
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise EvaluatorVerificationError("public image evidence is not valid JSON") from exc
+    source = comparison.get("source") if isinstance(comparison, dict) else None
+    pinned = comparison.get("pinned_image") if isinstance(comparison, dict) else None
+    rebuilt = comparison.get("rebuild_image") if isinstance(comparison, dict) else None
+    status = comparison.get("comparison") if isinstance(comparison, dict) else None
+    app = comparison.get("public_app_inventory") if isinstance(comparison, dict) else None
+    if (not isinstance(comparison, dict)
+            or comparison.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
+            or not isinstance(source, dict)
+            or source.get("task_id") != expected_task_id
+            or source.get("task_version") != expected_task_version
+            or source.get("revision") != expected_source_revision
+            or not isinstance(pinned, dict) or not isinstance(rebuilt, dict)
+            or not isinstance(status, dict) or not isinstance(app, dict)):
+        raise EvaluatorVerificationError("public image evidence does not match the pinned task identity")
+    layer_re = re.compile(r"^sha256:[0-9a-f]{64}$")
+    for image in (pinned, rebuilt):
+        layers = image.get("rootfs_layers")
+        if (not isinstance(image.get("id"), str) or not layer_re.fullmatch(image["id"])
+                or not isinstance(layers, list) or not layers
+                or any(not isinstance(item, str) or not layer_re.fullmatch(item) for item in layers)
+                or not isinstance(image.get("rootfs_layers_sha256"), str)
+                or not _SHA256.fullmatch(image["rootfs_layers_sha256"])
+                or hashlib.sha256(json.dumps(layers, separators=(",", ":")).encode()).hexdigest()
+                != image["rootfs_layers_sha256"]
+                or not isinstance(image.get("config_sha256"), str)
+                or not _SHA256.fullmatch(image["config_sha256"])):
+            raise EvaluatorVerificationError("public image metadata is malformed")
+    if (pinned.get("id") != expected_pinned_image_id
+            or pinned.get("rootfs_layers") != rebuilt.get("rootfs_layers")
+            or pinned.get("rootfs_layers_sha256") != rebuilt.get("rootfs_layers_sha256")
+            or pinned.get("config_sha256") != rebuilt.get("config_sha256")
+            or status.get("rootfs_layers_equal") is not True
+            or status.get("config_equal") is not True):
+        raise EvaluatorVerificationError("pinned public image differs from the clean public rebuild")
+    if comparison.get("build_evidence_sha256") != build_evidence_sha256:
+        raise EvaluatorVerificationError("public image comparison does not bind its build evidence")
+    build_source = build.get("source") if isinstance(build, dict) else None
+    build_image = build.get("image") if isinstance(build, dict) else None
+    build_steps = build.get("build") if isinstance(build, dict) else None
+    inspection = build.get("runtime_inspection") if isinstance(build, dict) else None
+    if (not isinstance(build, dict)
+            or build.get("schema") != "bananloop-are-carps-public-image-rebuild-evidence-v1"
+            or not isinstance(build_source, dict)
+            or build_source.get("task_id") != expected_task_id
+            or build_source.get("task_version") != expected_task_version
+            or build_source.get("revision") != expected_source_revision
+            or not isinstance(build_image, dict)
+            or build_image.get("id") != rebuilt.get("id")
+            or build_image.get("rootfs_layers") != rebuilt.get("rootfs_layers")
+            or not isinstance(build_steps, dict)
+            or build_steps.get("dockerfile_sha256") != source.get("dockerfile_sha256")
+            or build_steps.get("dockerignore_sha256") != source.get("dockerignore_sha256")
+            or not isinstance(inspection, dict)
+            or inspection.get("exact_match_to_pinned_public_source_app") is not True
+            or inspection.get("extra_files_under_app") != []
+            or inspection.get("missing_files_under_app") != []
+            or app.get("exact_match_to_pinned_public_source_app") is not True
+            or app.get("file_count") != inspection.get("observed_app_file_count")
+            or app.get("manifest_sha256") != inspection.get("observed_app_manifest_sha256")
+            or app.get("extra_files") != [] or app.get("missing_files") != []):
+        raise EvaluatorVerificationError("public image build evidence is incomplete or inconsistent")
+    scope = public_attestation.get("scope") if isinstance(public_attestation, dict) else None
+    sources = public_attestation.get("sources") if isinstance(public_attestation, dict) else None
+    if (not isinstance(public_attestation, dict)
+            or public_attestation.get("schema") != "public-evaluator-attestation-v1"
+            or not isinstance(scope, dict)
+            or scope.get("task_id") != expected_task_id
+            or scope.get("task_version") != expected_task_version
+            or scope.get("task_source_revision") != expected_source_revision
+            or public_attestation.get("local_public_image_comparison_sha256") != comparison_sha256
+            or not isinstance(sources, list)):
+        raise EvaluatorVerificationError("public image evidence is not bound to its public task attestation")
+    source_hashes = {item.get("sha256") for item in sources if isinstance(item, dict)}
+    if not {source.get("dockerfile_sha256"), source.get("dockerignore_sha256")} <= source_hashes:
+        raise EvaluatorVerificationError("public image evidence source pins are absent from its attestation")
+    return {
+        "artifact_sha256": comparison_sha256,
+        "build_evidence_sha256": build_evidence_sha256,
+        "task_id": expected_task_id,
+        "task_version": expected_task_version,
+        "source_revision": expected_source_revision,
+        "pinned_image_id": expected_pinned_image_id,
+        "rebuild_image_id": rebuilt["id"],
+        "rootfs_layer_count": len(pinned["rootfs_layers"]),
+        "rootfs_layers_sha256": pinned["rootfs_layers_sha256"],
+        "config_sha256": pinned["config_sha256"],
+        "public_app_manifest_sha256": app["manifest_sha256"],
+        "public_app_file_count": app["file_count"],
+    }
+
+
 def _protocol_handoff_assets(proposal: MetricDiscoveryProposalV1,
                              published_root: str | Path | None) -> dict[str, bytes]:
     """Read the exact bounded immutable asset closure needed by the evaluator."""
@@ -1425,6 +1532,19 @@ def _build_protocol_review_material(
     expected_protocol_digest = _case_protocol_digest(protocol)
     tier_summaries = []
     private_input_digests: set[str] = set()
+    public_dev_image_pins: list[dict[str, str]] = []
+    public_image_scope = {
+        "autoresearchexam-carps-public-v1": (
+            "carps-star-discrepancy-subset-select",
+            "autoresearchexam-public-carps-aggregate-v1",
+            "public_dev_image_id",
+        ),
+        "autoresearchexam-sopcc-public-v1": (
+            "sopcc-online-chance-constrained-policy",
+            "autoresearchexam-public-sopcc-aggregate-v1",
+            "dev_image_id",
+        ),
+    }.get(protocol.execution_backend_id)
     for tier in protocol.tiers:
         raw_manifest = _read_published_blob(
             published_artifact_root, tier.manifest_sha256, allowed_artifact_digests,
@@ -1440,7 +1560,28 @@ def _build_protocol_review_material(
             raise EvaluatorVerificationError("frozen tier manifest does not match its protocol identity or count")
         input_digests = {case.input_sha256 for case in manifest.cases}
         for input_digest in sorted(input_digests):
-            _read_published_blob(published_artifact_root, input_digest, allowed_artifact_digests)
+            raw_input = _read_published_blob(
+                published_artifact_root, input_digest, allowed_artifact_digests,
+            )
+            if public_image_scope is not None and tier.tier == "dev":
+                expected_task_id, expected_schema, image_key = public_image_scope
+                try:
+                    public_input = json.loads(raw_input)
+                except (UnicodeError, json.JSONDecodeError) as exc:
+                    raise EvaluatorVerificationError("public image scope input is not valid JSON") from exc
+                image_id = public_input.get(image_key) if isinstance(public_input, dict) else None
+                if (not isinstance(public_input, dict)
+                        or public_input.get("schema") != expected_schema
+                        or public_input.get("task_id") != expected_task_id
+                        or public_input.get("task_version") != "1.1.0"
+                        or public_input.get("tier") != "dev"
+                        or not isinstance(image_id, str)
+                        or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)):
+                    raise EvaluatorVerificationError("public image scope input differs from its frozen task pin")
+                public_dev_image_pins.append({
+                    "task_id": expected_task_id, "task_version": "1.1.0",
+                    "image_id": image_id,
+                })
         private_input_digests.update(input_digests)
         # The Newton backend has a single, public aggregate DEV input. Compare
         # it against the host backend's deterministic scope without exposing
@@ -1490,6 +1631,7 @@ def _build_protocol_review_material(
         *private_input_digests,
     }
     public_attestations: list[dict[str, str]] = []
+    public_attestation_payloads: list[tuple[str, dict[str, Any]]] = []
     for ref in safe_evidence_refs:
         digest = ref.removeprefix("artifact://sha256/")
         if digest in protocol_asset_digests:
@@ -1527,6 +1669,7 @@ def _build_protocol_review_material(
                 break
         if not valid_sources:
             continue
+        public_attestation_payloads.append((digest, attestation))
         raw_scope = attestation.get("scope")
         public_scope: dict[str, str] = {}
         if isinstance(raw_scope, dict):
@@ -1552,6 +1695,61 @@ def _build_protocol_review_material(
     included_attestations = {item["artifact_sha256"] for item in public_attestations}
     if not set(trusted_public_evidence_digests) <= included_attestations:
         raise EvaluatorVerificationError("pinned public attestation could not be included in the review")
+    public_image_evidence: list[dict[str, Any]] = []
+    if public_image_scope is not None:
+        expected_task_id, _, _ = public_image_scope
+        if len(public_dev_image_pins) != 1:
+            raise EvaluatorVerificationError("public image verification requires one frozen DEV image pin")
+        pinned_scope = public_dev_image_pins[0]
+        if pinned_scope["task_id"] != expected_task_id:
+            raise EvaluatorVerificationError("public image evidence task differs from the frozen backend")
+        matching_public_attestations = [
+            (digest, item) for digest, item in public_attestation_payloads
+            if digest in trusted_public_evidence_digests
+            and isinstance(item.get("scope"), dict)
+            and item["scope"].get("task_id") == expected_task_id
+            and item["scope"].get("task_version") == pinned_scope["task_version"]
+        ]
+        if len(matching_public_attestations) != 1:
+            raise EvaluatorVerificationError("public image verification lacks one trusted task attestation")
+        proposal_refs = set(proposal.evidence_refs)
+        comparison_refs: list[tuple[str, bytes, dict[str, Any]]] = []
+        for ref in proposal.evidence_refs:
+            digest = ref.removeprefix("artifact://sha256/")
+            if digest in protocol_asset_digests:
+                continue
+            raw = _read_published_blob(
+                published_artifact_root, digest, allowed_artifact_digests,
+            )
+            try:
+                candidate = json.loads(raw.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError):
+                continue
+            if (isinstance(candidate, dict)
+                    and candidate.get("schema") == "bananloop-public-image-rebuild-comparison-v1"):
+                comparison_refs.append((digest, raw, candidate))
+        if len(comparison_refs) != 1:
+            raise EvaluatorVerificationError("public image rebuild comparison is missing or ambiguous")
+        comparison_digest, comparison_raw, comparison = comparison_refs[0]
+        build_digest = comparison.get("build_evidence_sha256")
+        if (not isinstance(build_digest, str) or not _SHA256.fullmatch(build_digest)
+                or f"artifact://sha256/{build_digest}" not in proposal_refs):
+            raise EvaluatorVerificationError("public image build evidence is not bound to the proposal")
+        build_raw = _read_published_blob(
+            published_artifact_root, build_digest, allowed_artifact_digests,
+        )
+        public_attestation_digest, public_attestation = matching_public_attestations[0]
+        revision = public_attestation.get("scope", {}).get("task_source_revision")
+        if not isinstance(revision, str):
+            raise EvaluatorVerificationError("public task attestation has no pinned source revision")
+        public_image_evidence.append(_validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_raw, comparison_sha256=comparison_digest,
+            build_evidence_bytes=build_raw, build_evidence_sha256=build_digest,
+            public_attestation=public_attestation, expected_task_id=expected_task_id,
+            expected_task_version=pinned_scope["task_version"],
+            expected_source_revision=revision,
+            expected_pinned_image_id=pinned_scope["image_id"],
+        ))
     inventory_paths = {item["path"] for item in bundle_inventory}
     newton_inventory = None
     if protocol.execution_backend_id == "autoresearchexam-sketched-newton-public-v1":
@@ -1618,6 +1816,7 @@ def _build_protocol_review_material(
         "proposal_digest": proposal.proposal_digest,
         "evidence_refs": safe_evidence_refs,
         "public_attestations": public_attestations,
+        "public_image_evidence": public_image_evidence,
         "evaluator_bundle_sha256": protocol.evaluator_bundle_sha256,
         "evaluator_bundle_review": {
             **({
