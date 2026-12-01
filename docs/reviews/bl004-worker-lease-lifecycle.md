@@ -64,9 +64,9 @@ local-process isolation; they do not define which state transitions are valid.
 | Current state | Event and guard | Next state | Usage / retry effect |
 | --- | --- | --- | --- |
 | `READY` | Claim wins the transaction; increment fence and reserve usage | `LEASED` | Reservation held; no external dispatch yet |
-| `LEASED` | Lease expires, or supervisor cannot become ready before dispatch | `READY` | Release reservation; dispatch is known absent, so retry is safe |
+| `LEASED` | Lease expires, or supervisor cannot become ready before dispatch, after registered local scopes are confirmed empty | `READY` | Release reservation; dispatch is known absent, so retry is safe |
 | `LEASED` | Durable dispatch boundary commits after supervisor readiness | `DISPATCHED` | Reservation marked dispatched; external effect may now exist |
-| `LEASED` | Owner cancels before dispatch | `CANCELLED` | Release reservation; no retry |
+| `LEASED` | Owner cancels before dispatch, after registered local scopes are confirmed empty | `CANCELLED` | Release reservation; no retry |
 | `DISPATCHED` | Verified result and receipt commit under live campaign/job/fence | `COMPLETED` | Settle measured usage once |
 | `DISPATCHED` | Lease expires or cancellation arrives without a verified receipt, after registered local scopes are confirmed empty | `UNKNOWN` | Settle reserved usage as unknown once; never automatically retry |
 | `UNKNOWN` | Trusted receipt reconciliation for the same campaign/job/fence | `COMPLETED` | Replace unknown settlement with receipt-backed usage; no new dispatch |
@@ -74,9 +74,12 @@ local-process isolation; they do not define which state transitions are valid.
 
 `UNKNOWN` is terminal for scheduling. Reconciliation updates accounting/result
 evidence only; it does not transition back to `READY` or invoke the provider.
-Where cleanup of a registered local process scope cannot be confirmed, the job
-stays `DISPATCHED` with its reservation held. Direct Python/provider I/O has no
-local scope to kill; a lost response remains uncertain and is not retried.
+Where cleanup of a registered local process scope cannot be confirmed, an
+expired or cancelled `LEASED` job remains `LEASED` with its reservation held,
+and a dispatched job remains `DISPATCHED` with its reservation held. This
+prevents a crashed pre-dispatch worker's subprocess from running concurrently
+with a reclaimed fence. Direct Python/provider I/O has no local scope to kill;
+a lost response remains uncertain and is not retried.
 
 The durable fencing identity is `(registry database, campaign_id, job_id,
 fence)`. `job_id` is unique in the project registry and `campaign_id` is
@@ -94,8 +97,11 @@ Application recovery is idempotent: it expires persisted expired rows through
 the same fenced state transition, skips an already active deterministic unit,
 and starts a missing unit only for a persisted current `LEASED`/`DISPATCHED`
 generation. Cleanup reads only registered scope rows for that job/fence and the
-scope validator rejects paths outside the owned, named cgroup v2 subtree; no
-PID scan or PID-only signal is used to discover/kill workload processes.
+scope validator requires the persisted named scope to be a direct child of the
+validated service delegated cgroup v2 root; the detached reaper inherits that
+root from the service that launched it. Arbitrary paths elsewhere on a cgroup2
+mount are rejected. No PID scan or PID-only signal discovers or kills workload
+processes.
 
 ## Policy and guarantees
 

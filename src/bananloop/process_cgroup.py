@@ -9,6 +9,7 @@ from pathlib import Path
 
 
 _SCOPE_NAME = re.compile(r"^bananloop-worker-[0-9a-f]{24}$")
+_SERVICE_DELEGATED_ROOT: Path | None = None
 
 
 class ProcessScopeError(RuntimeError):
@@ -23,6 +24,8 @@ def current_cgroup_v2_path() -> Path | None:
     """Return the current process's cgroup v2 directory when safely writable."""
     if not sys_platform_linux():
         return None
+    if _SERVICE_DELEGATED_ROOT is not None:
+        return _SERVICE_DELEGATED_ROOT
     try:
         cgroup_path = next(
             line.split("::", 1)[1].strip()
@@ -48,16 +51,7 @@ def current_cgroup_v2_path() -> Path | None:
             matches.append((len(mount_point.parts), mount_point / relative, f"{index}"))
         if not matches:
             return None
-        root = max(matches, key=lambda row: row[0])[1]
-        info = root.stat()
-        if (root.is_symlink() or info.st_uid != os.geteuid() or info.st_mode & 0o022
-                or not os.access(root, os.W_OK)):
-            return None
-        if not all((root / name).is_file() for name in ("cgroup.procs", "cgroup.events", "cgroup.kill")):
-            return None
-        if not os.access(root / "cgroup.procs", os.W_OK) or not os.access(root / "cgroup.kill", os.W_OK):
-            return None
-        return root
+        return _safe_delegated_root(max(matches, key=lambda row: row[0])[1])
     except (OSError, StopIteration, ValueError, IndexError):
         return None
 
@@ -81,6 +75,38 @@ def _is_cgroup2_path(path: Path) -> bool:
     except (OSError, RuntimeError):
         return False
     return False
+
+
+def _safe_delegated_root(root: Path) -> Path | None:
+    try:
+        if (not root.is_absolute() or any(part.is_symlink() for part in (root, *root.parents))
+                or not root.is_dir() or not _is_cgroup2_path(root)):
+            return None
+        info = root.stat()
+        if (info.st_uid != os.geteuid() or info.st_mode & 0o022
+                or not os.access(root, os.W_OK)):
+            return None
+        if not all((root / name).is_file() for name in
+                   ("cgroup.procs", "cgroup.events", "cgroup.kill")):
+            return None
+        if (not os.access(root / "cgroup.procs", os.W_OK)
+                or not os.access(root / "cgroup.kill", os.W_OK)):
+            return None
+        return root
+    except OSError:
+        return None
+
+
+def configure_service_delegated_root(root: str | Path | None) -> None:
+    """Bind a detached reaper to the root validated by its launching service."""
+    global _SERVICE_DELEGATED_ROOT
+    if root is None:
+        _SERVICE_DELEGATED_ROOT = None
+        return
+    validated = _safe_delegated_root(Path(root))
+    if validated is None:
+        raise ProcessScopeError("service delegated cgroup root is invalid")
+    _SERVICE_DELEGATED_ROOT = validated
 
 
 def create_process_scope(job_id: str, fence: int) -> Path | None:
@@ -151,11 +177,14 @@ def kill_process_scope(scope_path: str | Path, *, timeout: float = 5.0) -> bool:
 
 def _validate_scope_path(path: str | Path) -> Path:
     scope = Path(path)
+    delegated_root = current_cgroup_v2_path()
     if (not scope.is_absolute() or scope.is_symlink() or not _SCOPE_NAME.fullmatch(scope.name)
-            or not scope.is_dir() or scope.parent.is_symlink()):
+            or not scope.is_dir() or scope.parent.is_symlink() or delegated_root is None):
         raise ProcessScopeError("invalid persisted worker process scope")
-    if any(part.is_symlink() for part in (scope, *scope.parents)) or not _is_cgroup2_path(scope):
-        raise ProcessScopeError("persisted worker process scope is outside a real cgroup v2 mount")
+    if (any(part.is_symlink() for part in (scope, *scope.parents))
+            or not _is_cgroup2_path(scope)
+            or scope.parent.resolve(strict=True) != delegated_root.resolve(strict=True)):
+        raise ProcessScopeError("persisted worker process scope is outside the service delegated subtree")
     info = scope.stat()
     if info.st_uid != os.geteuid():
         raise ProcessScopeError("worker process scope owner changed")

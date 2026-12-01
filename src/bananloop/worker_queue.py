@@ -22,7 +22,9 @@ from contextlib import contextmanager
 
 from .budget_ledger import BudgetLedger, BudgetLedgerError
 from .contracts import utc_now
-from .process_cgroup import ProcessScopeError, create_process_scope, kill_process_scope
+from .process_cgroup import (
+    ProcessScopeError, create_process_scope, current_cgroup_v2_path, kill_process_scope,
+)
 
 
 _WORKER_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
@@ -778,6 +780,7 @@ class DurableWorkerQueue:
             self._wait_for_reaper_ready(job_id, fence)
             return
         module_root = str(Path(__file__).resolve().parent.parent)
+        process_root = current_cgroup_v2_path()
         start_requested_at = utc_now()
         command = [
             "systemd-run", "--user", "--quiet", "--unit", unit, "--collect",
@@ -788,6 +791,8 @@ class DurableWorkerQueue:
             # delegated to systemd and backs off to a fixed maximum interval.
             "--property=StartLimitIntervalSec=0",
             f"--setenv=PYTHONPATH={module_root}",
+            *([f"--setenv=BANANLOOP_CGROUP_ROOT={process_root}"]
+              if process_root is not None else []),
             sys.executable, "-m", "bananloop.worker_reaper", str(self.path), job_id,
             str(fence), str(_REAPER_INTERVAL_SECONDS),
         ]
@@ -1042,6 +1047,7 @@ class DurableWorkerQueue:
             if job["state"] == "UNKNOWN":
                 return "UNKNOWN"
             if job["state"] == "LEASED":
+                self._remove_process_scopes_for_job(job)
                 try:
                     self._release_reservations(job, fence=int(job["fence"]))
                 except BudgetLedgerError as exc:
@@ -1106,6 +1112,10 @@ class DurableWorkerQueue:
                 rows = self.conn.execute(query, params).fetchall()
             for job in rows:
                 if job["state"] == "LEASED":
+                    # A crashed worker may have left its managed child tree in
+                    # a registered scope. Keep the reservation and lease until
+                    # that exact scope is confirmed empty.
+                    self._remove_process_scopes_for_job(job)
                     try:
                         self._release_reservations(job, fence=int(job["fence"]))
                     except BudgetLedgerError as exc:

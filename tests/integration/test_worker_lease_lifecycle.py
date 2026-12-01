@@ -34,6 +34,160 @@ def _digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+def _persist_fake_scope(queue, tmp_path, job_id, fence):
+    scope = tmp_path / f"bananloop-worker-{'a' * 24}"
+    scope.mkdir(exist_ok=True)
+    with queue._transaction():
+        queue.conn.execute(
+            "INSERT INTO worker_process_scopes(job_id,fence,scope_path,created_at) VALUES(?,?,?,?)",
+            (job_id, fence, str(scope), "test"),
+        )
+    return scope
+
+
+def test_pre_dispatch_expiry_after_worker_crash_cleans_scope_before_reclaim(
+        tmp_path, monkeypatch):
+    path, queue = _queue(tmp_path, "leased-crash")
+    lease = queue.claim("leased-crash", "worker-crashed", lease_seconds=1, now=100)
+    scope = _persist_fake_scope(queue, tmp_path, "leased-crash", lease["fence"])
+    queue.close()
+
+    killed = []
+    monkeypatch.setattr(worker_queue_module, "kill_process_scope",
+                        lambda value: killed.append(str(value)) or True)
+    recovered = DurableWorkerQueue(path)
+    assert recovered.expire(now=102) == {"released": 1, "unknown": 0}
+    assert killed == [str(scope)]
+    assert recovered.get_job("leased-crash")["state"] == "READY"
+    assert recovered.conn.execute(
+        "SELECT COUNT(*) FROM worker_process_scopes WHERE job_id='leased-crash'",
+    ).fetchone()[0] == 0
+    retry = recovered.claim("leased-crash", "worker-retry", lease_seconds=10, now=103)
+    assert retry["fence"] == lease["fence"] + 1
+    recovered.close()
+
+
+def test_pre_dispatch_expiry_keeps_lease_and_reservation_when_scope_kill_fails(
+        tmp_path, monkeypatch):
+    _, queue = _queue(tmp_path, "leased-cleanup-failure")
+    lease = queue.claim("leased-cleanup-failure", "worker-crashed", lease_seconds=1, now=100)
+    _persist_fake_scope(queue, tmp_path, "leased-cleanup-failure", lease["fence"])
+
+    def fail_kill(_scope):
+        raise ProcessScopeError("injected pre-dispatch cleanup failure")
+
+    monkeypatch.setattr(worker_queue_module, "kill_process_scope", fail_kill)
+    with pytest.raises(WorkerQueueError, match="cannot confirm worker process shutdown"):
+        queue.expire(now=102)
+    assert queue.get_job("leased-cleanup-failure")["state"] == "LEASED"
+    assert queue.ledger.snapshot("campaign")["agent_calls"]["reserved"] == 3
+    with pytest.raises(WorkerQueueError, match="not READY"):
+        queue.claim("leased-cleanup-failure", "worker-retry", lease_seconds=10, now=103)
+
+    monkeypatch.setattr(worker_queue_module, "kill_process_scope", lambda _scope: True)
+    assert queue.expire(now=102) == {"released": 1, "unknown": 0}
+    assert queue.get_job("leased-cleanup-failure")["state"] == "READY"
+    queue.close()
+
+
+def test_pre_dispatch_cancel_cleans_registered_scope_before_terminal_state(
+        tmp_path, monkeypatch):
+    _, queue = _queue(tmp_path, "leased-cancel-scope")
+    lease = queue.claim("leased-cancel-scope", "worker-cancelled", lease_seconds=30, now=100)
+    scope = _persist_fake_scope(queue, tmp_path, "leased-cancel-scope", lease["fence"])
+    killed = []
+    monkeypatch.setattr(worker_queue_module, "kill_process_scope",
+                        lambda value: killed.append(str(value)) or True)
+    assert queue.cancel("leased-cancel-scope", reason="cancel before dispatch") == "CANCELLED"
+    assert killed == [str(scope)]
+    assert queue.get_job("leased-cancel-scope")["state"] == "CANCELLED"
+    assert queue.conn.execute(
+        "SELECT COUNT(*) FROM worker_process_scopes WHERE job_id='leased-cancel-scope'",
+    ).fetchone()[0] == 0
+    queue.close()
+
+
+def test_concurrent_pre_dispatch_expiry_kills_scope_once(tmp_path, monkeypatch):
+    path, queue = _queue(tmp_path, "leased-expiry-race")
+    lease = queue.claim("leased-expiry-race", "worker-crashed", lease_seconds=1, now=100)
+    _persist_fake_scope(queue, tmp_path, "leased-expiry-race", lease["fence"])
+    killed = []
+    kill_lock = threading.Lock()
+
+    def kill(scope):
+        with kill_lock:
+            killed.append(str(scope))
+        time.sleep(0.1)
+        return True
+
+    monkeypatch.setattr(worker_queue_module, "kill_process_scope", kill)
+    barrier = threading.Barrier(3)
+    results = []
+
+    def expire_from_other_connection():
+        other = DurableWorkerQueue(path)
+        barrier.wait()
+        results.append(other.expire(now=102, job_id="leased-expiry-race",
+                                    fence=lease["fence"], campaign_id="campaign"))
+        other.close()
+
+    threads = [threading.Thread(target=expire_from_other_connection) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    barrier.wait()
+    for thread in threads:
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+
+    assert len(killed) == 1
+    assert sum(result["released"] for result in results) == 1
+    assert queue.get_job("leased-expiry-race")["state"] == "READY"
+    queue.close()
+
+
+def test_persisted_scope_must_be_direct_child_of_service_delegation_root(
+        tmp_path, monkeypatch):
+    from bananloop.process_cgroup import _validate_scope_path
+
+    delegated = tmp_path / "service-delegated"
+    unrelated = tmp_path / "other-cgroup"
+    delegated.mkdir()
+    unrelated.mkdir()
+
+    def make_scope(parent):
+        scope = parent / f"bananloop-worker-{'b' * 24}"
+        scope.mkdir()
+        for name in ("cgroup.procs", "cgroup.events", "cgroup.kill"):
+            (scope / name).write_text("populated 0" if name == "cgroup.events" else "",
+                                      encoding="ascii")
+        return scope
+
+    allowed = make_scope(delegated)
+    forged = make_scope(unrelated)
+    monkeypatch.setattr("bananloop.process_cgroup.current_cgroup_v2_path",
+                        lambda: delegated)
+    monkeypatch.setattr("bananloop.process_cgroup._is_cgroup2_path", lambda _path: True)
+    assert _validate_scope_path(allowed) == allowed
+    with pytest.raises(ProcessScopeError, match="service delegated subtree"):
+        _validate_scope_path(forged)
+
+
+def test_systemd_reaper_receives_service_delegation_root(tmp_path, monkeypatch):
+    _, queue = _queue(tmp_path, "reaper-root")
+    root = tmp_path / "delegated-service"
+    root.mkdir()
+    command = []
+    monkeypatch.setattr(worker_queue_module.shutil, "which", lambda _name: "/usr/bin/systemd-run")
+    monkeypatch.setattr(worker_queue_module, "current_cgroup_v2_path", lambda: root)
+    monkeypatch.setattr(queue, "_lease_unit_active", lambda _unit: False)
+    monkeypatch.setattr(queue, "_wait_for_reaper_ready", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(worker_queue_module.subprocess, "run",
+                        lambda argv, **_kwargs: command.extend(argv))
+    queue._start_lease_reaper("reaper-root", 1)
+    assert f"--setenv=BANANLOOP_CGROUP_ROOT={root}" in command
+    queue.close()
+
+
 def _pid_is_running(pid: int) -> bool:
     if sys.platform.startswith("linux"):
         try:

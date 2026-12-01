@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 from .contracts import utc_now
+from .process_cgroup import configure_service_delegated_root
 from .worker_queue import DurableWorkerQueue
 
 
@@ -37,6 +38,7 @@ def _record(queue: DurableWorkerQueue, job_id: str, fence: int, state: str,
 
 
 def run(registry_path: str, job_id: str, fence: int, interval: float) -> int:
+    configure_service_delegated_root(os.environ.get("BANANLOOP_CGROUP_ROOT"))
     queue = DurableWorkerQueue(registry_path)
     try:
         queue.conn.execute("PRAGMA busy_timeout=1000")
