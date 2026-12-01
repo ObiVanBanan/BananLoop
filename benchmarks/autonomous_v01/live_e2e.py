@@ -453,6 +453,8 @@ def diagnose(root, *, arm=None, state=None):
         "worker_diagnostics": safe_fields(result), "exploration_diagnostics": safe_fields(exploration),
         "optimization_cli_diagnostics": cli_failures,
         "harbor_bridge": bridge, "cleanup_status": launcher.get("cleanup_status", "UNKNOWN"),
+        "t2_transport_status": bridge.get("t2_transport_status")
+        if isinstance(bridge, dict) else None,
         "champion_recovery": result.get("champion_recovery"),
         "selected_snapshot_provenance": snapshot_provenance,
         "usage": result.get("usage"),
@@ -491,6 +493,13 @@ def run(args):
         raise ValueError("Use Linux/POSIX for the production watchdog and Harbor")
     if os.environ.get("OPENAI_API_KEY"):
         raise ValueError("Unset OPENAI_API_KEY; subscription route only")
+    t2_mode = getattr(args, "t2_transport_interruption", False)
+    if (t2_mode
+            and os.environ.get("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT")
+            != "I_APPROVE_ONE_REAL_REQUEST"):
+        raise ValueError("T2 mode requires the explicit one-request transport-fault opt-in")
+    if t2_mode and not 300 <= args.seconds <= 600:
+        raise ValueError("T2 mode requires a 300–600 second inherited campaign deadline")
     checkout = Path(__file__).resolve().parents[2]
     os.environ["PYTHONPATH"] = checkout_pythonpath(
         checkout, os.environ.get("PYTHONPATH"),
@@ -509,7 +518,8 @@ def run(args):
     selection = {"case": args.case, "task_id": task_id, "model": model,
                  "seconds": args.seconds, "source_sha": sha,
                  "mode": "REAL_PROVIDER_AND_PUBLIC_DEV", "automatic_retry": False,
-                 "approve_up_to_calls": 1}
+                 "approve_up_to_calls": 1,
+                 "test_only_t2_transport_interruption": t2_mode}
     runner._atomic_json(root / "selection.json", selection, replace=False)
     print(json.dumps(selection), flush=True)
     print("Artifacts: " + str(root), flush=True)
@@ -570,7 +580,8 @@ def run(args):
             # --approve-live is the explicit outer consent. Pass a finite
             # initial Explorer approval through the native CLI's own gate;
             # the Time Only arm remains bounded by its inherited wall clock.
-            "approve_up_to_calls": 1}}
+            "approve_up_to_calls": 1,
+            "t2_transport_interruption": t2_mode}}
         print("Preflight passed; starting one real Full arm", flush=True)
         launch_full_arm(
             manifest_path=root / "manifest.json", preflight_path=root / "preflight.json",
@@ -583,6 +594,8 @@ def run(args):
         print(json.dumps({"stage": evidence["stage"], "worker_status": evidence["worker_status"],
                           "scenario_results": evidence["scenario_results"],
                           "report": str(root / "live-e2e-report.json")}), flush=True)
+    if t2_mode:
+        return 0 if evidence.get("t2_transport_status") == "PASS" else 1
     return 0 if evidence["scenario_results"][args.case] == "PASS" else 1
 
 
@@ -600,6 +613,8 @@ def main():
     launch.add_argument("--seconds", type=int, default=3600, choices=range(1, 3601),
                         metavar="1..3600")
     launch.add_argument("--approve-live", action="store_true")
+    launch.add_argument("--t2-transport-interruption", action="store_true",
+                        help="test-only: after a receipt-verified new Champion, stop before the next provider dispatch and issue one interrupted request")
     inspect = sub.add_parser("diagnose", help="inspect current or historical artifacts without calls")
     inspect.add_argument("--out", type=Path, required=True)
     inspect.add_argument("--arm-root", type=Path)

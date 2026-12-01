@@ -768,12 +768,208 @@ def _safe_paths(visible_paths: list[str], write_paths: list[str]) -> tuple[list[
     return sorted(visible), sorted(writes)
 
 
+def _t2_promotion_checkpoint(database: Path, campaign_id: str,
+                             starting_revision: int) -> dict[str, Any] | None:
+    """Return a durable T2 handoff only for a newly receipt-verified promotion."""
+    handoff_event = "T2_TEST_PROMOTION_HANDOFF"
+    with sqlite3.connect(database, timeout=5) as conn:
+        existing = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type=? ORDER BY seq DESC LIMIT 1",
+            (handoff_event,),
+        ).fetchone()
+        if existing is not None:
+            payload = json.loads(existing[0])
+            if not isinstance(payload, dict) or payload.get("campaign_id") != campaign_id:
+                raise V2OptimizationCLIError("persisted T2 handoff identity is invalid")
+            revision = payload.get("revision")
+            snapshot_id = payload.get("snapshot_id")
+            receipt_digest = payload.get("integration_receipt_digest")
+        else:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "champion_state" not in tables or "champion_promotion_history" not in tables:
+                return None
+            state = conn.execute(
+                "SELECT campaign_id,snapshot_id,revision FROM champion_state WHERE id=1",
+            ).fetchone()
+            if state is None or state[0] != campaign_id or state[2] <= starting_revision:
+                return None
+            revision = state[2]
+            if revision != starting_revision + 1:
+                raise V2OptimizationCLIError("T2 handoff observed a skipped Champion revision")
+            history = conn.execute(
+                "SELECT previous_snapshot_id,promoted_snapshot_id,integration_receipt_digest "
+                "FROM champion_promotion_history WHERE campaign_id=? AND revision=?",
+                (campaign_id, revision),
+            ).fetchone()
+            if history is None or history[0] == history[1] or history[1] != state[1]:
+                raise V2OptimizationCLIError("T2 handoff lacks a strict promotion history row")
+            snapshot_id, receipt_digest = history[1], history[2]
+
+        state = conn.execute(
+            "SELECT campaign_id,snapshot_id,revision FROM champion_state WHERE id=1",
+        ).fetchone()
+        history = conn.execute(
+            "SELECT previous_snapshot_id,promoted_snapshot_id,integration_receipt_digest "
+            "FROM champion_promotion_history WHERE campaign_id=? AND revision=?",
+            (campaign_id, revision),
+        ).fetchone()
+        if (state is None or state[0] != campaign_id or state[1] != snapshot_id
+                or state[2] != revision or history is None
+                or history[0] == history[1] or history[1] != snapshot_id
+                or history[2] != receipt_digest or type(revision) is not int or revision < 1
+                or not isinstance(snapshot_id, str)
+                or not isinstance(receipt_digest, str)):
+            raise V2OptimizationCLIError("persisted T2 handoff no longer matches strict promotion history")
+        _verify_t2_strict_integration_receipt(
+            conn, campaign_id=campaign_id, source_snapshot_id=history[0],
+            candidate_snapshot_id=snapshot_id, receipt_digest=receipt_digest,
+        )
+
+    from benchmarks.autonomous_v01.champion_recovery import (
+        ChampionRecoveryError, resolve_champion,
+    )
+
+    try:
+        recovered_snapshot, recovered_status = resolve_champion(
+            database.parent, campaign_id,
+        )
+    except ChampionRecoveryError as exc:
+        raise V2OptimizationCLIError(
+            "T2 handoff Champion receipt verification failed closed",
+        ) from exc
+    if recovered_status != "CHAMPION_RECOVERED" or recovered_snapshot != snapshot_id:
+        raise V2OptimizationCLIError("T2 handoff pointer is not receipt-verified")
+    checkpoint = {
+        "campaign_id": campaign_id, "revision": revision,
+        "snapshot_id": snapshot_id,
+        "integration_receipt_digest": receipt_digest,
+    }
+    with sqlite3.connect(database, timeout=5, isolation_level=None) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        found = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type=? ORDER BY seq DESC LIMIT 1",
+            (handoff_event,),
+        ).fetchone()
+        if found is None:
+            conn.execute(
+                "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+                (handoff_event, json.dumps(checkpoint, sort_keys=True, separators=(",", ":")), utc_now()),
+            )
+        else:
+            persisted = json.loads(found[0])
+            if persisted != checkpoint:
+                conn.rollback()
+                raise V2OptimizationCLIError("persisted T2 handoff checkpoint changed identity")
+        conn.commit()
+    return checkpoint
+
+
+def _arm_t2_promotion_handoff(database: Path, campaign_id: str,
+                              deadline_epoch: float) -> int:
+    """Persist the test-only starting revision so a crash can resume without guessing."""
+    event_type = "T2_TEST_HANDOFF_ARMED"
+    with sqlite3.connect(database, timeout=5, isolation_level=None) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        records = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type=? ORDER BY seq",
+            (event_type,),
+        ).fetchall()
+        if records:
+            if len(records) != 1:
+                conn.rollback()
+                raise V2OptimizationCLIError("T2 handoff arm record is duplicated")
+            record = json.loads(records[0][0])
+            if (not isinstance(record, dict) or record.get("campaign_id") != campaign_id
+                    or record.get("deadline_epoch") != deadline_epoch
+                    or type(record.get("starting_revision")) is not int
+                    or record["starting_revision"] != 0):
+                conn.rollback()
+                raise V2OptimizationCLIError("T2 handoff arm record changed identity")
+            conn.commit()
+            return record["starting_revision"]
+
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        history_count = 0
+        if "champion_promotion_history" in tables:
+            history_count = int(conn.execute(
+                "SELECT COUNT(*) FROM champion_promotion_history WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()[0])
+        pointer = None
+        if "champion_state" in tables:
+            pointer = conn.execute(
+                "SELECT campaign_id,snapshot_id,revision FROM champion_state WHERE id=1",
+            ).fetchone()
+        if history_count or (pointer is not None and (pointer[0] != campaign_id or pointer[2] != 0)):
+            conn.rollback()
+            raise V2OptimizationCLIError("T2 handoff must be armed before the first promotion")
+        record = {
+            "campaign_id": campaign_id, "deadline_epoch": deadline_epoch,
+            "starting_revision": 0,
+        }
+        conn.execute(
+            "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+            (event_type, json.dumps(record, sort_keys=True, separators=(",", ":")), utc_now()),
+        )
+        conn.commit()
+    return 0
+
+
+def _verify_t2_strict_integration_receipt(
+    conn: sqlite3.Connection, *, campaign_id: str, source_snapshot_id: str,
+    candidate_snapshot_id: str, receipt_digest: str,
+) -> None:
+    from .evaluator_verification import (
+        IntegrationCoreEvidenceV1, IntegrationVerifierReceiptV1,
+    )
+
+    campaign = conn.execute("SELECT spec_hash FROM campaigns WHERE id=1").fetchone()
+    receipt_row = conn.execute(
+        "SELECT receipt_json,core_evidence_digest FROM evaluator_integration_receipts "
+        "WHERE receipt_digest=? AND campaign_id=? AND candidate_snapshot_id=? "
+        "AND decision='PASS'",
+        (receipt_digest, campaign_id, candidate_snapshot_id),
+    ).fetchone()
+    if campaign is None or receipt_row is None:
+        raise V2OptimizationCLIError("T2 handoff lacks a durable Integration PASS receipt")
+    try:
+        receipt = IntegrationVerifierReceiptV1.model_validate_json(receipt_row[0])
+        evidence_row = conn.execute(
+            "SELECT evidence_json FROM evaluator_integration_evidence WHERE evidence_digest=?",
+            (receipt_row[1],),
+        ).fetchone()
+        evidence = (IntegrationCoreEvidenceV1.model_validate_json(evidence_row[0])
+                    if evidence_row is not None else None)
+    except (ValueError, TypeError) as exc:
+        raise V2OptimizationCLIError("T2 handoff Integration PASS evidence is corrupt") from exc
+    if (evidence is None or receipt.receipt_digest != receipt_digest
+            or receipt.campaign_id != campaign_id or receipt.spec_hash != campaign[0]
+            or receipt.source_snapshot_id != source_snapshot_id
+            or receipt.candidate_snapshot_id != candidate_snapshot_id
+            or receipt.core_evidence_digest != receipt_row[1] or receipt.decision != "PASS"
+            or evidence.campaign_id != campaign_id or evidence.spec_hash != campaign[0]
+            or evidence.source_snapshot_id != source_snapshot_id
+            or evidence.candidate_snapshot_id != candidate_snapshot_id
+            or evidence.evidence_digest != receipt_row[1] or evidence.decision != "PASS"):
+        raise V2OptimizationCLIError("T2 handoff Integration receipt binding is inconsistent")
+    strict_improvement = (
+        evidence.candidate_metric > evidence.baseline_metric
+        if evidence.direction == "MAXIMIZE"
+        else evidence.candidate_metric < evidence.baseline_metric
+    )
+    if not strict_improvement:
+        raise V2OptimizationCLIError("T2 handoff Integration evidence does not prove strict improvement")
+
+
 def run_v2_optimize(args: Namespace, *,
                     optimizer_factory: Callable[..., Any] | None = None,
                     verifier_factory: Callable[..., Any] | None = None,
                     optimizer_transport_factory: Callable[..., Any] | None = None,
                     evaluator_runner_factory: Callable[[Any], Any] | None = None,
-                    deadline_cleanup_handoff: bool = False) -> dict[str, Any]:
+                    deadline_cleanup_handoff: bool = False,
+                    test_only_t2_promotion_handoff: bool = False) -> dict[str, Any]:
     """Run one bounded Optimization child using its frozen spec and role registry.
 
     Provider request allowance is shared by optimizer and integration verifier.
@@ -783,6 +979,14 @@ def run_v2_optimize(args: Namespace, *,
         raise V2OptimizationCLIError(
             "production transport injection cannot be combined with a replacement optimizer factory",
         )
+    if not isinstance(test_only_t2_promotion_handoff, bool):
+        raise V2OptimizationCLIError("test-only T2 handoff flag must be a boolean")
+    if test_only_t2_promotion_handoff and (
+            os.environ.get("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT")
+            != "I_APPROVE_ONE_REAL_REQUEST"
+            or os.environ.get("OPENAI_API_KEY")
+            or getattr(args, "approve_live_transport_fault", False) is not True):
+        raise V2OptimizationCLIError("test-only T2 handoff requires its explicit live opt-in")
     benchmark_time_only = getattr(args, "benchmark_time_only", False)
     if not isinstance(benchmark_time_only, bool):
         raise V2OptimizationCLIError("benchmark_time_only must be a boolean")
@@ -890,6 +1094,27 @@ def run_v2_optimize(args: Namespace, *,
             state_root=state_root, role_registry=role_registry,
             trusted_evaluator=trusted, integration_verifier=integration,
         )
+        t2_starting_revision: int | None = None
+        if test_only_t2_promotion_handoff:
+            if (not benchmark_time_only or task_deadline_epoch is None or spec.parent is None
+                    or spec.benchmark_integration_tier != "dev"):
+                raise V2OptimizationCLIError(
+                    "test-only T2 handoff requires an inherited-deadline public DEV child",
+                )
+            with sqlite3.connect(database, timeout=5) as conn:
+                tables = {row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                t2_starting_revision = _arm_t2_promotion_handoff(
+                    database, args.campaign_id, float(task_deadline_epoch),
+                )
+
+        def promotion_handoff() -> dict[str, Any] | None:
+            if not test_only_t2_promotion_handoff:
+                return None
+            assert t2_starting_revision is not None
+            return _t2_promotion_checkpoint(
+                database, args.campaign_id, t2_starting_revision,
+            )
         plan = runtime.plan()
         if not benchmark_time_only and args.approve_up_to_calls == 0:
             saved_report = _saved_completed_run_report(state_root, args.campaign_id)
@@ -1108,6 +1333,8 @@ def run_v2_optimize(args: Namespace, *,
                 deadline_epoch=(float(task_deadline_epoch)
                                 if benchmark_time_only and task_deadline_epoch is not None else None),
                 deadline_cleanup_handoff=deadline_cleanup_handoff,
+                promotion_handoff=(promotion_handoff
+                                   if test_only_t2_promotion_handoff else None),
             )
             if benchmark_time_only and result.get("status") == "BUDGET_EXHAUSTED":
                 result["technical_limit_status"] = result.get("status")

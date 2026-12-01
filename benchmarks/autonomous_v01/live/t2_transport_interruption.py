@@ -402,6 +402,128 @@ def run_t2_transport_interruption(
     return report
 
 
+def run_t2_campaign_handoff(
+    args: Any, *, run_root: str | Path, optimizer_kwargs: dict[str, Any] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    optimizer_runner: Callable[..., dict[str, Any]] | None = None,
+    transport_runner: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Run ordinary Optimization to a verified promotion, then one T2 call.
+
+    The opt-in promotion checkpoint returns control before the runtime selects
+    or dispatches another campaign step. Only the exact durable handoff status
+    permits the transport harness to run. The new evidence directory is also a
+    one-shot resume fence: if it already exists, neither optimizer nor provider
+    transport is invoked again.
+    """
+    if os.environ.get("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT") != "I_APPROVE_ONE_REAL_REQUEST":
+        raise TransportFaultHarnessError("explicit test-only live transport opt-in is missing")
+    if os.environ.get("OPENAI_API_KEY"):
+        raise TransportFaultHarnessError("T2 only permits the official subscription transport")
+    if getattr(args, "approve_live_transport_fault", False) is not True:
+        raise TransportFaultHarnessError("explicit live transport fault approval is missing")
+    root = Path(run_root).expanduser().absolute()
+    if root.exists() or root.is_symlink():
+        return {"status": "T2_RESUME_BLOCKED", "reason": "one-shot evidence root already exists"}
+    repo = Path(args.repo).expanduser().resolve()
+    if (root.parent.is_symlink() or not root.parent.is_dir()
+            or root.parent.resolve() != root.parent or root.resolve().is_relative_to(repo)):
+        raise TransportFaultHarnessError("T2 handoff evidence parent is unsafe or inside the checkout")
+    optimizer_runner = optimizer_runner or run_v2_optimize
+    transport_runner = transport_runner or run_t2_transport_interruption
+    options = argparse.Namespace(**vars(args))
+    outcome = optimizer_runner(
+        options, test_only_t2_promotion_handoff=True, **(optimizer_kwargs or {}),
+    )
+    if not isinstance(outcome, dict):
+        raise TransportFaultHarnessError("ordinary Optimization returned no structured handoff")
+    if outcome.get("status") != "T2_PROMOTION_HANDOFF":
+        return {
+            "status": "T2_NOT_REACHED", "optimization_status": outcome.get("status"),
+            "provider_call_attempts": outcome.get("provider_call_attempts"),
+            "campaign_provider_call_attempts": outcome.get("provider_call_attempts"),
+            "automatic_replay": outcome.get("automatic_replay", False),
+        }
+    checkpoint = outcome.get("t2_promotion_handoff")
+    if (not isinstance(checkpoint, dict)
+            or checkpoint.get("campaign_id") != getattr(args, "campaign_id", None)
+            or not isinstance(checkpoint.get("snapshot_id"), str)
+            or type(checkpoint.get("revision")) is not int
+            or checkpoint.get("revision", 0) < 1
+            or not isinstance(checkpoint.get("integration_receipt_digest"), str)):
+        raise TransportFaultHarnessError("durable Champion handoff is malformed")
+    if cancelled is not None and cancelled():
+        return {"status": "T2_HANDOFF_CANCELLED", "promotion_handoff": checkpoint,
+                "campaign_provider_call_attempts": outcome.get("provider_call_attempts"),
+                "provider_call_attempts": outcome.get("provider_call_attempts"),
+                "automatic_replay": False}
+
+    deadline_epoch = getattr(args, "task_deadline_epoch", None)
+    if (isinstance(deadline_epoch, bool) or not isinstance(deadline_epoch, (int, float))
+            or deadline_epoch <= time.time()):
+        return {"status": "T2_HANDOFF_DEADLINE_EXPIRED", "promotion_handoff": checkpoint,
+                "campaign_provider_call_attempts": outcome.get("provider_call_attempts"),
+                "provider_call_attempts": outcome.get("provider_call_attempts"),
+                "automatic_replay": False}
+    campaign_root = Path(args.state_dir).expanduser().absolute() / "campaigns" / args.campaign_id
+    deadline_record_path = campaign_root / "campaign-run-deadline.json"
+    try:
+        deadline_record = json.loads(deadline_record_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"status": "T2_HANDOFF_DEADLINE_UNVERIFIED",
+                "promotion_handoff": checkpoint,
+                "campaign_provider_call_attempts": outcome.get("provider_call_attempts"),
+                "provider_call_attempts": outcome.get("provider_call_attempts"),
+                "automatic_replay": False}
+    seconds = deadline_record.get("time_limit_seconds")
+    if (deadline_record.get("campaign_id") != args.campaign_id
+            or deadline_record.get("deadline_epoch") != deadline_epoch
+            or type(seconds) is not int or not 300 <= seconds <= 600):
+        return {"status": "T2_HANDOFF_DEADLINE_UNVERIFIED",
+                "promotion_handoff": checkpoint,
+                "campaign_provider_call_attempts": outcome.get("provider_call_attempts"),
+                "provider_call_attempts": outcome.get("provider_call_attempts"),
+                "automatic_replay": False}
+
+    fault_args = argparse.Namespace(**vars(args))
+    fault_args.approve_up_to_calls = 1
+    fault_args.max_steps = 1
+    fault_args.benchmark_time_only = True
+    fault_args.approve_time_only_unlimited_calls = True
+    fault_args.task_deadline_epoch = deadline_epoch
+    fault_args.approve_live_transport_fault = True
+    try:
+        report = transport_runner(fault_args, run_root=root, seconds=seconds)
+    except TransportFaultHarnessError as exc:
+        return {"status": "T2_NOT_PROVEN", "failure_type": type(exc).__name__,
+                "promotion_handoff": checkpoint,
+                "campaign_provider_call_attempts": outcome.get("provider_call_attempts"),
+                "provider_call_attempts": outcome.get("provider_call_attempts"),
+                "automatic_replay": False,
+                **({"transport_report_path": str(root / "t2-report.json")}
+                   if (root / "t2-report.json").is_file() else {})}
+    except Exception as exc:
+        return {"status": "T2_NOT_PROVEN", "failure_type": type(exc).__name__,
+                "promotion_handoff": checkpoint,
+                "campaign_provider_call_attempts": outcome.get("provider_call_attempts"),
+                "provider_call_attempts": outcome.get("provider_call_attempts"),
+                "automatic_replay": False,
+                **({"transport_report_path": str(root / "t2-report.json")}
+                   if (root / "t2-report.json").is_file() else {})}
+    transport_attempts = report.get("provider_request_counts", {}).get("transport_attempts", 0)
+    return {
+        "status": "T2_TRANSPORT_INTERRUPTED"
+        if report.get("status") == "PASS" else "T2_NOT_PROVEN",
+        "promotion_handoff": checkpoint,
+        "provider_call_attempts": outcome.get("provider_call_attempts", 0) + transport_attempts,
+        "campaign_provider_call_attempts": outcome.get("provider_call_attempts"),
+        "automatic_replay": False,
+        "optimization_provider_call_attempts": outcome.get("provider_call_attempts"),
+        "transport_report_path": report.get("report_path"),
+        "transport_report": report,
+    }
+
+
 def _count_open_evaluator_jobs(registry_db: Path, campaign_id: str) -> int:
     if not registry_db.is_file() or registry_db.is_symlink():
         raise TransportFaultHarnessError("campaign registry database is missing or unsafe")

@@ -11,11 +11,101 @@ from bananloop.v2_optimization_runtime import (
     OptimizationCandidateProposalV1,
     V2OptimizationCandidateAdapter,
     V2OptimizationError,
+    V2OptimizationRuntime,
     _candidate_iteration_limit_reached,
     _optimizer_role_allocation,
     _safe_path,
     make_optimizer_invoke,
 )
+
+
+def test_t2_promotion_handoff_stops_before_followup_runtime_step():
+    from types import SimpleNamespace
+    import time
+
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.campaign_id = "t2-campaign"
+    runtime.graph = SimpleNamespace(
+        set_admission_deadline=lambda *_args: None,
+        graph_revision=lambda: 7,
+    )
+    runtime.queue = SimpleNamespace(set_campaign_admission_deadline=lambda *_args: None)
+    plan = SimpleNamespace(reason="READY", graph_revision=7, candidates=[object()])
+    runtime.plan = lambda: plan
+    runtime._repair_completed_invalid_optimizer_followups = lambda **_kwargs: None
+    runtime._repair_unknown_candidate_followups = lambda **_kwargs: None
+    runtime._finish_campaign_run = lambda result: result
+    calls = {"run_one": 0, "checkpoint": 0}
+
+    def run_one(**_kwargs):
+        calls["run_one"] += 1
+        return {"status": "INDEPENDENT_VERIFICATION_PASS",
+                "champion": {"promoted": True}}
+
+    runtime.run_one = run_one
+    checkpoint = {
+        "campaign_id": "t2-campaign", "revision": 1,
+        "snapshot_id": "a" * 40, "integration_receipt_digest": "b" * 64,
+    }
+
+    def promotion_handoff():
+        calls["checkpoint"] += 1
+        return None if calls["checkpoint"] == 1 else checkpoint
+
+    result = runtime.run_campaign(
+        visible_paths=["src/model.py"], write_paths=["src/model.py"],
+        max_steps=None, benchmark_time_only=True,
+        deadline_epoch=time.time() + 60, promotion_handoff=promotion_handoff,
+    )
+    assert result["status"] == "T2_PROMOTION_HANDOFF"
+    assert result["t2_promotion_handoff"] == checkpoint
+    assert calls == {"run_one": 1, "checkpoint": 2}
+
+
+def test_t2_promotion_handoff_deadline_and_failure_fail_closed_before_next_step():
+    from types import SimpleNamespace
+    import time
+
+    def fake_runtime():
+        runtime = object.__new__(V2OptimizationRuntime)
+        runtime.campaign_id = "t2-campaign"
+        runtime.graph = SimpleNamespace(
+            set_admission_deadline=lambda *_args: None,
+            graph_revision=lambda: 3,
+        )
+        runtime.queue = SimpleNamespace(set_campaign_admission_deadline=lambda *_args: None)
+        runtime.plan = lambda: SimpleNamespace(reason="READY", graph_revision=3,
+                                               candidates=[object()])
+        runtime._repair_completed_invalid_optimizer_followups = lambda **_kwargs: None
+        runtime._repair_unknown_candidate_followups = lambda **_kwargs: None
+        runtime.stop = lambda **_kwargs: {"status": "STOP_REQUESTED"}
+        runtime._finish_campaign_run = lambda result: result
+        calls = []
+        runtime.run_one = lambda **_kwargs: calls.append("run_one")
+        return runtime, calls
+
+    runtime, calls = fake_runtime()
+    handoff_calls = []
+    deadline_result = runtime.run_campaign(
+        visible_paths=["src/model.py"], write_paths=["src/model.py"],
+        max_steps=None, benchmark_time_only=True,
+        deadline_epoch=time.time() + 60,
+        deadline_stop_requested=lambda: True,
+        promotion_handoff=lambda: handoff_calls.append("checkpoint"),
+    )
+    assert deadline_result["status"] == "DEADLINE_REACHED"
+    assert calls == handoff_calls == []
+
+    runtime, calls = fake_runtime()
+    with pytest.raises(RuntimeError, match="checkpoint read failed"):
+        runtime.run_campaign(
+            visible_paths=["src/model.py"], write_paths=["src/model.py"],
+            max_steps=None, benchmark_time_only=True,
+            deadline_epoch=time.time() + 60,
+            promotion_handoff=lambda: (_ for _ in ()).throw(
+                RuntimeError("checkpoint read failed")),
+        )
+    assert calls == []
 
 
 @pytest.mark.parametrize(("limit", "iteration", "reached"), [

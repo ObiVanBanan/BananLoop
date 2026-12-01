@@ -909,6 +909,24 @@ def test_full_backend_explicit_explorer_approval_is_bounded_and_default_safe(tmp
         BananLoopFullBackend(**kwargs, approve_up_to_calls=True)
 
 
+def test_full_backend_t2_handoff_requires_separate_explicit_opt_in(tmp_path, monkeypatch):
+    kwargs = {
+        "initial_repo": tmp_path,
+        "base_sha": "0" * 40,
+        "runtime_root": tmp_path,
+        "state_root": tmp_path / "state",
+        "jobs_root": tmp_path / "jobs",
+        "manifest_sha256": "0" * 64,
+    }
+    monkeypatch.delenv("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="explicit public subscription opt-in"):
+        BananLoopFullBackend(**kwargs, t2_transport_interruption=True)
+    monkeypatch.setenv("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT", "I_APPROVE_ONE_REAL_REQUEST")
+    enabled = BananLoopFullBackend(**kwargs, t2_transport_interruption=True)
+    assert enabled.t2_transport_interruption is True
+
+
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX-specific")
 def test_full_backend_kills_process_group_after_term_leader_exits(monkeypatch):
     """A terminated group leader can exit while its grandchild keeps running."""

@@ -1331,7 +1331,8 @@ class BananLoopFullBackend:
                  state_root: Path, jobs_root: Path, manifest_sha256: str,
                  model: str = "gpt-6-luna", harbor_binary: Path = HARBOR_BINARY,
                  python_binary: str = sys.executable, docker_binary: str = "docker",
-                 approve_up_to_calls: int = 0):
+                 approve_up_to_calls: int = 0,
+                 t2_transport_interruption: bool = False):
         self.initial_repo = initial_repo.expanduser().resolve(strict=True)
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True)
@@ -1346,6 +1347,13 @@ class BananLoopFullBackend:
                 or not 0 <= approve_up_to_calls <= 100):
             raise ValueError("approve_up_to_calls must be an integer from 0 to 100")
         self.approve_up_to_calls = approve_up_to_calls
+        if not isinstance(t2_transport_interruption, bool):
+            raise ValueError("t2_transport_interruption must be a boolean")
+        if t2_transport_interruption and (
+                os.environ.get("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT")
+                != "I_APPROVE_ONE_REAL_REQUEST" or os.environ.get("OPENAI_API_KEY")):
+            raise ValueError("T2 mode requires the explicit public subscription opt-in")
+        self.t2_transport_interruption = t2_transport_interruption
         if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
             raise ValueError("BananLoop Full backend requires the frozen series manifest SHA")
 
@@ -1822,6 +1830,10 @@ class BananLoopFullBackend:
             bl_config["deadline_epoch"] = deadline_epoch
             if bl_config.get("benchmark_time_only") is True:
                 bl_config["deadline_cleanup_handoff"] = True
+            if self.t2_transport_interruption:
+                if bl_config.get("benchmark_time_only") is not True:
+                    raise ValueError("T2 requires the normal public DEV Time Only child")
+                bl_config["test_only_t2_promotion_handoff"] = True
             bl_config["time_limit_seconds"] = max(1, min(3600, int(remaining)))
             bl_config["repo"] = str(repo)
             bl_config["state_dir"] = str(state_dir)
@@ -1880,6 +1892,9 @@ class BananLoopFullBackend:
                 usage_unknown = usage_unknown or optimization_usage_unknown
                 if bridge_receipt.get("bananloop_status") == "DEADLINE_EXCEEDED":
                     status = "TIMED_OUT"
+                elif (isinstance(bridge_receipt.get("bananloop_status"), str)
+                      and bridge_receipt["bananloop_status"].startswith("T2_")):
+                    status = bridge_receipt["bananloop_status"]
                 elif bridge_receipt.get("model_calls") == 1000 or bridge_receipt.get("bananloop_status") in {
                     "LIMIT_EXHAUSTED", "STEP_LIMIT", "ITERATION_LIMIT",
                 }:

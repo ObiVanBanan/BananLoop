@@ -361,3 +361,33 @@ def test_readonly_optimizer_timeout_reason_survives_harbor_receipt(tmp_path):
         "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
     }
     assert receipt["termination_reason"] == "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH"
+
+
+def test_t2_transport_report_survives_harbor_bridge_receipt(tmp_path):
+    job_dir = tmp_path / "job"
+    trial_dir = job_dir / "trial"
+    trial_dir.mkdir(parents=True)
+    (job_dir / "result.json").write_text(json.dumps({
+        "id": "job", "finished_at": "2026-12-01T00:00:00Z",
+        "n_total_trials": 1,
+        "stats": {"n_completed_trials": 1, "n_errored_trials": 0,
+                  "n_running_trials": 0, "n_pending_trials": 0,
+                  "n_cancelled_trials": 0, "n_retries": 0},
+    }))
+    (trial_dir / "result.json").write_text(json.dumps({
+        "id": "trial", "task_id": {"path": "/overlay/task"},
+        "finished_at": "2026-12-01T00:00:00Z", "exception_info": None,
+        "agent_result": {"metadata": {"bananloop_are": {
+            "task_id": "task", "status": "T2_TRANSPORT_INTERRUPTED",
+            "provider_call_attempts": 4, "usage": "UNKNOWN",
+            "t2_promotion_handoff": {"campaign_id": "campaign", "revision": 1},
+            "t2_transport_status": "PASS", "t2_report_path": "/state/t2-report.json",
+        }}},
+    }))
+    receipt = inspect_harbor_result(
+        job_dir, task_id="task", overlay_path="/overlay/task",
+    )
+    assert receipt["bananloop_status"] == "T2_TRANSPORT_INTERRUPTED"
+    assert receipt["model_calls"] == 4
+    assert receipt["t2_transport_status"] == "PASS"
+    assert receipt["t2_report_path"] == "/state/t2-report.json"

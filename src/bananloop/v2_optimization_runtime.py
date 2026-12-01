@@ -1345,6 +1345,7 @@ class V2OptimizationRuntime:
         deadline_stop_requested: Callable[[], bool] | None = None,
         deadline_epoch: float | None = None,
         deadline_cleanup_handoff: bool = False,
+        promotion_handoff: Callable[[], dict[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         """Run scheduler-selected Optimization/evaluation/verification steps.
 
@@ -1382,6 +1383,21 @@ class V2OptimizationRuntime:
                     "steps_this_call": len(steps), "steps": steps,
                     "graph_revision": plan.graph_revision,
                 })
+            if promotion_handoff is not None:
+                checkpoint = promotion_handoff()
+                if checkpoint is not None:
+                    if not isinstance(checkpoint, dict):
+                        raise V2OptimizationError("promotion handoff checkpoint is malformed")
+                    handoff_step = {"status": "T2_PROMOTION_HANDOFF",
+                                    "promotion": checkpoint}
+                    steps.append(handoff_step)
+                    return self._finish_campaign_run({
+                        "status": "T2_PROMOTION_HANDOFF",
+                        "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": plan.graph_revision,
+                        "t2_promotion_handoff": checkpoint,
+                    })
             # A disposition is committed before its graph follow-up. Repair the
             # second half after a crash only while the inherited deadline lives.
             if benchmark_time_only and deadline_epoch is not None:
