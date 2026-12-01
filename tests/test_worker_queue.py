@@ -886,7 +886,8 @@ def test_vector_complete_can_preserve_unmetered_provider_usage_as_unknown(tmp_pa
     queue.close()
 
 
-def test_completed_invalid_model_response_can_settle_known_provider_usage(tmp_path):
+def test_completed_invalid_model_response_can_settle_known_provider_usage(
+        tmp_path, offline_lease_supervision):
     from bananloop.chatgpt_responses import CompletedInvalidModelResponse
     from bananloop.v2_optimization_runtime import (
         V2OptimizationCandidateAdapter, V2OptimizationError,

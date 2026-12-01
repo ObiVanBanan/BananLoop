@@ -97,9 +97,17 @@ def _nested_bwrap_available(binary: str) -> bool:
         return False
 
 
-@pytest.mark.parametrize("real_isolation", [False, True], ids=["test-runner", "real-bwrap"])
+@pytest.mark.parametrize(
+    "real_isolation",
+    [
+        pytest.param(False, id="test-runner"),
+        pytest.param(True, id="real-bwrap",
+                     marks=pytest.mark.skipif(os.name == "nt",
+                                              reason="bubblewrap process isolation is Linux-only")),
+    ],
+)
 def test_exploration_research_handoff_child_agrees_through_api_and_cli(
-    tmp_path, capsys, monkeypatch, real_isolation,
+    tmp_path, capsys, monkeypatch, real_isolation, offline_lease_supervision,
 ):
     from pathlib import Path
     live_child_models = os.environ.get("BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION") == "1"

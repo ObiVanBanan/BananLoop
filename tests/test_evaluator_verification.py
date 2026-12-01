@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -630,7 +631,7 @@ def test_core_integration_evidence_digest_binds_every_deterministic_check():
 @pytest.mark.parametrize("unlimited_role_quotas", [False, True])
 def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
     tmp_path, candidate_quality, reviewer_decision, decision, phase, status, guard,
-    unlimited_role_quotas,
+    unlimited_role_quotas, offline_lease_supervision,
 ):
     proposal = _proposal()
     approval = _receipt(proposal)
@@ -910,11 +911,16 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
 
 @pytest.mark.parametrize(
     ("real_isolation", "verifier_unknown"),
-    [(False, False), (True, False), (False, True)],
-    ids=["test-runner", "real-bwrap", "verifier-unknown"],
+    [
+        pytest.param(False, False, id="test-runner"),
+        pytest.param(True, False, id="real-bwrap",
+                     marks=pytest.mark.skipif(os.name == "nt",
+                                              reason="bubblewrap process isolation is Linux-only")),
+        pytest.param(False, True, id="verifier-unknown"),
+    ],
 )
 def test_optimization_lifecycle_integrates_durable_evaluator_and_verification_queues(
-    tmp_path, monkeypatch, real_isolation, verifier_unknown,
+    tmp_path, monkeypatch, real_isolation, verifier_unknown, offline_lease_supervision,
 ):
     repo = tmp_path / "source-repo"
     repo.mkdir()

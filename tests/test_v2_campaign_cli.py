@@ -1261,7 +1261,8 @@ def test_time_only_requires_explicit_unlimited_call_authorization_and_keeps_supe
         ))
 
 
-def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(tmp_path, monkeypatch, capsys):
+def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(
+        tmp_path, monkeypatch, capsys, offline_lease_supervision):
     repo = _repo(tmp_path)
     state_dir = tmp_path / "state"
     calls = []

@@ -167,11 +167,13 @@ def test_persisted_scope_must_be_direct_child_of_service_delegation_root(
     monkeypatch.setattr("bananloop.process_cgroup.current_cgroup_v2_path",
                         lambda: delegated)
     monkeypatch.setattr("bananloop.process_cgroup._is_cgroup2_path", lambda _path: True)
+    monkeypatch.setattr(os, "geteuid", lambda: delegated.stat().st_uid, raising=False)
     assert _validate_scope_path(allowed) == allowed
     with pytest.raises(ProcessScopeError, match="service delegated subtree"):
         _validate_scope_path(forged)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="systemd reaper command is Linux/POSIX-specific")
 def test_systemd_reaper_receives_service_delegation_root(tmp_path, monkeypatch):
     _, queue = _queue(tmp_path, "reaper-root")
     root = tmp_path / "delegated-service"
@@ -303,6 +305,7 @@ def test_completion_and_expiry_race_has_one_terminal_classification(tmp_path):
     queue.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="systemd/cgroup crash recovery is not implemented on Windows")
 def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tmp_path):
     if subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True).returncode:
         pytest.skip("systemd user manager is unavailable")
@@ -673,5 +676,20 @@ def test_dispatch_does_not_cross_boundary_when_reaper_startup_fails(tmp_path, mo
     assert queue.conn.execute(
         "SELECT COUNT(*) FROM worker_lease_reapers WHERE job_id='reaper-start-failure'",
     ).fetchone()[0] == 0
+    assert queue.ledger.snapshot("campaign")["agent_calls"]["reserved"] == 0
+    queue.close()
+
+
+def test_production_dispatch_fails_closed_without_systemd_supervisor(tmp_path, monkeypatch):
+    _, queue = _queue(tmp_path, "production-supervisor-required")
+    lease = queue.claim("production-supervisor-required", "worker", lease_seconds=30)
+    monkeypatch.setattr(worker_queue_module.shutil, "which", lambda _name: None)
+
+    with pytest.raises(WorkerQueueError, match="systemd user service manager is required"):
+        queue.mark_dispatched("production-supervisor-required", "worker", lease["fence"])
+
+    assert queue.get_job("production-supervisor-required")["state"] == "READY"
+    assert not any(event["event_type"] == "JOB_DISPATCHED"
+                   for event in queue.events("production-supervisor-required"))
     assert queue.ledger.snapshot("campaign")["agent_calls"]["reserved"] == 0
     queue.close()

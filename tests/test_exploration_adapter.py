@@ -8,6 +8,8 @@ import subprocess
 import pytest
 from pydantic import ValidationError
 
+pytestmark = pytest.mark.usefixtures("offline_lease_supervision")
+
 from bananloop.budget_ledger import BudgetLedger
 from bananloop.capabilities import CapabilityAuthority
 from bananloop.contracts import ExplorationCampaignSpecV2

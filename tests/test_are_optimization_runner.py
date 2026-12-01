@@ -379,7 +379,7 @@ def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path, re
     "timeout_cleanup_unverified", "cleanup_unverified",
 ])
 def test_adapter_accounts_only_real_are_dispatches_durably(
-        tmp_path, monkeypatch, runner_mode, scenario):
+        tmp_path, monkeypatch, runner_mode, scenario, offline_lease_supervision):
     from types import SimpleNamespace
 
     from bananloop.trusted_evaluator import EvaluatorDispatchNotStarted
