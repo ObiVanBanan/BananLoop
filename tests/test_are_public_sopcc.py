@@ -157,7 +157,7 @@ def test_public_sopcc_wait_timeout_after_eof_is_sanitized_and_cleaned(monkeypatc
         raise ProcessLookupError()
 
     monkeypatch.setattr(
-        public_devkit.os, "killpg", kill_fake_group,
+        public_devkit.os, "killpg", kill_fake_group, raising=False,
     )
     monkeypatch.setattr(public_devkit.select, "select", lambda *_args: ([94], [], []))
     monkeypatch.setattr(public_devkit.os, "read", lambda *_args: b"")

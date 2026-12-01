@@ -52,8 +52,16 @@ def checkout_pythonpath(checkout: Path, current: str | None = None) -> str:
     src = str(checkout / "src")
     root = str(checkout)
     paths = [src, root]
-    paths.extend(path for path in (current or "").split(os.pathsep)
-                 if path and path not in paths)
+    def path_key(path: str) -> str:
+        # PATH-like entries can spell the same Windows path with a different
+        # separator/case (for example ``/tmp/repo`` and ``D:\\tmp\\repo``).
+        return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+    known = {path_key(path) for path in paths}
+    for path in (current or "").split(os.pathsep):
+        if path and path_key(path) not in known:
+            paths.append(path)
+            known.add(path_key(path))
     return os.pathsep.join(paths)
 
 

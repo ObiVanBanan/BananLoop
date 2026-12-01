@@ -820,6 +820,15 @@ def test_snapshot_missing_output_root_is_missing_but_symlink_root_is_invalid(tmp
     assert violations == ["output_root_missing_or_unsafe"]
 
 
+def test_windows_reparse_point_metadata_is_classified_as_link():
+    from types import SimpleNamespace
+
+    from benchmarks.autonomous_v01.runner import _is_windows_reparse_point
+
+    assert _is_windows_reparse_point(SimpleNamespace(st_file_attributes=0x400))
+    assert not _is_windows_reparse_point(SimpleNamespace(st_file_attributes=0))
+
+
 def test_full_backend_deadline_polling_uses_inherited_monotonic_deadline(tmp_path, monkeypatch):
     backend = object.__new__(BananLoopFullBackend)
     stdout, stderr = tmp_path / "out", tmp_path / "err"

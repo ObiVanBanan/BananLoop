@@ -85,7 +85,7 @@ def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str
             except OSError:
                 violations.append(f"unreadable:{rel}")
                 continue
-            if stat.S_ISLNK(metadata.st_mode):
+            if stat.S_ISLNK(metadata.st_mode) or _is_windows_reparse_point(metadata):
                 violations.append(f"symlink:{rel}")
             elif stat.S_ISDIR(metadata.st_mode):
                 visit(Path(entry.path))
@@ -99,6 +99,12 @@ def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str
 
     visit(root)
     return files, violations
+
+
+def _is_windows_reparse_point(metadata: os.stat_result) -> bool:
+    """Treat Windows junctions and other reparse entries as links."""
+    attributes = getattr(metadata, "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 HARBOR_BINARY = Path("/home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor")
 EXPECTED_TASK_COUNT = 12
 TASK_IDS = (
