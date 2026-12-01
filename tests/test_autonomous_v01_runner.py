@@ -251,6 +251,7 @@ def test_shortest_ci_goal_distinguishes_candidate_and_evaluator_timeouts():
     assert "1536 seconds serially before overhead" in guidance
     assert "cannot support a safe full-cycle timeout within a 600-second campaign" in guidance
     assert "protocol review must reject it as infeasible" in guidance
+    assert "pinned backend supplies no finite upper bound" in guidance
     assert "Do not claim a 300-second wall timeout is safe" in guidance
 
 

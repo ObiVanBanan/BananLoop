@@ -1248,6 +1248,12 @@ def _project_are_json_review_bundle(bundle_bytes: bytes, evaluator_root: Path,
     manifest = json.loads(bundle_bytes)
     if not isinstance(manifest, dict) or manifest.get("backend_id") != backend_id:
         raise ValueError("public task evaluator manifest does not match the registered backend")
+    bundle_version = {
+        "bananloop-are-public-task-evaluator-bundle-v1": 1,
+        "bananloop-are-public-task-evaluator-bundle-v2": 2,
+    }.get(manifest.get("schema"))
+    if bundle_version is None:
+        raise ValueError("public task evaluator manifest version is unsupported")
     dev_files = manifest.get("dev_files")
     if not isinstance(dev_files, list) or any(
         not isinstance(record, dict) or set(record) != {"path", "sha256", "size_bytes"}
@@ -1262,7 +1268,7 @@ def _project_are_json_review_bundle(bundle_bytes: bytes, evaluator_root: Path,
             "adapter_id", "task_id", "task_version", "contract_sha256",
             "dev_image_id", "task_sha256", "instruction_sha256", "dev_files",
         )
-    })
+    }, bundle_version=bundle_version)
     if bundle_bytes != expected:
         raise ValueError("public task evaluator manifest does not match the frozen task and source")
     source_root = Path(public_task_evaluator.__file__).parents[1] / "autonomous_v01"
@@ -1270,11 +1276,25 @@ def _project_are_json_review_bundle(bundle_bytes: bytes, evaluator_root: Path,
         "public_task_runner.py": "public_task_dev_runner_sha256",
         "public_task_dev.py": "public_task_dev_scorer_sha256",
     }
+    if bundle_version == 2:
+        sources = {
+            "public_task_evaluator.py": "backend_source_files",
+            **sources,
+        }
     evaluator_root.mkdir(mode=0o700)
     (evaluator_root / "manifest.json").write_bytes(bundle_bytes)
     for name, digest_field in sources.items():
-        source = (source_root / name).read_bytes()
-        if hashlib.sha256(source).hexdigest() != manifest[digest_field]:
+        source_path = (Path(public_task_evaluator.__file__)
+                       if name == "public_task_evaluator.py" else source_root / name)
+        source = source_path.read_bytes()
+        if name == "public_task_evaluator.py":
+            records = manifest.get("backend_source_files", [])
+            record = next((item for item in records
+                           if item.get("path") == "benchmarks/autoresearchexam/public_task_evaluator.py"), None)
+            expected_digest = record.get("sha256") if isinstance(record, dict) else None
+        else:
+            expected_digest = manifest[digest_field]
+        if hashlib.sha256(source).hexdigest() != expected_digest:
             raise ValueError("public task evaluator source differs from the frozen source digest")
         (evaluator_root / name).write_bytes(source)
 

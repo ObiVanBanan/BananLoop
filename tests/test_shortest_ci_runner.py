@@ -47,16 +47,20 @@ def test_shortest_ci_protocol_uses_task_raw_lower_is_better_metric():
 def test_shortest_ci_full_panel_budget_rejects_600_seconds_and_short_timeouts():
     import pytest
 
-    with pytest.raises(TrustedEvaluatorError, match="needs at least 1536 seconds"):
+    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
         require_shortest_ci_full_panel_budget(
             available_seconds=600, evaluator_timeout_seconds=1799,
         )
-    with pytest.raises(TrustedEvaluatorError, match="needs at least 1536 seconds"):
+    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
         require_shortest_ci_full_panel_budget(
             available_seconds=1800, evaluator_timeout_seconds=1200,
         )
+    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
+        require_shortest_ci_full_panel_budget(
+            available_seconds=1536, evaluator_timeout_seconds=1536,
+        )
     require_shortest_ci_full_panel_budget(
-        available_seconds=1800, evaluator_timeout_seconds=1800,
+        available_seconds=1537, evaluator_timeout_seconds=1537,
     )
 
 

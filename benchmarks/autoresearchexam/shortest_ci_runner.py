@@ -33,12 +33,18 @@ from .public_shortest_ci_dev import (
 
 def require_shortest_ci_full_panel_budget(*, available_seconds: int,
                                           evaluator_timeout_seconds: int) -> None:
-    """Fail closed unless the evaluator and arm can cover every worst-case call."""
+    """Reject budgets at or below the call-time floor, excluding setup overhead.
+
+    The pinned backend bounds each candidate subprocess at two seconds, but does
+    not define a finite upper bound for process startup, panel generation, or
+    aggregate work. Passing this floor check therefore does not prove a safe
+    completion margin; callers must not claim that it does.
+    """
     required = EXPECTED_SETTINGS * DEFAULT_REPLICATIONS_PER_SETTING * 2
-    if available_seconds < required or evaluator_timeout_seconds < required:
+    if available_seconds <= required or evaluator_timeout_seconds <= required:
         raise TrustedEvaluatorError(
-            "shortest-CI full DEV panel needs at least "
-            f"{required} seconds of arm and evaluator budget before overhead"
+            "shortest-CI full DEV panel call-time floor is "
+            f"{required} seconds before unbounded backend overhead"
         )
 
 

@@ -1,5 +1,4 @@
 import hashlib
-import base64
 import json
 
 import pytest
@@ -104,17 +103,48 @@ def test_causalpfn_bundle_binds_backend_to_inspectable_evaluator_sources():
         "benchmarks/autonomous_v01/public_task_runner.py",
         "benchmarks/autonomous_v01/public_task_dev.py",
     }
-    decoded = {}
+    assert len(bundle["backend_source_files"]) == 3
+    assert len(json.dumps(bundle, separators=(",", ":")).encode()) < 65_536
+    from pathlib import Path
     for path, item in sources.items():
-        source = base64.b64decode(item["source_base64"], validate=True)
-        assert hashlib.sha256(source).hexdigest() == item["sha256"]
-        decoded[path] = source.decode("utf-8")
-    assert "autoresearchexam-causalpfn-public-v1" in decoded[
-        "benchmarks/autoresearchexam/public_task_evaluator.py"]
-    assert "causalpfn-cate-pehe-ihdp-surfaceb" in decoded[
-        "benchmarks/autonomous_v01/public_task_runner.py"]
-    assert "if task_id == CATE" in decoded[
-        "benchmarks/autonomous_v01/public_task_dev.py"]
+        assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == item["sha256"]
+
+
+def test_legacy_v1_approved_bundle_remains_accepted_by_adapter():
+    adapter_id = "causalpfn-public-v1"
+    spec = AREPublicTaskEvaluatorRunner.spec(adapter_id)
+    files = [{"path": f"environment/app/data/dev/realization_{i:03d}.npz",
+              "sha256": f"{i:064x}", "size_bytes": 12}
+             for i in range(spec["count"])]
+    task_sha, instruction_sha = "b" * 64, "c" * 64
+    contract = AREPublicTaskEvaluatorRunner.task_contract_digest(
+        adapter_id=adapter_id, task_version="1.1.0", task_sha256=task_sha,
+        instruction_sha256=instruction_sha, dev_files=files,
+    )
+    legacy = AREPublicTaskEvaluatorRunner.build_bundle(
+        adapter_id=adapter_id, task_id=spec["task_id"], task_version="1.1.0",
+        contract_sha256=contract, dev_image_id=spec["image_id"],
+        task_sha256=task_sha, instruction_sha256=instruction_sha, dev_files=files,
+        bundle_version=1,
+    )
+    legacy_manifest = json.loads(legacy)
+    assert legacy_manifest["schema"] == "bananloop-are-public-task-evaluator-bundle-v1"
+    assert "backend_source_files" not in legacy_manifest
+
+    runner = object.__new__(ARECausalPFNPublicEvaluatorRunner)
+    runner.adapter_id = adapter_id
+    runner.task_id = spec["task_id"]
+    runner.task_version = "1.1.0"
+    runner.contract_sha256 = contract
+    runner.dev_image_id = spec["image_id"]
+    runner._task_sha256 = task_sha
+    runner._instruction_sha256 = instruction_sha
+    runner._dev_files = files
+    protocol = SimpleNamespace(
+        execution_backend_id=runner.backend_id,
+        evaluator_bundle_sha256=hashlib.sha256(legacy).hexdigest(),
+    )
+    runner._verify_backend_bundle(protocol, legacy)
 
 
 @pytest.mark.parametrize("adapter_id", [

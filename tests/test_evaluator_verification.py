@@ -1974,10 +1974,17 @@ def test_registered_are_json_bundle_review_pins_runner_and_scorer(tmp_path):
     assert (root / "manifest.json").read_bytes() == bundle
     manifest = json.loads(bundle)
     for filename, field in (
+        ("public_task_evaluator.py", "backend_source_files"),
         ("public_task_runner.py", "public_task_dev_runner_sha256"),
         ("public_task_dev.py", "public_task_dev_scorer_sha256"),
     ):
-        assert hashlib.sha256((root / filename).read_bytes()).hexdigest() == manifest[field]
+        digest = hashlib.sha256((root / filename).read_bytes()).hexdigest()
+        if filename == "public_task_evaluator.py":
+            record = next(item for item in manifest[field]
+                          if item["path"] == "benchmarks/autoresearchexam/public_task_evaluator.py")
+            assert digest == record["sha256"]
+        else:
+            assert digest == manifest[field]
 
     manifest["public_task_dev_scorer_sha256"] = "e" * 64
     with pytest.raises(ValueError, match="does not match the frozen task and source"):
@@ -1985,3 +1992,119 @@ def test_registered_are_json_bundle_review_pins_runner_and_scorer(tmp_path):
             json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(),
             tmp_path / "tampered", backend,
         )
+    manifest = json.loads(bundle)
+    manifest["backend_source_files"][0]["sha256"] = "f" * 64
+    with pytest.raises(ValueError, match="does not match the frozen task and source"):
+        _project_are_json_review_bundle(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(),
+            tmp_path / "tampered-backend", backend,
+        )
+
+
+@pytest.mark.parametrize("bundle_version", [1, 2])
+def test_causalpfn_json_bundle_review_is_bounded_and_version_compatible(
+    tmp_path, bundle_version,
+):
+    from benchmarks.autoresearchexam.public_task_evaluator import (
+        ARECausalPFNPublicEvaluatorRunner,
+        AREPublicTaskEvaluatorRunner,
+    )
+    from bananloop.evaluator_verification import _project_are_json_review_bundle
+
+    adapter_id = "causalpfn-public-v1"
+    spec = AREPublicTaskEvaluatorRunner.spec(adapter_id)
+    task_sha, instruction_sha = "a" * 64, "b" * 64
+    dev_files = [{"path": f"environment/app/data/dev/realization_{i:03d}.npz",
+                  "sha256": f"{i:064x}", "size_bytes": 12}
+                 for i in range(spec["count"])]
+    contract = AREPublicTaskEvaluatorRunner.task_contract_digest(
+        adapter_id=adapter_id, task_version="1.1.0", task_sha256=task_sha,
+        instruction_sha256=instruction_sha, dev_files=dev_files,
+    )
+    bundle = AREPublicTaskEvaluatorRunner.build_bundle(
+        adapter_id=adapter_id, task_id=spec["task_id"], task_version="1.1.0",
+        contract_sha256=contract, dev_image_id=spec["image_id"],
+        task_sha256=task_sha, instruction_sha256=instruction_sha, dev_files=dev_files,
+        bundle_version=bundle_version,
+    )
+    assert len(bundle) < 65_536
+    root = tmp_path / f"review-v{bundle_version}"
+    _project_are_json_review_bundle(
+        bundle, root, ARECausalPFNPublicEvaluatorRunner.backend_id,
+    )
+    expected_sources = {"public_task_runner.py", "public_task_dev.py"}
+    if bundle_version == 2:
+        expected_sources.add("public_task_evaluator.py")
+    assert {path.name for path in root.glob("*.py")} == expected_sources
+    for path in root.glob("*.py"):
+        assert path.stat().st_size > 0
+    if bundle_version == 2:
+        source = (root / "public_task_dev.py").read_text(encoding="utf-8")
+        assert "if task_id == CATE" in source
+        adapter_source = (root / "public_task_evaluator.py").read_text(encoding="utf-8")
+        assert "autoresearchexam-causalpfn-public-v1" in adapter_source
+
+
+def test_causalpfn_full_protocol_review_contains_complete_bounded_sources(tmp_path):
+    from benchmarks.autoresearchexam.public_task_evaluator import (
+        ARECausalPFNPublicEvaluatorRunner,
+        AREPublicTaskEvaluatorRunner,
+    )
+
+    adapter_id = "causalpfn-public-v1"
+    spec = AREPublicTaskEvaluatorRunner.spec(adapter_id)
+    task_sha, instruction_sha = "a" * 64, "b" * 64
+    dev_files = [{"path": f"environment/app/data/dev/realization_{i:03d}.npz",
+                  "sha256": f"{i:064x}", "size_bytes": 12}
+                 for i in range(spec["count"])]
+    contract = AREPublicTaskEvaluatorRunner.task_contract_digest(
+        adapter_id=adapter_id, task_version="1.1.0", task_sha256=task_sha,
+        instruction_sha256=instruction_sha, dev_files=dev_files,
+    )
+    bundle = AREPublicTaskEvaluatorRunner.build_bundle(
+        adapter_id=adapter_id, task_id=spec["task_id"], task_version="1.1.0",
+        contract_sha256=contract, dev_image_id=spec["image_id"],
+        task_sha256=task_sha, instruction_sha256=instruction_sha, dev_files=dev_files,
+    )
+    bundle_digest = hashlib.sha256(bundle).hexdigest()
+    protocol = _protocol().model_copy(update={
+        "evaluator_bundle_sha256": bundle_digest,
+        "entrypoint": ("python3", "{evaluator}/public_task_runner.py"),
+        "execution_backend_id": ARECausalPFNPublicEvaluatorRunner.backend_id,
+        "tiers": (EvaluatorTierManifestV1(
+            tier="dev", manifest_sha256="0" * 64, case_count=1,
+        ),),
+    })
+    protocol_digest = _case_protocol_digest(protocol)
+    input_bytes = b"{}"
+    input_digest = hashlib.sha256(input_bytes).hexdigest()
+    manifest = ProtocolManifest(
+        protocol_sha256=protocol_digest,
+        cases=(ProtocolCase(case_id="public-dev-aggregate", repetition=1,
+                            input_sha256=input_digest),),
+    )
+    manifest_bytes = json.dumps(manifest.model_dump(mode="json"), sort_keys=True,
+                                separators=(",", ":")).encode()
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    protocol = protocol.model_copy(update={
+        "tiers": (EvaluatorTierManifestV1(
+            tier="dev", manifest_sha256=manifest_digest, case_count=1,
+        ),),
+    })
+    bundle_digest = hashlib.sha256(bundle).hexdigest()
+    (tmp_path / bundle_digest).write_bytes(bundle)
+    (tmp_path / input_digest).write_bytes(input_bytes)
+    (tmp_path / manifest_digest).write_bytes(manifest_bytes)
+    proposal = _proposal().model_copy(update={
+        "protocol": protocol,
+        "evidence_refs": (f"artifact://sha256/{bundle_digest}",),
+    })
+    material = _build_protocol_review_material(
+        proposal, published_artifact_root=tmp_path,
+        allowed_artifact_digests={bundle_digest, input_digest, manifest_digest},
+    )
+    source_paths = {item["path"] for item in material["evaluator_source_files"]}
+    assert {"public_task_evaluator.py", "public_task_runner.py", "public_task_dev.py"} <= source_paths
+    serialized = json.dumps(material, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False, allow_nan=False)
+    assert len(serialized) <= _MAX_VERIFIER_CONTEXT_CHARS

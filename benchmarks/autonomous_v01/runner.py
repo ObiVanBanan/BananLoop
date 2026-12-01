@@ -370,7 +370,10 @@ def shortest_ci_timeout_guidance() -> str:
         "replications = 768 candidate subprocess calls, each allowed up to 2 seconds "
         "(1536 seconds serially before overhead). This task cannot support a safe "
         "full-cycle timeout within a 600-second campaign; protocol review must reject "
-        "it as infeasible. Do not claim a 300-second wall timeout is safe, raise the "
+        "it as infeasible. The 1536-second floor excludes process startup, panel "
+        "generation, and aggregate work, and the pinned backend supplies no finite "
+        "upper bound for that overhead; a larger budget is not proof of safe completion. "
+        "Do not claim a 300-second wall timeout is safe, raise the "
         "evaluator timeout beyond the arm deadline, or reduce the per-candidate timeout "
         "to pass protocol review."
     )
