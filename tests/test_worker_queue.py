@@ -294,8 +294,34 @@ def test_dispatched_expiry_is_unknown_until_receipt_reconciliation(tmp_path):
     budget = ledger.snapshot("root")["agent_calls"]
     assert budget["spent"] == 3
     assert budget["unknown"] == 0
-    queue.close()
     ledger.close()
+    queue.close()
+
+
+def test_targeted_expiry_cannot_reap_a_newer_fence(tmp_path):
+    _, queue = _queue(tmp_path)
+    _enqueue(queue, "fence-reaper")
+    first = queue.claim("fence-reaper", "worker-old", lease_seconds=1, now=10)
+    assert queue.expire(now=12) == {"released": 1, "unknown": 0}
+    second = queue.claim("fence-reaper", "worker-new", lease_seconds=10, now=20)
+    queue.mark_dispatched("fence-reaper", "worker-new", second["fence"], now=20)
+
+    assert first["fence"] < second["fence"]
+    assert queue.expire(job_id="fence-reaper", fence=second["fence"],
+                        campaign_id="other-campaign", now=100) == {
+        "released": 0, "unknown": 0,
+    }
+    assert queue.expire(job_id="fence-reaper", fence=first["fence"], now=100) == {
+        "released": 0, "unknown": 0,
+    }
+    current = queue.get_job("fence-reaper")
+    assert current["fence"] == second["fence"]
+    assert current["state"] == "DISPATCHED"
+    assert queue.expire(job_id="fence-reaper", fence=second["fence"],
+                        campaign_id="root", now=100) == {
+        "released": 0, "unknown": 1,
+    }
+    queue.close()
 
 
 def test_unknown_disposition_is_non_scoring_idempotent_and_fences_late_result(tmp_path, monkeypatch):
@@ -497,6 +523,53 @@ def test_restarted_unknown_repair_after_deadline_never_admits_followup(tmp_path,
                         lambda *_args, **_kwargs: pytest.fail("post-deadline repair touched Champion Git"))
     runtime._repair_unknown_candidate_followups(deadline_epoch=500.0)
     assert runtime.graph.mutations == []
+
+
+def test_stale_cancel_cannot_cancel_a_newer_campaign_fence(tmp_path):
+    _, queue = _queue(tmp_path)
+    _enqueue(queue, "stale-cancel")
+    old = queue.claim("stale-cancel", "worker-old", lease_seconds=1, now=10)
+    assert queue.expire(now=12) == {"released": 1, "unknown": 0}
+    current = queue.claim("stale-cancel", "worker-current", lease_seconds=30, now=20)
+
+    with pytest.raises(WorkerQueueError, match="campaign/job/fence"):
+        queue.cancel("stale-cancel", reason="late worker failure",
+                     expected_fence=old["fence"], campaign_id="root")
+    with pytest.raises(WorkerQueueError, match="campaign/job/fence"):
+        queue.cancel("stale-cancel", reason="wrong campaign",
+                     expected_fence=current["fence"], campaign_id="another-campaign")
+    assert queue.get_job("stale-cancel")["fence"] == current["fence"]
+    assert queue.get_job("stale-cancel")["state"] == "LEASED"
+    assert queue.cancel("stale-cancel", reason="test cleanup",
+                        expected_fence=current["fence"], campaign_id="root") == "CANCELLED"
+    queue.close()
+
+
+def test_worker_transitions_check_expected_campaign_and_generation(tmp_path):
+    _, queue = _queue(tmp_path)
+    _enqueue(queue, "campaign-fenced")
+    with pytest.raises(WorkerQueueError, match="not READY|missing"):
+        queue.claim("campaign-fenced", "worker-a", lease_seconds=30,
+                    campaign_id="other-campaign")
+    lease = queue.claim("campaign-fenced", "worker-a", lease_seconds=30,
+                       campaign_id="root", now=100)
+    fence = lease["fence"]
+    with pytest.raises(WorkerQueueError, match="current fence"):
+        queue.mark_dispatched("campaign-fenced", "worker-a", fence,
+                              campaign_id="other-campaign", now=101)
+    queue.mark_dispatched("campaign-fenced", "worker-a", fence,
+                          campaign_id="root", now=101)
+    with pytest.raises(WorkerQueueError, match="expected campaign"):
+        queue.complete(
+            "campaign-fenced", "worker-a", fence, output_digest="a" * 64,
+            receipt_digest="b" * 64, actual_amount=1, campaign_id="other-campaign", now=102,
+        )
+    assert queue.get_job("campaign-fenced")["state"] == "DISPATCHED"
+    queue.complete(
+        "campaign-fenced", "worker-a", fence, output_digest="a" * 64,
+        receipt_digest="b" * 64, actual_amount=1, campaign_id="root", now=102,
+    )
+    queue.close()
 
 
 def test_lease_renewal_and_dispatch_result_are_fenced(tmp_path):

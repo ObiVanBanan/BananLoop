@@ -38,7 +38,8 @@ def _fixture(tmp_path, *, backend="LOCAL", tools=("read_file", "write_file", "co
                   action_id="explore:n1", resource="agent_calls", upper_bound=1,
                   request={"capability_digest": grant.grant_digest})
     lease = queue.claim("job-1", "worker-1", lease_seconds=120)
-    queue.mark_dispatched("job-1", "worker-1", lease["fence"])
+    queue.mark_dispatched("job-1", "worker-1", lease["fence"],
+                          now=lease["lease_until"] - 1)
     authority = CapabilityAuthority(db)
     grant = authority.issue(grant)
     workspace = tmp_path / "workspace"

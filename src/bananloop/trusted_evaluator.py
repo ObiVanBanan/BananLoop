@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .contracts import EvaluationResult, ProtocolManifest
 from .evaluator_verification import EvaluatorProtocolV1
 from .provider_diagnostics import safe_failure_site
+from .process import start_managed_process
 
 try:  # resource is POSIX-only; the execution backend itself is Linux-only.
     import resource as _resource
@@ -694,12 +695,14 @@ class TrustedEvaluatorRunner:
             stdout_path, stderr_path = Path(log_dir) / "stdout", Path(log_dir) / "stderr"
             try:
                 with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
-                    proc = subprocess.Popen(command, cwd=readonly, stdin=subprocess.DEVNULL,
-                                            stdout=stdout_file, stderr=stderr_file,
-                                            env={"PATH": "/usr/bin:/bin", "HOME": "/tmp",
-                                                 "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"},
-                                            shell=False, start_new_session=True,
-                                            preexec_fn=lambda: _limit_evaluator_process(timeout))
+                    proc = start_managed_process(
+                        command, cwd=readonly, stdin=subprocess.DEVNULL,
+                        stdout=stdout_file, stderr=stderr_file,
+                        env={"PATH": "/usr/bin:/bin", "HOME": "/tmp",
+                             "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"},
+                        shell=False, start_new_session=True,
+                        preexec_fn=lambda: _limit_evaluator_process(timeout),
+                    )
                     try:
                         deadline = time.monotonic() + timeout
                         while proc.poll() is None:
@@ -895,7 +898,8 @@ class TrustedEvaluatorAdapter:
         if tier_ref is None or tier_ref.manifest_sha256 != request.get("tier_manifest_sha256"):
             raise TrustedEvaluatorError("evaluator tier manifest changed after enqueue")
 
-        lease = self.queue.claim(job_id, worker_id, lease_seconds=lease_seconds)
+        lease = self.queue.claim(job_id, worker_id, lease_seconds=lease_seconds,
+                                 campaign_id=self.campaign_id)
         fence = int(lease["fence"])
         try:
             bundle, manifest_bytes, inputs = self._resolve_frozen_assets(
@@ -914,7 +918,8 @@ class TrustedEvaluatorAdapter:
                 nonlocal dispatched
                 if dispatched:
                     return
-                self.queue.mark_dispatched(job_id, worker_id, fence)
+                self.queue.mark_dispatched(job_id, worker_id, fence,
+                                           campaign_id=self.campaign_id)
                 dispatched = True
 
             if not checkpointed:
@@ -922,13 +927,14 @@ class TrustedEvaluatorAdapter:
             run_kwargs = {}
             if checkpointed:
                 run_kwargs["before_external_dispatch"] = mark_external_dispatch
-            execution = self.runner.run(
-                protocol=protocol, approval_digest=reference.approval_digest,
-                campaign_id=self.campaign_id, spec_hash=spec.approved_hash(),
-                candidate_snapshot_id=request["candidate_snapshot_id"],
-                candidate_files=candidate_files, evaluator_bundle=bundle,
-                tier=tier, tier_manifest=manifest_bytes, case_inputs=inputs, **run_kwargs,
-            )
+            with self.queue.process_guard(job_id, worker_id, fence, campaign_id=self.campaign_id):
+                execution = self.runner.run(
+                    protocol=protocol, approval_digest=reference.approval_digest,
+                    campaign_id=self.campaign_id, spec_hash=spec.approved_hash(),
+                    candidate_snapshot_id=request["candidate_snapshot_id"],
+                    candidate_files=candidate_files, evaluator_bundle=bundle,
+                    tier=tier, tier_manifest=manifest_bytes, case_inputs=inputs, **run_kwargs,
+                )
             if checkpointed and not dispatched:
                 raise TrustedEvaluatorError("trusted runner returned without an external dispatch checkpoint")
             self._retain_private_outputs(execution.artifacts, execution.private_result_bytes,
@@ -965,6 +971,7 @@ class TrustedEvaluatorAdapter:
                 job_id, worker_id, fence, output_digest=output_digest,
                 receipt_digest=receipt_digest, actual_amount=1,
                 actual_usage=actual_usage, result_payload=result_payload,
+                campaign_id=self.campaign_id,
             )
         except Exception as exc:
             # A failure after dispatch is an unknown evaluator spend and must
@@ -991,7 +998,10 @@ class TrustedEvaluatorAdapter:
                 site = safe_failure_site(exc)
                 if site is not None:
                     reason += f" at {site}"
-                self.queue.cancel(job_id, reason=reason)
+                self.queue.cancel(
+                    job_id, reason=reason, expected_fence=fence,
+                    campaign_id=self.campaign_id,
+                )
             except Exception:
                 pass
             raise

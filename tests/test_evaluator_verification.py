@@ -1778,7 +1778,8 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path,
         ensure_ascii=False, allow_nan=False,
     ).encode()).hexdigest()
     lease = queue.claim("researcher-job-1", "research-worker", lease_seconds=30)
-    queue.mark_dispatched("researcher-job-1", "research-worker", lease["fence"])
+    queue.mark_dispatched("researcher-job-1", "research-worker", lease["fence"],
+                          now=lease["lease_until"] - 1)
     queue.complete(
         "researcher-job-1", "research-worker", lease["fence"],
         output_digest=output_digest, actual_amount=1,

@@ -821,7 +821,7 @@ def run_v2_optimize(args: Namespace, *,
         raise V2OptimizationCLIError("campaign has no safe initialized v2 database")
 
     graph = GraphRepository.open(str(database), campaign_id=args.campaign_id)
-    queue = registry.worker_queue()
+    queue = registry.worker_queue(recover=True)
     try:
         spec = graph.campaign_spec()
         if not isinstance(spec, OptimizationCampaignSpecV2):

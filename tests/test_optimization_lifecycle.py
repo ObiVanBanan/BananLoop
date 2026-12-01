@@ -403,7 +403,8 @@ class _SQLiteIntegration(_Integration):
 
     def run_integration_one(self, *, verifier_job_id, worker_id, executor):
         lease = self.queue.claim(verifier_job_id, worker_id, lease_seconds=30)
-        self.queue.mark_dispatched(verifier_job_id, worker_id, lease["fence"])
+        self.queue.mark_dispatched(verifier_job_id, worker_id, lease["fence"],
+                                   now=lease["lease_until"] - 1)
         result = {"decision": self.receipt.decision}
         encoded = json.dumps(
             result, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,

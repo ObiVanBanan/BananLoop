@@ -163,11 +163,19 @@ class CampaignRegistry:
 
         return BudgetLedger(self.path)
 
-    def worker_queue(self) -> "DurableWorkerQueue":
-        """Open the project-wide durable v2 job queue sharing the budget ledger DB."""
+    def worker_queue(self, *, recover: bool = False) -> "DurableWorkerQueue":
+        """Open the v2 queue; execution entrypoints opt into supervisor recovery."""
         from .worker_queue import DurableWorkerQueue
 
-        return DurableWorkerQueue(self.path)
+        queue = DurableWorkerQueue(self.path)
+        if not recover:
+            return queue
+        try:
+            queue.recover_active_leases()
+        except Exception:
+            queue.close()
+            raise
+        return queue
 
     def _connect(self) -> sqlite3.Connection:
         self.root.mkdir(parents=True, exist_ok=True)

@@ -33,6 +33,7 @@ from .contracts import OptimizationCampaignSpecV2, RuntimePaths, utc_now
 from .evaluator_verification import EvaluatorProtocolAuthority
 from .graph_store import AddEdge, AddNode, GraphStoreError, MutateGraph, TransitionNodeStatus
 from .optimization_lifecycle import OptimizationAttemptCoordinator, OptimizationLifecycleError
+from .process import ProcessError, run_process
 from .roles import (
     PinnedRoleExecutorV1, RoleContextSourceV1, RoleContractError,
     RoleRegistryV1, TeamFactoryV1, TeamManifestAuthority, TeamRequestV1,
@@ -423,16 +424,12 @@ def make_optimizer_invoke(model_reply: OptimizerModelReply) -> Callable[..., dic
 
 def _run_git(args: list[str], cwd: Path, *, timeout: int = 60) -> str:
     try:
-        return subprocess.check_output(
+        return run_process(
             ["git", "-C", str(cwd), "-c", "core.longpaths=true", *args],
-            stderr=subprocess.PIPE, timeout=timeout,
-        ).decode("utf-8").strip()
-    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
-        detail = getattr(exc, "stderr", None)
-        if isinstance(detail, bytes):
-            detail = detail.decode("utf-8", errors="replace")
-        if not isinstance(detail, str) or not detail.strip():
-            detail = str(exc)
+            cwd=cwd, timeout=timeout,
+        ).stdout.strip()
+    except (OSError, ProcessError, UnicodeError) as exc:
+        detail = str(exc)
         detail = " ".join(detail.split())[:500]
         raise V2OptimizationError(
             f"trusted Core Git snapshot operation failed "
@@ -735,11 +732,13 @@ class V2OptimizationCandidateAdapter:
         member = manifest.member(job["request"]["role_binding"]["role_instance_id"])
         invoke = make_optimizer_invoke(model_reply)
         executor = PinnedRoleExecutorV1.from_manifest(manifest, member.instance_id, invoke)
-        lease = self.queue.claim(job["job_id"], worker_id, lease_seconds=lease_seconds)
+        lease = self.queue.claim(job["job_id"], worker_id, lease_seconds=lease_seconds,
+                                 campaign_id=self.campaign_id)
         fence = int(lease["fence"])
         try:
             workspace, artifacts = self._workspace(lease)
-            self.queue.mark_dispatched(job["job_id"], worker_id, fence)
+            self.queue.mark_dispatched(job["job_id"], worker_id, fence,
+                                       campaign_id=self.campaign_id)
             grant = CapabilityGrantV1.model_validate(lease["request"]["capability_grant"])
             authority = CapabilityAuthority(self.queue.path)
             try:
@@ -748,15 +747,17 @@ class V2OptimizationCandidateAdapter:
                     queue=self.queue, authority=authority, grant=grant, fence=fence,
                     workspace=workspace, artifacts=artifacts, backend=backend,
                 )
-                output = executor.dispatch(dict(lease["request"]), gateway)
-                proposal = self._validate_output(output, job["request"], workspace)
-                candidate_id = gateway.commit_candidate(
-                    proposal["changed_paths"],
-                    lambda paths: self._commit_candidate(
-                        job["request"], workspace, paths,
-                        build_id=f"{job['job_id']}-f{fence}",
-                    ),
-                )
+                with self.queue.process_guard(job["job_id"], worker_id, fence,
+                                              campaign_id=self.campaign_id):
+                    output = executor.dispatch(dict(lease["request"]), gateway)
+                    proposal = self._validate_output(output, job["request"], workspace)
+                    candidate_id = gateway.commit_candidate(
+                        proposal["changed_paths"],
+                        lambda paths: self._commit_candidate(
+                            job["request"], workspace, paths,
+                            build_id=f"{job['job_id']}-f{fence}",
+                        ),
+                    )
             finally:
                 authority.close()
             result = {
@@ -785,6 +786,7 @@ class V2OptimizationCandidateAdapter:
                 receipt_digest=receipt_digest, actual_amount=1,
                 actual_usage=actual_usage,
                 result_payload=result,
+                campaign_id=self.campaign_id,
             )
         except CompletedInvalidModelResponse as exc:
             try:
@@ -805,7 +807,10 @@ class V2OptimizationCandidateAdapter:
             # Once dispatched, preserve the reservation as UNKNOWN. In
             # particular, never replay a possibly billed provider request.
             try:
-                self.queue.cancel(job["job_id"], reason=f"optimizer failed: {type(exc).__name__}")
+                self.queue.cancel(
+                    job["job_id"], reason=f"optimizer failed: {type(exc).__name__}",
+                    expected_fence=fence, campaign_id=self.campaign_id,
+                )
             except WorkerQueueError:
                 pass
             raise
@@ -863,10 +868,10 @@ class V2OptimizationCandidateAdapter:
             # pytest and user campaign state can be nested deeply on Windows;
             # Git for Windows otherwise fails while materializing template
             # hook files below .git/hooks once the full path exceeds MAX_PATH.
-            subprocess.run(["git", "-c", "core.longpaths=true", "clone",
-                            "--no-hardlinks", "--quiet",
-                            str(source_repo), str(build)], check=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+            run_process(["git", "-c", "core.longpaths=true", "clone",
+                         "--no-hardlinks", "--quiet",
+                         str(source_repo), str(build)],
+                        cwd=source_repo.parent, timeout=120)
             _run_git(["checkout", "--detach", request["source_snapshot_id"]], build)
             for relative in paths:
                 safe = _safe_path(relative)
@@ -905,7 +910,7 @@ class V2OptimizationCandidateAdapter:
             return candidate_id
         except V2OptimizationError:
             raise
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, ProcessError) as exc:
             detail = getattr(exc, "stderr", None)
             if isinstance(detail, bytes):
                 detail = detail.decode("utf-8", errors="replace")
