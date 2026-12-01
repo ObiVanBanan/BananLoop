@@ -462,6 +462,15 @@ def _unknown_optimizer_job(registry_db: Path, campaign_id: str,
     return dict(row) if row is not None else None
 
 
+def _write_private_report(path: Path, report: dict[str, Any]) -> None:
+    encoded = (json.dumps(report, sort_keys=True, indent=2) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(encoded)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
@@ -495,12 +504,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-def _write_private_report(path: Path, report: dict[str, Any]) -> None:
-    encoded = (json.dumps(report, sort_keys=True, indent=2) + "\n").encode()
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(encoded)
-        stream.flush()
-        os.fsync(stream.fileno())
