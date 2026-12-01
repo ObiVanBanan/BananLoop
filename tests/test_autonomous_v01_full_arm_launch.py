@@ -58,8 +58,11 @@ def evidence(tmp_path):
     subprocess.run(["git", "init", str(checkout)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(checkout), "config", "user.email", "t@e.test"], check=True)
     subprocess.run(["git", "-C", str(checkout), "config", "user.name", "Test"], check=True)
+    # These synthetic snapshots are byte fixtures: Windows autocrlf must not
+    # rewrite the Git blobs that the artifact provenance test compares exactly.
+    (checkout / ".gitattributes").write_text("* -text\n", encoding="utf-8")
     (checkout / "source.py").write_text("pass\n")
-    subprocess.run(["git", "-C", str(checkout), "add", "source.py"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "add", ".gitattributes", "source.py"], check=True)
     subprocess.run(["git", "-C", str(checkout), "commit", "-m", "fixture"], check=True, capture_output=True)
     sha = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
     tasks = []

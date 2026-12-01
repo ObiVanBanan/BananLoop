@@ -107,9 +107,13 @@ def test_deadline_diagnosis_proves_producer_git_checkout_and_archive(tmp_path, m
     record, _arm, _checkout, _baseline, champion = _produced_deadline(tmp_path, monkeypatch)
     report = diagnose(tmp_path)
     assert record["result"]["selected_snapshot_id"] == champion
-    assert report["deadline_checks"]["selected_best_verified"] is True
+    assert report["deadline_checks"]["selected_best_verified"] is True, (
+        report["selected_snapshot_provenance"]
+    )
     assert report["deadline_checks"]["launcher_deadline_finalized"] is True
-    assert report["selected_snapshot_provenance"]["status"] == "PROVEN"
+    assert report["selected_snapshot_provenance"]["status"] == "PROVEN", (
+        report["selected_snapshot_provenance"]
+    )
     assert report["selected_snapshot_provenance"]["materialized_head"] == champion
 
 
@@ -118,7 +122,9 @@ def test_deadline_diagnosis_allows_complete_multifile_git_output(tmp_path, monke
         tmp_path, monkeypatch,
     )
     report = diagnose(tmp_path)
-    assert report["selected_snapshot_provenance"]["status"] == "PROVEN"
+    assert report["selected_snapshot_provenance"]["status"] == "PROVEN", (
+        report["selected_snapshot_provenance"]
+    )
     assert set(report["selected_snapshot_provenance"]["archive_files"]) == {
         "answer.py", "nested/helper.py",
     }
