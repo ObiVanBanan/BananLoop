@@ -7,6 +7,7 @@ import json
 import time
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Barrier, Event, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -104,8 +105,8 @@ def test_t2_handoff_runs_exactly_once_and_carries_inherited_limits(tmp_path, mon
         return {"status": "T2_PROMOTION_HANDOFF", "provider_call_attempts": 5,
                 "t2_promotion_handoff": checkpoint}
 
-    def transport(fault_args, *, run_root, seconds):
-        calls.append((fault_args, run_root, seconds))
+    def transport(fault_args, *, run_root, seconds, _authority_claim):
+        calls.append((fault_args, run_root, seconds, _authority_claim))
         return {"status": "PASS", "provider_request_counts": {"transport_attempts": 1},
                 "report_path": str(run_root / "t2-report.json")}
 
@@ -116,8 +117,9 @@ def test_t2_handoff_runs_exactly_once_and_carries_inherited_limits(tmp_path, mon
     assert result["status"] == "T2_TRANSPORT_INTERRUPTED"
     assert result["provider_call_attempts"] == 6
     assert len(calls) == 1
-    fault_args, run_root, seconds = calls[0]
+    fault_args, run_root, seconds, authority_claim = calls[0]
     assert run_root == tmp_path / "evidence"
+    assert authority_claim.root == run_root
     assert seconds == 300 and fault_args.task_deadline_epoch == args.task_deadline_epoch
     assert fault_args.approve_up_to_calls == fault_args.max_steps == 1
     assert fault_args.approve_time_only_unlimited_calls is True
@@ -154,6 +156,16 @@ def test_t2_handoff_failure_cancellation_deadline_and_resume_never_replay(tmp_pa
                 transport_runner=lambda *_args, **_kwargs: calls.append("transport"),
                 cancelled=(lambda: True) if mode == "cancelled" else None,
             )
+        if mode == "failure":
+            assert (work / "evidence" / ".t2-authority.json").is_file()
+            retry_calls = []
+            retry_result = run_t2_campaign_handoff(
+                args, run_root=work / "evidence",
+                optimizer_runner=lambda *_args, **_kwargs: retry_calls.append("optimizer"),
+                transport_runner=lambda *_args, **_kwargs: retry_calls.append("transport"),
+            )
+            assert retry_result["status"] == "T2_RESUME_BLOCKED"
+            assert retry_calls == []
         if mode == "cancelled":
             assert result["status"] == "T2_HANDOFF_CANCELLED"
         elif mode == "deadline":
@@ -174,6 +186,56 @@ def test_t2_handoff_failure_cancellation_deadline_and_resume_never_replay(tmp_pa
     )
     assert result["status"] == "T2_RESUME_BLOCKED"
     assert optimizer_calls == transport_calls == []
+
+
+def test_t2_concurrent_callers_atomically_fence_before_optimizer(tmp_path, monkeypatch):
+    from benchmarks.autonomous_v01.live.t2_transport_interruption import (
+        run_t2_campaign_handoff,
+    )
+
+    monkeypatch.setenv("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT", "I_APPROVE_ONE_REAL_REQUEST")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    args = _handoff_args(tmp_path)
+    start = Barrier(3)
+    optimizer_entered = Event()
+    release_optimizer = Event()
+    optimizer_calls = []
+    transport_calls = []
+    results = []
+
+    def optimizer(_args, **_kwargs):
+        optimizer_calls.append("entered")
+        optimizer_entered.set()
+        assert release_optimizer.wait(timeout=5)
+        return {"status": "T2_NOT_REACHED", "provider_call_attempts": 0}
+
+    def caller():
+        start.wait(timeout=5)
+        return run_t2_campaign_handoff(
+            args, run_root=tmp_path / "evidence", optimizer_runner=optimizer,
+            transport_runner=lambda *_args, **_kwargs: transport_calls.append("transport"),
+        )
+
+    threads = [Thread(target=lambda: results.append(caller())) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    start.wait(timeout=5)
+    assert optimizer_entered.wait(timeout=5)
+    # While the winner is blocked inside Optimization, the second caller must
+    # see the already durable authority and return without entering it.
+    deadline = time.monotonic() + 5
+    while len(results) < 1 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    release_optimizer.set()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert len(optimizer_calls) == 1
+    assert len(results) == 2
+    assert sorted(result["status"] for result in results) == ["T2_NOT_REACHED", "T2_RESUME_BLOCKED"]
+    assert transport_calls == []
+    assert (tmp_path / "evidence" / ".t2-authority.json").is_file()
 
 
 def test_t2_durable_checkpoint_requires_receipt_verified_strict_promotion(tmp_path, monkeypatch):

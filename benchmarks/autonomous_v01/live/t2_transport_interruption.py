@@ -17,6 +17,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,6 +32,54 @@ from bananloop.v2_optimization_cli import run_v2_optimize
 
 class TransportFaultHarnessError(RuntimeError):
     """The controlled post-send interruption could not be proven safely."""
+
+
+@dataclass(frozen=True)
+class _T2AuthorityClaim:
+    """In-process capability for the caller that atomically claimed a run root."""
+
+    root: Path
+    token: str
+
+
+def _claim_t2_authority(root: Path) -> _T2AuthorityClaim:
+    """Create a durable one-shot authority fence before any optimizer work."""
+    try:
+        root.mkdir(mode=0o700, parents=False, exist_ok=False)
+    except FileExistsError:
+        raise TransportFaultHarnessError("one-shot T2 authority already exists; refusing resume") from None
+    token = secrets.token_hex(32)
+    marker = root / ".t2-authority.json"
+    payload = (json.dumps({"schema": "bananloop-t2-authority-v1", "token": token},
+                          sort_keys=True, separators=(",", ":")) + "\n").encode()
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        dir_fd = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except Exception:
+        # Leave the root as a durable fail-closed fence even if marker creation
+        # is interrupted; callers must never infer that it is safe to retry.
+        raise
+    return _T2AuthorityClaim(root=root, token=token)
+
+
+def _validate_t2_authority(root: Path, claim: _T2AuthorityClaim) -> None:
+    marker = root / ".t2-authority.json"
+    if claim.root != root or marker.is_symlink() or not marker.is_file():
+        raise TransportFaultHarnessError("T2 authority claim does not match the evidence root")
+    try:
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise TransportFaultHarnessError("durable T2 authority marker is unreadable") from None
+    if payload != {"schema": "bananloop-t2-authority-v1", "token": claim.token}:
+        raise TransportFaultHarnessError("durable T2 authority marker does not match this caller")
 
 
 @dataclass
@@ -145,6 +194,7 @@ def _read_events(database: Path, event_type: str, *, role_id: str) -> list[dict[
 
 def run_t2_transport_interruption(
     args: Any, *, run_root: str | Path, seconds: int,
+    _authority_claim: _T2AuthorityClaim | None = None,
 ) -> dict[str, Any]:
     """Run one bounded optimizer call after a receipt-backed Champion exists.
 
@@ -193,10 +243,17 @@ def run_t2_transport_interruption(
     ).stdout.strip()
 
     root = Path(run_root).expanduser().absolute()
-    if (root.resolve().is_relative_to(repo) or root.exists() or root.is_symlink()
+    if (root.resolve().is_relative_to(repo) or root.is_symlink()
             or root.parent.is_symlink() or root.parent.resolve() != root.parent):
         raise TransportFaultHarnessError("T2 evidence root must be a new directory outside the checkout")
-    root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    if _authority_claim is None:
+        if root.exists():
+            raise TransportFaultHarnessError("T2 evidence root already exists")
+        root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    else:
+        if not root.is_dir():
+            raise TransportFaultHarnessError("claimed T2 evidence root is missing")
+        _validate_t2_authority(root, _authority_claim)
     boundary_path = root / "transport-boundary.json"
     state = PostSendFaultState()
 
@@ -423,12 +480,14 @@ def run_t2_campaign_handoff(
     if getattr(args, "approve_live_transport_fault", False) is not True:
         raise TransportFaultHarnessError("explicit live transport fault approval is missing")
     root = Path(run_root).expanduser().absolute()
-    if root.exists() or root.is_symlink():
-        return {"status": "T2_RESUME_BLOCKED", "reason": "one-shot evidence root already exists"}
     repo = Path(args.repo).expanduser().resolve()
     if (root.parent.is_symlink() or not root.parent.is_dir()
             or root.parent.resolve() != root.parent or root.resolve().is_relative_to(repo)):
         raise TransportFaultHarnessError("T2 handoff evidence parent is unsafe or inside the checkout")
+    try:
+        authority_claim = _claim_t2_authority(root)
+    except TransportFaultHarnessError:
+        return {"status": "T2_RESUME_BLOCKED", "reason": "one-shot evidence root already exists"}
     optimizer_runner = optimizer_runner or run_v2_optimize
     transport_runner = transport_runner or run_t2_transport_interruption
     options = argparse.Namespace(**vars(args))
@@ -493,7 +552,10 @@ def run_t2_campaign_handoff(
     fault_args.task_deadline_epoch = deadline_epoch
     fault_args.approve_live_transport_fault = True
     try:
-        report = transport_runner(fault_args, run_root=root, seconds=seconds)
+        report = transport_runner(
+            fault_args, run_root=root, seconds=seconds,
+            _authority_claim=authority_claim,
+        )
     except TransportFaultHarnessError as exc:
         return {"status": "T2_NOT_PROVEN", "failure_type": type(exc).__name__,
                 "promotion_handoff": checkpoint,

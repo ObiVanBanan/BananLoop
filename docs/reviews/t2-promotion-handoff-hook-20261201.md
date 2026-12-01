@@ -27,3 +27,9 @@ Tests exercise no handoff before a confirmed receipt-backed promotion, no interv
 ## Review request
 
 Please independently review the evidence validation and all cross-layer deadline/approval propagation before any live run. No branch was created and no push or live request was made.
+
+## Follow-up: concurrent authority fence
+
+Review record `cb73633977eb4399a8acade13ac7816b` identified a check-then-act race: two callers could both pass the evidence-root existence check and enter Optimization. The handoff now atomically creates the evidence root with exclusive `mkdir` and writes/fsyncs a private one-shot authority marker before invoking Optimization. An existing root, an interrupted marker write, or any optimizer failure leaves a permanent fail-closed fence; no automatic recovery deletes it. Only the in-process holder of the matching marker capability can hand the claimed root to the transport phase.
+
+A two-thread barrier regression starts both callers together, blocks the sole optimizer entrant, and verifies the other returns `T2_RESUME_BLOCKED` with no optimizer or transport dispatch; failure coverage verifies the durable root blocks a retry. The targeted 161-test suite, Ruff, and `git diff --check` passed; no live request was made.
