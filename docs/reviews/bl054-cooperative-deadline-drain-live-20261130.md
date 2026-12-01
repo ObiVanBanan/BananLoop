@@ -90,4 +90,12 @@ Run directory: `/home/sonik/bananloop-benchmark-env/runs/bl054-deadline-drain-75
 
 ## Remaining Definition of Done dependencies
 
-No code or Obsidian card was changed. This report does not change the card status or claim BL-054 closed. The reviewed snapshot-bound checks in the cleared review record passed three focused test modules, but this dispatch did not run the full profile regression suite. The vault still lists BL-050 and BL-052 as `В работе`, while BL-051 and BL-053 are `Готово`; acceptance of all T1–T4 dependencies and the full profile regression suite remain DoD dependencies. The campaign itself passed all 12 live ACs on the same run.
+The full CI-equivalent profile suite was run on the current code without launching a campaign or using a live/HOLDOUT evaluator:
+
+```sh
+env -u OPENAI_API_KEY PYTHONPATH=tests/plugins .venv/bin/python -m pytest -p isolate_home
+```
+
+Result: **1,509 passed, 4 failed, 4 skipped, 7 subtests passed** in 118.16s. A focused rerun reproduced all four failures: `test_public_sopcc_wait_timeout_after_eof_is_sanitized_and_cleaned` raised `PublicSOPCCError: public DEV cleanup could not be verified`; `test_sopcc_dev_runs_through_trusted_evaluator_runner_contract` raised `EvaluatorDeadlineAdmissionClosed`; both `test_exploration_research_handoff_child_agrees_through_api_and_cli` parameters (`test-runner`, `real-bwrap`) raised `TypeError` because the test `MockOptimizer` does not accept `dispatch_observer`. AC-07 must remain unchecked until these failures are addressed and the full suite passes.
+
+The vault still lists BL-050 and BL-052 as `В работе`, while BL-051 and BL-053 are `Готово`. BL-050's saved evidence still lacks a controlled model transport interruption proving zero retries (AC-05). BL-052's deterministic recovery matrix records 8/8 PASS, but production hard-timeout recovery after a persisted verified Champion remains NOT_PROVEN; the campaign in this report used cooperative deadline drain rather than a hard kill. No code or benchmark runtime was changed, no live/HOLDOUT campaign was repeated, no Obsidian status was set to complete, and no commit was made for this follow-up. BL-054's 12/12 live ACs apply only to its recorded campaign; overall BL-054 and BL-042 remain open.

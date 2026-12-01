@@ -18,7 +18,7 @@ from benchmarks.autoresearchexam.public_mcp_contract import make_public_mcp_cont
 from bananloop.contracts import ProtocolCase, ProtocolManifest
 from bananloop.evaluator_verification import EvaluatorProtocolV1, EvaluatorTierManifestV1
 from bananloop.trusted_evaluator import TrustedEvaluatorError, _case_protocol_digest
-from benchmarks.autoresearchexam.public_grader import PublicGraderError
+from benchmarks.autoresearchexam.optimization_runner import EvaluatorDeadlineAdmissionClosed
 
 
 ROOT = Path(__file__).parents[1]
@@ -272,7 +272,10 @@ def test_sopcc_dev_runs_through_trusted_evaluator_runner_contract(tmp_path, monk
         inputs[(case_id, 1)] = payload
     protocol = provisional.model_copy(update={"tiers": tuple(tiers)})
     grader = SimpleNamespace(
-        deadline_epoch=153.311, contract_sha256=CONTRACT_SHA,
+        # The approved protocol permits a 3,600 second callback, plus the
+        # shared 25 second cleanup reserve. Give this successful-path fixture
+        # enough remaining time to admit that exact window.
+        deadline_epoch=5000.311, contract_sha256=CONTRACT_SHA,
         repeatability_runs=4,
     )
     docker_calls = []
@@ -306,14 +309,16 @@ def test_sopcc_dev_runs_through_trusted_evaluator_runner_contract(tmp_path, monk
     result = json.loads(execution.private_result_bytes)
     assert execution.tier == "dev"
     assert [kwargs.get("timeout") for _argv, kwargs in docker_calls[:1]] == [20]
-    assert docker_calls[1][1]["execution_deadline"] == 128.0
+    # Callback gets the protocol's 3,600 seconds; the admission check has
+    # already reserved the separate 25 seconds for cleanup.
+    assert docker_calls[1][1]["execution_deadline"] == 3700.0
     assert result["metrics"]["sopcc_score"] == {"value": 3.3136, "unit": "reward", "n": 1}
     assert result["cases"][0]["metrics"] == {"sopcc_score": 3.3136}
     assert result["diagnostics"] == {"split": "public_dev"}
 
-    clock_values = iter((100.0, 153.311))
-    runner.clock = lambda: next(clock_values)
-    with pytest.raises(PublicGraderError, match="deadline expired before public DEV dispatch"):
+    runner.deadline_epoch = 153.311
+    runner.clock = lambda: 100.0
+    with pytest.raises(EvaluatorDeadlineAdmissionClosed, match="too close for the approved public DEV timeout"):
         runner.run(
             protocol=protocol, approval_digest="2" * 64, campaign_id="c-sopcc",
             spec_hash="3" * 64, candidate_snapshot_id="4" * 40,

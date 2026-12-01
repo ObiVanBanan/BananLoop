@@ -125,6 +125,7 @@ def test_public_sopcc_wait_timeout_after_eof_is_sanitized_and_cleaned(monkeypatc
 
     class FakeProcess:
         stdout = FakeStdout()
+        pid = 12345
         returncode = None
 
         def poll(self):
@@ -148,11 +149,21 @@ def test_public_sopcc_wait_timeout_after_eof_is_sanitized_and_cleaned(monkeypatc
         lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, IMAGE_ID + "\n", ""),
     )
     monkeypatch.setattr(public_devkit.subprocess, "Popen", lambda *_args, **_kwargs: process)
+    # This fixture has no real process group. Model the group as already gone
+    # after the cleanup signal so the production verifier can confirm cleanup.
+    def kill_fake_group(_pid, sig):
+        if sig == public_devkit.signal.SIGTERM:
+            process.terminate()
+        raise ProcessLookupError()
+
+    monkeypatch.setattr(
+        public_devkit.os, "killpg", kill_fake_group,
+    )
     monkeypatch.setattr(public_devkit.select, "select", lambda *_args: ([94], [], []))
     monkeypatch.setattr(public_devkit.os, "read", lambda *_args: b"")
     monkeypatch.setattr(
         public_devkit, "_stop_container",
-        lambda docker, name: stopped.append((docker, name)),
+        lambda docker, name: (stopped.append((docker, name)) or {"container_absent": True}),
     )
 
     with pytest.raises(TrustedPublicEvaluatorFailure) as raised:

@@ -787,7 +787,9 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 )
 
             class MockOptimizer:
-                def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer):
+                def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer,
+                             dispatch_observer=None, dispatch_guard=None,
+                             http_invocation_observer=None):
                     assert approved_model == "gpt-6-luna" and timeout_seconds == 60
                     self.call_observer = call_observer
                     self.request_history = []
@@ -827,7 +829,9 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                     }
 
             class MockVerifier:
-                def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer):
+                def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer,
+                             dispatch_observer=None, dispatch_guard=None,
+                             http_invocation_observer=None):
                     assert approved_model == "gpt-6-luna" and timeout_seconds == 60
                     self.call_observer = call_observer
                     self.request_history = []
