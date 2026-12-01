@@ -116,6 +116,136 @@ def test_promotion_passes_all_candidate_bindings_to_trusted_authority(tmp_path):
         conn.close()
 
 
+def test_t2_post_send_fault_keeps_unknown_usage_and_receipt_bound_champion(tmp_path, monkeypatch):
+    """Deterministic transport/queue contract test; this makes no live request."""
+    import http.client
+    import json
+    import socket
+
+    from bananloop.budget_ledger import BudgetLedger
+    from bananloop.chatgpt_responses import ChatGPTPlanOptimizer
+    from bananloop.worker_queue import DurableWorkerQueue
+    from benchmarks.autonomous_v01.live.t2_transport_interruption import (
+        PostSendFaultState, post_send_reset_transport_factory,
+    )
+
+    db_path = tmp_path / "t2-campaign.sqlite3"
+    champion_conn, champion_service = _service(db_path)
+    champion_service.initialize(campaign_id=CAMPAIGN, source_snapshot_id=SOURCE)
+    promoted = _promote(champion_service)
+    assert promoted["revision"] == 1
+    before = champion_service.current()
+    champion_conn.close()
+
+    ledger = BudgetLedger(db_path)
+    ledger.create_root(CAMPAIGN, {"agent_calls": 1})
+    ledger.close()
+    queue = DurableWorkerQueue(db_path)
+    queue.enqueue(
+        job_id="opt-t2-unknown", enqueue_key="opt-t2-unknown",
+        campaign_id=CAMPAIGN, action_id="optimization:t2", resource="agent_calls",
+        upper_bound=1, resource_bounds={"agent_calls": 1}, request={"node_id": "node-t2"},
+    )
+    lease = queue.claim("opt-t2-unknown", "t2-test-worker", lease_seconds=30)
+    queue.mark_dispatched("opt-t2-unknown", "t2-test-worker", lease["fence"],
+                          campaign_id=CAMPAIGN)
+
+    class FakeSocket:
+        def __init__(self):
+            self.closed = False
+
+        def shutdown(self, _how):
+            self.closed = True
+
+    class FakeHTTPSConnection:
+        def __init__(self, host, *, timeout=None, **_kwargs):
+            self.host = host
+            self.timeout = timeout
+            self.sock = FakeSocket()
+            self.sent = 0
+            self.response_reads = 0
+
+        def request(self, method, path, body=None, headers=None, encode_chunked=False):
+            self.sent += 1
+
+        def close(self):
+            if self.sock is not None:
+                self.sock.closed = True
+
+        def getresponse(self):
+            self.response_reads += 1
+            raise AssertionError("the interrupted transport must not read a response")
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", FakeHTTPSConnection)
+    state = PostSendFaultState()
+    boundary = tmp_path / "transport-boundary.json"
+    transport = post_send_reset_transport_factory(state, boundary)
+
+    class Auth:
+        def access_token(self):
+            return "credential-marker-must-not-be-recorded"
+
+        def models(self):
+            return [{"slug": "gpt-6-luna"}]
+
+    receipts = []
+    optimizer = ChatGPTPlanOptimizer(
+        Auth(), approved_model="gpt-6-luna", timeout_seconds=30,
+        transport_factory=transport, call_observer=receipts.append,
+    )
+    with pytest.raises(ConnectionResetError):
+        optimizer(
+            {
+                "protocol": "v2-optimizer-one-shot-v2", "role_context": {},
+                "selected_hypothesis_id": "hypothesis-t2", "visible_documents": {},
+                "writable_paths": ["src/model.py"], "instruction": "request-body-marker",
+            },
+            provider="openai", model="gpt-6-luna", model_version="test-model-v1",
+            prompt_digest="a" * 64, max_model_tokens=100,
+        )
+    # This is the runtime's post-dispatch exception settlement path.
+    assert queue.cancel(
+        "opt-t2-unknown", reason="test-only post-send transport interruption",
+        expected_fence=lease["fence"], campaign_id=CAMPAIGN,
+    ) == "UNKNOWN"
+
+    assert state.request_attempts == state.requests_sent == 1
+    assert state.sockets_closed_before_response == 1
+    assert state.redispatch_attempts_blocked == 0
+    assert len(optimizer.request_history) == len(receipts) == 1
+    assert receipts[0]["status"] == "FAILED" and receipts[0]["dispatched"] is True
+    assert receipts[0]["usage"] == "UNKNOWN" and receipts[0]["request_id"] is None
+    assert queue.get_job("opt-t2-unknown")["state"] == "UNKNOWN"
+    usage = BudgetLedger(db_path)
+    try:
+        account = usage.snapshot(CAMPAIGN)["agent_calls"]
+    finally:
+        usage.close()
+    assert account["unknown"] == 1 and account["reserved"] == 0 and account["spent"] == 0
+
+    after_conn, after_service = _service(db_path)
+    try:
+        assert after_service.current() == before
+    finally:
+        after_conn.close()
+        queue.close()
+
+    event = json.loads(boundary.read_text(encoding="utf-8"))
+    assert event == {
+        "schema": "bananloop-t2-post-send-boundary-v1",
+        "event": "REQUEST_SEND_RETURNED_SOCKET_CLOSED_BEFORE_RESPONSE",
+        "host": "api.openai.com", "method": "POST", "path": "/v1/responses",
+        "request_attempt": 1, "request_send_returned": True,
+        "response_read_started": False, "socket_closed": True,
+        "observed_at_epoch": event["observed_at_epoch"],
+        "credentials_recorded": False, "request_contents_recorded": False,
+    }
+    encoded = boundary.read_text(encoding="utf-8")
+    assert "credential-marker-must-not-be-recorded" not in encoded
+    assert "request-body-marker" not in encoded
+    assert boundary.stat().st_mode & 0o777 == 0o600
+
+
 def test_stale_expected_champion_conflicts_without_overwriting_winner(tmp_path):
     conn, service = _service(tmp_path / "campaign.sqlite3")
     try:

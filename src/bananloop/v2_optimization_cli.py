@@ -771,6 +771,7 @@ def _safe_paths(visible_paths: list[str], write_paths: list[str]) -> tuple[list[
 def run_v2_optimize(args: Namespace, *,
                     optimizer_factory: Callable[..., Any] | None = None,
                     verifier_factory: Callable[..., Any] | None = None,
+                    optimizer_transport_factory: Callable[..., Any] | None = None,
                     evaluator_runner_factory: Callable[[Any], Any] | None = None,
                     deadline_cleanup_handoff: bool = False) -> dict[str, Any]:
     """Run one bounded Optimization child using its frozen spec and role registry.
@@ -778,6 +779,10 @@ def run_v2_optimize(args: Namespace, *,
     Provider request allowance is shared by optimizer and integration verifier.
     Trusted evaluation runs in Core and does not spend model requests.
     """
+    if optimizer_factory is not None and optimizer_transport_factory is not None:
+        raise V2OptimizationCLIError(
+            "production transport injection cannot be combined with a replacement optimizer factory",
+        )
     benchmark_time_only = getattr(args, "benchmark_time_only", False)
     if not isinstance(benchmark_time_only, bool):
         raise V2OptimizationCLIError("benchmark_time_only must be a boolean")
@@ -997,6 +1002,8 @@ def run_v2_optimize(args: Namespace, *,
             optimizer_kwargs["dispatch_observer"] = observe_dispatch("optimizer")
             optimizer_kwargs["dispatch_guard"] = guard_dispatch
             optimizer_kwargs["http_invocation_observer"] = observe_http_invocation("optimizer")
+            if optimizer_transport_factory is not None:
+                optimizer_kwargs["transport_factory"] = optimizer_transport_factory
         if verifier_factory is None:
             verifier_kwargs["dispatch_observer"] = observe_dispatch("integration_verifier")
             verifier_kwargs["dispatch_guard"] = guard_dispatch

@@ -877,6 +877,35 @@ def test_v2_optimization_cli_preflight_uses_frozen_spec_without_provider_auth(tm
     assert approved["automatic_replay"] is False
     assert Path(approved["report_path"]).is_file()
     assert approved["request_history"]["optimizer"][0]["request_id"] == "resp_offline_cli_optimizer"
+    transport_marker = object()
+    forwarded_transport = []
+
+    class ProductionAdapterWithInjectedTransport(MockOptimizer):
+        def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer,
+                     transport_factory, dispatch_observer, dispatch_guard,
+                     http_invocation_observer):
+            assert transport_factory is transport_marker
+            assert callable(dispatch_observer) and callable(dispatch_guard)
+            assert callable(http_invocation_observer)
+            forwarded_transport.append(transport_factory)
+            super().__init__(
+                _auth, approved_model=approved_model, timeout_seconds=timeout_seconds,
+                call_observer=call_observer,
+            )
+
+    monkeypatch.setattr(
+        "bananloop.v2_optimization_cli.ChatGPTPlanOptimizer",
+        ProductionAdapterWithInjectedTransport,
+    )
+    injected = run_v2_optimize(Namespace(
+        repo=str(repo), state_dir=str(state_dir), campaign_id=entry.campaign_id,
+        role_registry=str(role_path), visible_path=["data/train.csv", "src/model.json"],
+        write_path=["src/model.json"], approve_up_to_calls=1, max_steps=1,
+        timeout_seconds=60,
+    ), verifier_factory=MockVerifier, optimizer_transport_factory=transport_marker)
+    assert forwarded_transport == [transport_marker]
+    assert injected["provider_call_attempts"] == 1
+    assert injected["automatic_replay"] is False
     conn = __import__("sqlite3").connect(state_root / "campaign.sqlite3")
     try:
         receipt = json.loads(conn.execute(
@@ -886,7 +915,7 @@ def test_v2_optimization_cli_preflight_uses_frozen_spec_without_provider_auth(tm
         assert receipt["request_id"] == "resp_offline_cli_optimizer"
         assert conn.execute(
             "SELECT COUNT(*) FROM events WHERE event_type='V2_PROVIDER_CALL'",
-        ).fetchone()[0] == 1
+        ).fetchone()[0] == 2
     finally:
         conn.close()
 
