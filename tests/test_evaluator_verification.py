@@ -2136,6 +2136,9 @@ def test_carps_image_rebuild_evidence_binds_public_pin_and_rejects_mismatch():
     assert result["rootfs_layers_sha256"] == (
         "0f5f538511219d7ff06d3bf151ef22212028f75b68f294379f2150dedb1d9a66"
     )
+    assert result["claim_authority"] == (
+        "operator_asserted_consistency_checked_not_publisher_authenticated"
+    )
 
     with pytest.raises(EvaluatorVerificationError, match="differs from the clean public rebuild"):
         _validate_public_image_rebuild_evidence(
@@ -2160,6 +2163,78 @@ def test_carps_image_rebuild_evidence_binds_public_pin_and_rejects_mismatch():
             ),
         )
 
+    forged_scope = json.loads(json.dumps(attestation))
+    forged_scope["scope"]["task_instruction_sha256"] = "0" * 64
+    with pytest.raises(EvaluatorVerificationError, match="instruction claim differs from pinned local bytes"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=forged_scope,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+    forged_revision = json.loads(json.dumps(attestation))
+    forged_revision["scope"]["task_source_revision"] = "0" * 40
+    with pytest.raises(EvaluatorVerificationError, match="source revision differs from the local task pin"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=forged_revision,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+    forged_source = json.loads(json.dumps(attestation))
+    forged_source["sources"].append({
+        "url": "https://github.com/bespokelabsai/AutoResearchExam/blob/"
+               "23c0d92e11af1dea821f972b5f0a739060958002/carps-star-discrepancy-subset-select/instruction.md",
+        "commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+        "sha256": "0" * 64,
+    })
+    with pytest.raises(EvaluatorVerificationError, match="source SHA differs from pinned local instruction bytes"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=forged_source,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+    comparison = json.loads(comparison_bytes)
+    comparison["pinned_image"]["rootfs_layers"][0] = "sha256:" + "0" * 64
+    comparison["pinned_image"]["rootfs_layers_sha256"] = hashlib.sha256(
+        json.dumps(comparison["pinned_image"]["rootfs_layers"], separators=(",", ":")).encode()
+    ).hexdigest()
+    forged_comparison = json.dumps(comparison, sort_keys=True, separators=(",", ":")).encode()
+    forged_digest = hashlib.sha256(forged_comparison).hexdigest()
+    forged_scope = json.loads(json.dumps(attestation))
+    forged_scope["local_public_image_comparison_sha256"] = forged_digest
+    with pytest.raises(EvaluatorVerificationError, match="differs from the clean public rebuild"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=forged_comparison, comparison_sha256=forged_digest,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=forged_scope,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
 
 def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tmp_path):
     artifact_dir = Path(__file__).parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
@@ -2171,7 +2246,7 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
     build_sha = hashlib.sha256(build_bytes).hexdigest()
     pinned_image = "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
 
-    def review(image_id):
+    def review(image_id, *, include_local_image_records=True):
         bundle_path = tmp_path / f"bundle-{image_id[-1]}.zip"
         with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
             bundle.writestr("evaluate.py", "# public evaluator entrypoint\n")
@@ -2203,26 +2278,26 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
                 tier="dev", manifest_sha256=manifest_sha, case_count=1,
             ),),
         })
+        evidence_digests = [bundle_sha, manifest_sha, input_sha, attestation_sha]
+        if include_local_image_records:
+            evidence_digests.extend((comparison_sha, build_sha))
         proposal = _proposal().model_copy(update={
             "protocol": protocol,
-            "evidence_refs": tuple(
-                f"artifact://sha256/{digest}" for digest in (
-                    bundle_sha, manifest_sha, input_sha, attestation_sha,
-                    comparison_sha, build_sha,
-                )
-            ),
+            "evidence_refs": tuple(f"artifact://sha256/{digest}" for digest in evidence_digests),
         })
-        for digest, content in (
+        artifact_contents = [
             (bundle_sha, bundle_bytes), (manifest_sha, manifest_bytes),
             (input_sha, input_bytes), (attestation_sha, attestation_bytes),
-            (comparison_sha, comparison_bytes), (build_sha, build_bytes),
-        ):
+        ]
+        if include_local_image_records:
+            artifact_contents.extend(((comparison_sha, comparison_bytes), (build_sha, build_bytes)))
+        for digest, content in artifact_contents:
             (tmp_path / digest).write_bytes(content)
         return _build_protocol_review_material(
             proposal, published_artifact_root=tmp_path,
             allowed_artifact_digests={
                 bundle_sha, manifest_sha, input_sha, attestation_sha,
-                comparison_sha, build_sha,
+                *([comparison_sha, build_sha] if include_local_image_records else []),
             },
             trusted_public_evidence_digests=(attestation_sha,),
         )
@@ -2234,6 +2309,17 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
         "0f5f538511219d7ff06d3bf151ef22212028f75b68f294379f2150dedb1d9a66"
     )
     assert proof["build_evidence_sha256"] == build_sha
+    assert proof["claim_authority"] == (
+        "operator_asserted_consistency_checked_not_publisher_authenticated"
+    )
+    assert material["public_attestations"][0]["claim_authority"] == (
+        "operator_supplied_unverified_source_authority"
+    )
+    assert material["public_source_checks"][0]["matches_local_pinned_bytes"] is True
 
-    with pytest.raises(EvaluatorVerificationError, match="differs from the clean public rebuild"):
+    without_sidecars = review(pinned_image, include_local_image_records=False)
+    assert without_sidecars["public_image_evidence"] == []
+    assert without_sidecars["public_source_checks"][0]["matches_local_pinned_bytes"] is True
+
+    with pytest.raises(EvaluatorVerificationError, match="differs from the Core-registered backend pin"):
         review("sha256:" + "0" * 64)

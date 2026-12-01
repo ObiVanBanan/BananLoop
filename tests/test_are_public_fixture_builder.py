@@ -129,5 +129,8 @@ def test_are_public_fixture_builder_pins_public_runtime_and_omits_private_sideca
     assert reviewed["task-devkit.py"].encode() == devkit
     assert json.loads(reviewed["public-mcp-contract.json"])["contract_sha256"] == contract_digest
     assert material["public_attestations"]
+    assert material["public_attestations"][0]["claim_authority"] == (
+        "operator_supplied_unverified_source_authority"
+    )
     assert len(json.dumps(material, separators=(",", ":"))) <= 104_000
 

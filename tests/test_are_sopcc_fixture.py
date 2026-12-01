@@ -10,7 +10,7 @@ import pytest
 
 from bananloop.evaluator_fixture import EvaluatorFixtureV1
 from bananloop.evaluator_verification import (
-    EvaluatorProtocolIntentV1, EvaluatorVerificationError,
+    EvaluatorProtocolIntentV1,
     _build_protocol_review_material,
 )
 from bananloop.roles import RoleContextV1
@@ -100,8 +100,9 @@ def test_sopcc_fixture_binds_public_task_and_backend_without_private_assets(tmp_
         evidence_refs=draft.evidence_refs, proposal_digest="b" * 64,
         source_job_id="job-sopcc", source_output_digest="c" * 64,
     )
-    # Source projection remains bounded for generic bundles; the registered
-    # SOPCC protocol itself must fail closed until image evidence is available.
+    # Source projection remains bounded for generic bundles. The registered
+    # image pin is required and checked against Core's adapter; an unpublished
+    # rebuild comparison is optional, so image contents remain unconfirmed.
     from bananloop.contracts import ProtocolManifest
     from bananloop.trusted_evaluator import _case_protocol_digest
     generic_protocol = draft.protocol.model_copy(update={"execution_backend_id": None})
@@ -154,11 +155,18 @@ def test_sopcc_fixture_binds_public_task_and_backend_without_private_assets(tmp_
         role_id="independent_verifier", campaign_goal="Review public evaluator",
         public_task=context,
     )
-    with pytest.raises(EvaluatorVerificationError, match="trusted task attestation"):
-        _build_protocol_review_material(
-            proposal, published_artifact_root=published,
-            allowed_artifact_digests=allowed,
-        )
+    registered_review = _build_protocol_review_material(
+        proposal, published_artifact_root=published,
+        allowed_artifact_digests=allowed,
+    )
+    assert registered_review["public_image_pin_checks"] == [{
+        "task_id": TASK_ID,
+        "task_version": TASK_VERSION,
+        "image_id": AREPublicSOPCCEvaluatorRunner.default_dev_image_id,
+        "matches_core_registered_backend_pin": True,
+        "image_contents_verified": False,
+    }]
+    assert registered_review["public_image_evidence"] == []
 
 
 def test_sopcc_public_validation_attestation_pins_task_and_official_sources():
