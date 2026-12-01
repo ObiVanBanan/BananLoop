@@ -10,11 +10,12 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 import uuid
 from pathlib import Path
 
 from bananloop.contracts import utc_now
-from bananloop import process_cgroup, worker_queue
+from bananloop import process, process_cgroup, worker_queue
 
 
 _SCOPE_NAME = re.compile(r"^bananloop-worker-[0-9a-f]{24}$")
@@ -63,7 +64,15 @@ def install(*, root: Path, monkeypatch=None) -> None:
                 (job_id, fence, os.getpid(), now, now),
             )
 
+    def start_offline_process(argv, **kwargs):
+        # Offline logic tests need their child process to run, but cannot claim
+        # cgroup containment. Production keeps the gated pass_fds path and its
+        # fail-closed checks unchanged.
+        process.check_process_control()
+        return subprocess.Popen(argv, **kwargs)
+
     set_attr(worker_queue, "create_process_scope", create_scope)
     set_attr(worker_queue, "kill_process_scope", kill_fake_scope)
     set_attr(worker_queue.DurableWorkerQueue, "_start_lease_reaper", start_fake_reaper)
     set_attr(process_cgroup, "attach_process", attach_fake_process)
+    set_attr(process, "start_managed_process", start_offline_process)

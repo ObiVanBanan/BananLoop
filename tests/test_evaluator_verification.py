@@ -1533,7 +1533,8 @@ print(json.dumps({
 
 
 @pytest.mark.parametrize("time_only_unlimited", [False, True], ids=["finite", "time-only-unlimited"])
-def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path, time_only_unlimited):
+def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(
+        tmp_path, time_only_unlimited, offline_lease_supervision):
     campaign_id = "research-campaign-unlimited" if time_only_unlimited else "research-campaign"
     source_snapshot_id = "a" * 40
     input_bytes = b'{"private":"CASE_BYTES_SENTINEL"}'

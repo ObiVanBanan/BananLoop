@@ -4,6 +4,8 @@ import sqlite3
 import hashlib
 import pytest
 
+pytestmark = pytest.mark.usefixtures("offline_artifact_inventory")
+
 from benchmarks.autonomous_v01.live_e2e import diagnose, read_db
 
 

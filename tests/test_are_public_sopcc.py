@@ -159,6 +159,9 @@ def test_public_sopcc_wait_timeout_after_eof_is_sanitized_and_cleaned(monkeypatc
     monkeypatch.setattr(
         public_devkit.os, "killpg", kill_fake_group, raising=False,
     )
+    # Windows has no POSIX SIGKILL constant; the injected process group uses
+    # this signal symbol only as a distinct cleanup phase in this offline test.
+    monkeypatch.setattr(public_devkit.signal, "SIGKILL", 9, raising=False)
     monkeypatch.setattr(public_devkit.select, "select", lambda *_args: ([94], [], []))
     monkeypatch.setattr(public_devkit.os, "read", lambda *_args: b"")
     monkeypatch.setattr(

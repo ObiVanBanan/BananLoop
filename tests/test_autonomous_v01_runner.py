@@ -374,7 +374,9 @@ def test_fake_series_marks_non_success_arm_outcomes_and_archives_them(tmp_path, 
 
 
 @pytest.mark.parametrize("scenario", ["success", "exploration_failure", "prepare_timeout", "prepare_corrupt", "child_deadline"])
-def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tmp_path, monkeypatch, scenario):
+def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(
+        tmp_path, monkeypatch, scenario, offline_lease_supervision,
+        offline_artifact_inventory):
     """Exercise both production backend classes with subprocess-only fakes."""
     from bananloop.evaluator_fixture import EvaluatorFixtureV1
 
@@ -731,7 +733,8 @@ def test_codex_jsonl_marks_malformed_tail_as_unknown(tmp_path):
     assert usage["usage"] is None
 
 
-def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(tmp_path, monkeypatch):
+def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
+        tmp_path, monkeypatch, offline_artifact_inventory):
     initial = tmp_path / "initial"
     initial.mkdir()
     subprocess.run(["git", "init", "-q", str(initial)], check=True)
@@ -818,6 +821,17 @@ def test_snapshot_missing_output_root_is_missing_but_symlink_root_is_invalid(tmp
     files, violations = inventory_output_files(repo / "generated")
     assert files == []
     assert violations == ["output_root_missing_or_unsafe"]
+
+
+def test_regular_file_guard_rejects_multiple_hard_links():
+    import stat
+    from types import SimpleNamespace
+
+    from benchmarks.autonomous_v01.runner import _is_regular_single_link_file
+
+    mode = stat.S_IFREG | 0o600
+    assert _is_regular_single_link_file(SimpleNamespace(st_mode=mode, st_nlink=1))
+    assert not _is_regular_single_link_file(SimpleNamespace(st_mode=mode, st_nlink=2))
 
 
 def test_windows_reparse_point_metadata_is_classified_as_link():

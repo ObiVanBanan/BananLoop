@@ -89,7 +89,7 @@ def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str
                 violations.append(f"symlink:{rel}")
             elif stat.S_ISDIR(metadata.st_mode):
                 visit(Path(entry.path))
-            elif not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            elif not _is_regular_single_link_file(metadata):
                 violations.append(f"nonregular_or_hardlinked:{rel}")
             elif metadata.st_size > 64_000_000 or total_bytes + metadata.st_size > 128_000_000:
                 violations.append(f"oversized:{rel}")
@@ -105,6 +105,10 @@ def _is_windows_reparse_point(metadata: os.stat_result) -> bool:
     """Treat Windows junctions and other reparse entries as links."""
     attributes = getattr(metadata, "st_file_attributes", 0)
     return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _is_regular_single_link_file(metadata: os.stat_result) -> bool:
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 HARBOR_BINARY = Path("/home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor")
 EXPECTED_TASK_COUNT = 12
 TASK_IDS = (
@@ -1245,7 +1249,7 @@ class CodexDirectBackend:
             except OSError:
                 violations.append(f"unreadable:{rel.as_posix()}")
                 continue
-            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            if not _is_regular_single_link_file(metadata):
                 violations.append(f"nonregular_or_hardlinked:{rel.as_posix()}")
                 continue
             if metadata.st_size > 64_000_000 or total_bytes + metadata.st_size > 128_000_000:
