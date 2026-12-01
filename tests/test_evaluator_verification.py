@@ -2316,6 +2316,8 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
         "operator_supplied_unverified_source_authority"
     )
     assert material["public_source_checks"][0]["matches_local_pinned_bytes"] is True
+    assert material["public_image_pin_checks"][0]["image_contents_verified"] is False
+    assert material["public_image_pin_checks"][0]["operator_comparison_consistency_checked"] is True
 
     without_sidecars = review(pinned_image, include_local_image_records=False)
     assert without_sidecars["public_image_evidence"] == []

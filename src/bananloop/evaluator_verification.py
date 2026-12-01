@@ -1836,6 +1836,7 @@ def _build_protocol_review_material(
             "image_id": pinned_scope["image_id"],
             "matches_core_registered_backend_pin": True,
             "image_contents_verified": False,
+            "operator_comparison_consistency_checked": False,
         }
         public_image_pin_checks.append(public_image_pin_check)
         pinned_instruction = _pinned_public_task_instruction(
@@ -1858,11 +1859,23 @@ def _build_protocol_review_material(
                         and scope.get("task_source_revision") != expected_revision)):
                 raise EvaluatorVerificationError("operator task claim scope differs from local public task pins")
             if pinned_instruction is not None:
-                if scope.get("task_instruction_sha256") != pinned_instruction["sha256"]:
+                if (scope.get("task_instruction_sha256") is not None
+                        and scope.get("task_instruction_sha256") != pinned_instruction["sha256"]):
                     raise EvaluatorVerificationError("operator task instruction claim differs from pinned local bytes")
-                if any(source.get("commit") != pinned_instruction["revision"]
-                       for source in operator_attestation.get("sources", []) if isinstance(source, dict)):
-                    raise EvaluatorVerificationError("operator source commit differs from pinned local revision")
+                instruction_sources = [
+                    source for source in operator_attestation.get("sources", [])
+                    if isinstance(source, dict) and source.get("url") == pinned_instruction["url"]
+                ]
+                scope_instruction_matches = (
+                    scope.get("task_instruction_sha256") == pinned_instruction["sha256"]
+                )
+                if ((not instruction_sources and not scope_instruction_matches)
+                        or any(source.get("commit") != pinned_instruction["revision"]
+                               or source.get("sha256") != pinned_instruction["sha256"]
+                               for source in instruction_sources)):
+                    raise EvaluatorVerificationError(
+                        "operator task claim lacks a source matching pinned local instruction bytes"
+                    )
         proposal_refs = set(proposal.evidence_refs)
         comparison_refs: list[tuple[str, bytes, dict[str, Any]]] = []
         for ref in proposal.evidence_refs:
@@ -1879,6 +1892,15 @@ def _build_protocol_review_material(
             if (isinstance(candidate, dict)
                     and candidate.get("schema") == "bananloop-public-image-rebuild-comparison-v1"):
                 comparison_refs.append((digest, raw, candidate))
+        require_sopcc_provenance = protocol.execution_backend_id == "autoresearchexam-sopcc-public-v1"
+        if require_sopcc_provenance and operator_attestation is None:
+            raise EvaluatorVerificationError(
+                "SOPCC image review requires one task-scoped operator attestation"
+            )
+        if require_sopcc_provenance and len(comparison_refs) != 1:
+            raise EvaluatorVerificationError(
+                "SOPCC image review requires one pinned rebuild comparison; image provenance remains unresolved"
+            )
         if len(comparison_refs) > 1:
             raise EvaluatorVerificationError("public image rebuild comparison is ambiguous")
         if comparison_refs:
@@ -1904,7 +1926,7 @@ def _build_protocol_review_material(
                 expected_source_revision=revision,
                 expected_pinned_image_id=pinned_scope["image_id"],
             ))
-            public_image_pin_check["image_contents_verified"] = True
+            public_image_pin_check["operator_comparison_consistency_checked"] = True
     inventory_paths = {item["path"] for item in bundle_inventory}
     newton_inventory = None
     if protocol.execution_backend_id == "autoresearchexam-sketched-newton-public-v1":
