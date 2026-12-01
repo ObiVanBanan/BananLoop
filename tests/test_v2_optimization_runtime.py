@@ -649,9 +649,17 @@ def test_completed_invalid_optimizer_restart_repair_and_deadline_fence(tmp_path,
     )
 
     class Graph:
-        conn = object()
-
         def __init__(self, *, mutation_fails=False):
+            class Connection:
+                def execute(self, _sql):
+                    return self
+
+                @staticmethod
+                def fetchone():
+                    return (0,)
+
+            self.conn = Connection()
+            self.evaluator_protocols = object()
             self.responses = {}
             self.mutations = []
             self.mutation_fails = mutation_fails
@@ -662,7 +670,8 @@ def test_completed_invalid_optimizer_restart_repair_and_deadline_fence(tmp_path,
         def scheduling_snapshot(self):
             return {"nodes": [{
                 "node_id": "task-root", "phase": "OPTIMIZATION", "status": "READY",
-                "payload": {"hypothesis_id": "h1", "hypothesis": "improve",
+                "payload": {"source_snapshot_id": "a" * 40,
+                            "hypothesis_id": "h1", "hypothesis": "improve",
                             "candidate_iteration": 1},
             }]}
 
@@ -678,13 +687,23 @@ def test_completed_invalid_optimizer_restart_repair_and_deadline_fence(tmp_path,
             self.mutations.append(request)
             self.responses[request.idempotency_key] = {"status": "COMMITTED"}
 
-    champion = {"campaign_id": "campaign-root", "snapshot_id": "d" * 40, "revision": 2}
+    champion = {"campaign_id": "campaign-root", "snapshot_id": "a" * 40, "revision": 0}
+    champion_state = {"value": None}
     monkeypatch.setattr("bananloop.v2_optimization_runtime.EvaluatorProtocolAuthority", lambda _conn: object())
     class Champion:
         def __init__(self, *_args):
             pass
 
         def current(self):
+            if champion_state["value"] is None:
+                from bananloop.champion_promotion import ChampionPromotionError
+                raise ChampionPromotionError("champion has not been initialized")
+            return champion_state["value"]
+
+        def initialize(self, *, campaign_id, source_snapshot_id):
+            assert campaign_id == "campaign-root"
+            assert source_snapshot_id == "a" * 40
+            champion_state["value"] = champion
             return champion
     monkeypatch.setattr("bananloop.champion_promotion.ChampionPromotionService", Champion)
     monkeypatch.setattr("bananloop.v2_optimization_runtime._run_git", lambda *_args: champion["snapshot_id"])
@@ -699,6 +718,10 @@ def test_completed_invalid_optimizer_restart_repair_and_deadline_fence(tmp_path,
     assert len(graph.mutations) == 1
     intent = queue.completed_invalid_optimizer_followup_intents("campaign-root")[0]
     assert intent["followup_payload"]["source_snapshot_id"] == champion["snapshot_id"]
+    assert intent["champion_revision"] == 0
+    non_scoring_summary = json.loads(intent["followup_payload"]["dev_summary"])
+    assert non_scoring_summary["prior_outcome"] == "COMPLETED_INVALID_MODEL_RESPONSE"
+    assert non_scoring_summary["scoring"] is False
     assert queue.get_job("opt-terminal-invalid")["state"] == "COMPLETED"
     runtime._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
     assert len(graph.mutations) == 1

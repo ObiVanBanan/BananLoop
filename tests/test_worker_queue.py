@@ -907,7 +907,7 @@ def test_completed_invalid_model_response_can_settle_known_provider_usage(
         resource_bounds={"agent_calls": 1, "experiments": 1,
                          "attempts": 1, "model_tokens": 500},
         request={"operation": "optimizer", "job": "known-invalid-response",
-                 "node_id": "optimizer-node"},
+                 "node_id": "optimizer-node", "source_snapshot_id": "a" * 40},
     )
     lease = queue.claim("job-known-invalid-response", "worker-known-invalid", lease_seconds=30)
     queue.mark_dispatched("job-known-invalid-response", "worker-known-invalid", lease["fence"])
@@ -931,7 +931,7 @@ def test_completed_invalid_model_response_can_settle_known_provider_usage(
     queue.set_campaign_admission_deadline("root", 20)
     intent = queue.record_completed_invalid_optimizer_followup(
         campaign_id="root", job_id="job-known-invalid-response", node_id="optimizer-node",
-        champion_snapshot_id="a" * 40, champion_revision=1,
+        champion_snapshot_id="a" * 40, champion_revision=0,
         followup_node_id="optimizer-node-followup", graph_command_id="invalid-followup-command",
         followup_payload={"source_snapshot_id": "a" * 40}, deadline_epoch=20, now=10,
     )
@@ -939,14 +939,21 @@ def test_completed_invalid_model_response_can_settle_known_provider_usage(
     assert queue.completed_invalid_optimizer_retired_node_ids("root") == {"optimizer-node"}
     assert queue.record_completed_invalid_optimizer_followup(
         campaign_id="root", job_id="job-known-invalid-response", node_id="optimizer-node",
-        champion_snapshot_id="a" * 40, champion_revision=1,
+        champion_snapshot_id="a" * 40, champion_revision=0,
         followup_node_id="optimizer-node-followup", graph_command_id="invalid-followup-command",
         followup_payload={"source_snapshot_id": "a" * 40}, deadline_epoch=20, now=11,
     ) == intent
+    with pytest.raises(WorkerQueueError, match="revision-zero optimizer follow-up"):
+        queue.record_completed_invalid_optimizer_followup(
+            campaign_id="root", job_id="job-known-invalid-response", node_id="optimizer-node",
+            champion_snapshot_id="b" * 40, champion_revision=0,
+            followup_node_id="wrong-baseline-node", graph_command_id="wrong-baseline-command",
+            followup_payload={"source_snapshot_id": "b" * 40}, deadline_epoch=20, now=11,
+        )
     with pytest.raises(WorkerQueueError, match="deadline"):
         queue.record_completed_invalid_optimizer_followup(
             campaign_id="root", job_id="job-known-invalid-response", node_id="optimizer-node",
-            champion_snapshot_id="a" * 40, champion_revision=1,
+            champion_snapshot_id="a" * 40, champion_revision=0,
             followup_node_id="late-node", graph_command_id="late-command",
             followup_payload={"source_snapshot_id": "a" * 40}, deadline_epoch=20, now=20,
         )
@@ -959,6 +966,71 @@ def test_completed_invalid_model_response_can_settle_known_provider_usage(
     assert ledger.snapshot("root")["model_tokens"]["unknown"] == 0
     ledger.close()
     queue.close()
+
+
+def test_worker_queue_migrates_immutable_invalid_followups_to_allow_revision_zero(tmp_path):
+    path = tmp_path / "legacy-invalid-followups.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("root", {"agent_calls": 1})
+    ledger.close()
+    queue = DurableWorkerQueue(path)
+    queue.enqueue(
+        job_id="legacy-invalid-job", enqueue_key="legacy-invalid-enqueue",
+        campaign_id="root", action_id="optimization:legacy-invalid",
+        resource="agent_calls", upper_bound=1,
+        request={"node_id": "task-root", "source_snapshot_id": "a" * 40},
+    )
+    queue.close()
+
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TRIGGER optimizer_invalid_followup_intents_no_update")
+        db.execute("DROP TRIGGER optimizer_invalid_followup_intents_no_delete")
+        db.execute("DROP TABLE optimizer_invalid_followup_intents")
+        db.execute("""
+            CREATE TABLE optimizer_invalid_followup_intents (
+              job_id TEXT PRIMARY KEY REFERENCES worker_jobs(job_id),
+              campaign_id TEXT NOT NULL, node_id TEXT NOT NULL,
+              champion_snapshot_id TEXT NOT NULL,
+              champion_revision INTEGER NOT NULL CHECK(champion_revision>0),
+              followup_node_id TEXT NOT NULL UNIQUE,
+              graph_command_id TEXT NOT NULL UNIQUE,
+              followup_payload_json TEXT NOT NULL,
+              deadline_epoch REAL NOT NULL, created_at TEXT NOT NULL
+            )
+        """)
+        db.execute(
+            "INSERT INTO optimizer_invalid_followup_intents VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("legacy-invalid-job", "root", "task-root", "b" * 40, 1,
+             "followup-old", "command-old", "{}", 200.0, "2026-01-01T00:00:00Z"),
+        )
+        db.execute("""
+            CREATE TRIGGER optimizer_invalid_followup_intents_no_update
+            BEFORE UPDATE ON optimizer_invalid_followup_intents
+            BEGIN SELECT RAISE(ABORT,'optimizer follow-up intents are immutable'); END
+        """)
+        db.execute("""
+            CREATE TRIGGER optimizer_invalid_followup_intents_no_delete
+            BEFORE DELETE ON optimizer_invalid_followup_intents
+            BEGIN SELECT RAISE(ABORT,'optimizer follow-up intents are immutable'); END
+        """)
+
+    migrated = DurableWorkerQueue(path)
+    schema = migrated.conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' "
+        "AND name='optimizer_invalid_followup_intents'",
+    ).fetchone()[0]
+    saved = migrated.conn.execute(
+        "SELECT job_id,campaign_id,champion_snapshot_id,champion_revision "
+        "FROM optimizer_invalid_followup_intents",
+    ).fetchone()
+    assert "CHECK(champion_revision>=0)" in schema
+    assert tuple(saved) == ("legacy-invalid-job", "root", "b" * 40, 1)
+    with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+        migrated.conn.execute(
+            "UPDATE optimizer_invalid_followup_intents SET champion_revision=0 "
+            "WHERE job_id='legacy-invalid-job'",
+        )
+    migrated.close()
 
 
 def test_vector_cancel_expiry_and_unknown_reconciliation_cover_every_dimension(tmp_path):

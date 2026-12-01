@@ -138,7 +138,7 @@ class DurableWorkerQueue:
           campaign_id TEXT NOT NULL,
           node_id TEXT NOT NULL,
           champion_snapshot_id TEXT NOT NULL,
-          champion_revision INTEGER NOT NULL CHECK(champion_revision>0),
+          champion_revision INTEGER NOT NULL CHECK(champion_revision>=0),
           followup_node_id TEXT NOT NULL UNIQUE,
           graph_command_id TEXT NOT NULL UNIQUE,
           followup_payload_json TEXT NOT NULL,
@@ -260,7 +260,62 @@ class DurableWorkerQueue:
         CREATE TRIGGER IF NOT EXISTS worker_job_reservations_no_delete
           BEFORE DELETE ON worker_job_reservations BEGIN SELECT RAISE(ABORT,'worker job reservations are immutable'); END;
         """)
+        self._migrate_optimizer_invalid_followup_revision_zero()
         self.ledger = BudgetLedger.attach(self.conn)
+
+    def _migrate_optimizer_invalid_followup_revision_zero(self) -> None:
+        """Preserve existing immutable intents while permitting revision zero."""
+        row = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' "
+            "AND name='optimizer_invalid_followup_intents'",
+        ).fetchone()
+        schema = row[0] if row is not None else ""
+        if not re.search(r"champion_revision\s*>\s*0", schema, re.IGNORECASE):
+            return
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            self.conn.execute("DROP TRIGGER IF EXISTS optimizer_invalid_followup_intents_no_update")
+            self.conn.execute("DROP TRIGGER IF EXISTS optimizer_invalid_followup_intents_no_delete")
+            self.conn.execute("""
+                CREATE TABLE optimizer_invalid_followup_intents_revision0 (
+                  job_id TEXT PRIMARY KEY REFERENCES worker_jobs(job_id),
+                  campaign_id TEXT NOT NULL,
+                  node_id TEXT NOT NULL,
+                  champion_snapshot_id TEXT NOT NULL,
+                  champion_revision INTEGER NOT NULL CHECK(champion_revision>=0),
+                  followup_node_id TEXT NOT NULL UNIQUE,
+                  graph_command_id TEXT NOT NULL UNIQUE,
+                  followup_payload_json TEXT NOT NULL,
+                  deadline_epoch REAL NOT NULL,
+                  created_at TEXT NOT NULL
+                )
+            """)
+            self.conn.execute("""
+                INSERT INTO optimizer_invalid_followup_intents_revision0
+                SELECT job_id,campaign_id,node_id,champion_snapshot_id,champion_revision,
+                       followup_node_id,graph_command_id,followup_payload_json,deadline_epoch,created_at
+                FROM optimizer_invalid_followup_intents
+            """)
+            self.conn.execute("DROP TABLE optimizer_invalid_followup_intents")
+            self.conn.execute(
+                "ALTER TABLE optimizer_invalid_followup_intents_revision0 "
+                "RENAME TO optimizer_invalid_followup_intents",
+            )
+            self.conn.execute("""
+                CREATE TRIGGER optimizer_invalid_followup_intents_no_update
+                BEFORE UPDATE ON optimizer_invalid_followup_intents
+                BEGIN SELECT RAISE(ABORT,'optimizer follow-up intents are immutable'); END
+            """)
+            self.conn.execute("""
+                CREATE TRIGGER optimizer_invalid_followup_intents_no_delete
+                BEFORE DELETE ON optimizer_invalid_followup_intents
+                BEGIN SELECT RAISE(ABORT,'optimizer follow-up intents are immutable'); END
+            """)
+            self.conn.commit()
+        except Exception:
+            if self.conn.in_transaction:
+                self.conn.rollback()
+            raise
 
     def close(self) -> None:
         self.conn.close()
@@ -1419,7 +1474,7 @@ class DurableWorkerQueue:
         if not isinstance(champion_snapshot_id, str) or not _GIT_OBJECT_ID.fullmatch(champion_snapshot_id):
             raise WorkerQueueError("Champion snapshot ID must be a full Git object ID")
         if (isinstance(champion_revision, bool) or not isinstance(champion_revision, int)
-                or champion_revision < 1 or not isinstance(followup_payload, dict)):
+                or champion_revision < 0 or not isinstance(followup_payload, dict)):
             raise WorkerQueueError("optimizer follow-up intent is malformed")
         payload_json = _canonical(followup_payload)
         with self._transaction():
@@ -1430,6 +1485,12 @@ class DurableWorkerQueue:
                     or not str(job["action_id"]).startswith("optimization:")):
                 raise WorkerQueueError("optimizer follow-up requires a completed optimizer job")
             request = json.loads(job["request_json"])
+            if (champion_revision == 0
+                    and (request.get("source_snapshot_id") != champion_snapshot_id
+                         or followup_payload.get("source_snapshot_id") != champion_snapshot_id)):
+                raise WorkerQueueError(
+                    "revision-zero optimizer follow-up must retain its exact source Champion"
+                )
             durable = self.get_result(job_id)
             failure = durable.get("result")
             if (request.get("node_id") != node_id or not isinstance(failure, dict)

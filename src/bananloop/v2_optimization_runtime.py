@@ -1681,7 +1681,7 @@ class V2OptimizationRuntime:
 
     def _repair_completed_invalid_optimizer_followups(self, *, deadline_epoch: float) -> None:
         """Continue only a fully receipted invalid-JSON job, never an uncertain dispatch."""
-        from .champion_promotion import ChampionPromotionService
+        from .champion_promotion import ChampionPromotionError, ChampionPromotionService
 
         intents = {item["job_id"]: item for item in
                    self.queue.completed_invalid_optimizer_followup_intents(self.campaign_id)}
@@ -1717,9 +1717,48 @@ class V2OptimizationRuntime:
                 hypothesis = payload.get("hypothesis")
                 if not isinstance(hypothesis_id, str) or not hypothesis_id or not isinstance(hypothesis, str):
                     raise V2OptimizationError("invalid optimizer task lacks its pinned hypothesis")
-                champion = ChampionPromotionService(
+                champion_service = ChampionPromotionService(
                     self.graph.conn, EvaluatorProtocolAuthority(self.graph.conn),
-                ).current()
+                )
+                try:
+                    champion = champion_service.current()
+                except ChampionPromotionError:
+                    # A fresh Optimization child has a pinned source snapshot
+                    # before it has any scored candidate, so it may not yet
+                    # have a Champion row. A conclusively settled invalid
+                    # response can continue non-scoring from that exact
+                    # durable source; never seed from a candidate or recover
+                    # a missing pointer when promotion evidence already exists.
+                    history_count = self.graph.conn.execute(
+                        "SELECT COUNT(*) FROM champion_promotion_history",
+                    ).fetchone()[0]
+                    metric_count = self.graph.conn.execute(
+                        "SELECT COUNT(*) FROM champion_metric_state",
+                    ).fetchone()[0]
+                    integration_count = self.graph.conn.execute(
+                        "SELECT COUNT(*) FROM evaluator_integration_receipts",
+                    ).fetchone()[0]
+                    source_snapshot_id = request.get("source_snapshot_id")
+                    if (history_count or metric_count or integration_count
+                            or not isinstance(source_snapshot_id, str)
+                            or len(source_snapshot_id) not in {40, 64}
+                            or any(ch not in "0123456789abcdef" for ch in source_snapshot_id)
+                            or payload.get("source_snapshot_id") != source_snapshot_id):
+                        raise V2OptimizationError(
+                            "completed invalid optimizer response has no safe initial Champion baseline"
+                        )
+                    source_root = (self.state_root / "s" / self.campaign_id /
+                                   hashlib.sha256(source_snapshot_id.encode()).hexdigest()[:16])
+                    if _run_git(
+                            ["-C", str(source_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                            self.state_root).lower() != source_snapshot_id:
+                        raise V2OptimizationError(
+                            "completed invalid optimizer source snapshot is unavailable or mismatched"
+                        )
+                    champion = champion_service.initialize(
+                        campaign_id=self.campaign_id,
+                        source_snapshot_id=source_snapshot_id,
+                    )
                 if champion["campaign_id"] != self.campaign_id:
                     raise V2OptimizationError("verified Champion belongs to another campaign")
                 champion_id = champion["snapshot_id"]
