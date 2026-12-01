@@ -130,6 +130,13 @@ def test_legacy_v1_approved_bundle_remains_accepted_by_adapter():
     legacy_manifest = json.loads(legacy)
     assert legacy_manifest["schema"] == "bananloop-are-public-task-evaluator-bundle-v1"
     assert "backend_source_files" not in legacy_manifest
+    assert legacy_manifest["public_task_dev_scorer_sha256"] == (
+        "911c8b1278a7962a973603976e33141214b711f8418ee01ca43c5f21b4a98240"
+    )
+    # Immutable golden digest for the prior canonical v1 byte layout and scope.
+    assert hashlib.sha256(legacy).hexdigest() == (
+        "842405e2772ceb7cd3dbc0df938670c9a0435ba7d69b86ceede9165a28a821e3"
+    )
 
     runner = object.__new__(ARECausalPFNPublicEvaluatorRunner)
     runner.adapter_id = adapter_id
@@ -145,6 +152,14 @@ def test_legacy_v1_approved_bundle_remains_accepted_by_adapter():
         evaluator_bundle_sha256=hashlib.sha256(legacy).hexdigest(),
     )
     runner._verify_backend_bundle(protocol, legacy)
+    altered = legacy.replace(b'"size_bytes":12', b'"size_bytes":13', 1)
+    from bananloop.trusted_evaluator import TrustedEvaluatorError
+    with pytest.raises(TrustedEvaluatorError, match="frozen public pins"):
+        runner._verify_backend_bundle(
+            SimpleNamespace(execution_backend_id=runner.backend_id,
+                            evaluator_bundle_sha256=hashlib.sha256(altered).hexdigest()),
+            altered,
+        )
 
 
 @pytest.mark.parametrize("adapter_id", [

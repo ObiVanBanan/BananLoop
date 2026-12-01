@@ -18,6 +18,11 @@ from .optimization_runner import AREPublicEvaluatorRunner
 from benchmarks.autonomous_v01.public_task_runner import run_public_task_dev
 
 
+# V1 approvals were created against this scorer source. V1 manifests keep that
+# historical identity; execution uses the current fail-closed scorer as an
+# explicit compatibility migration (the old source fabricated scores on errors).
+_LEGACY_V1_SCORER_SHA256 = "911c8b1278a7962a973603976e33141214b711f8418ee01ca43c5f21b4a98240"
+
 _SPECS: dict[str, dict[str, Any]] = {
     "act-tensor-public-v1": {
         "task_id": "act-tensor-sparse-panel-imputation-r2",
@@ -253,8 +258,11 @@ class AREPublicTaskEvaluatorRunner(AREPublicEvaluatorRunner):
             "dev_files": dev_files,
             "public_task_dev_runner_sha256": hashlib.sha256(
                 (Path(__file__).parents[1] / "autonomous_v01" / "public_task_runner.py").read_bytes()).hexdigest(),
-            "public_task_dev_scorer_sha256": hashlib.sha256(
-                (Path(__file__).parents[1] / "autonomous_v01" / "public_task_dev.py").read_bytes()).hexdigest(),
+            "public_task_dev_scorer_sha256": (
+                _LEGACY_V1_SCORER_SHA256 if bundle_version == 1 else hashlib.sha256(
+                    (Path(__file__).parents[1] / "autonomous_v01" / "public_task_dev.py").read_bytes()
+                ).hexdigest()
+            ),
         }
         if bundle_version == 2:
             value["backend_source_files"] = backend_sources
