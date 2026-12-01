@@ -20,8 +20,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from .public_devkit import (
-    PublicDevkitError, PublicDevkitTimeoutError, _run_bounded_container,
+    PublicDevkitError, PublicDevkitNonzeroExitError, PublicDevkitTimeoutError,
+    _run_bounded_container,
 )
+from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
 
 
 TASK_ID = "sketched-newton-cov-estimator"
@@ -246,6 +248,7 @@ def run_public_newton_dev(
             stdout = _run_bounded_container(
                 command, docker_binary=docker_binary, container_name=name,
                 timeout_seconds=remaining,
+                raise_on_nonzero=True,
             )
             if stdout is None:
                 raise PublicNewtonDevError("public Newton DEV container exited without a score")
@@ -267,5 +270,17 @@ def run_public_newton_dev(
                     "steps": 300_000}
     except PublicDevkitTimeoutError:
         raise
+    except PublicDevkitNonzeroExitError as exc:
+        # These explicit evaluator exit codes represent candidate outcomes.
+        # Other codes remain ambiguous and fail closed as evaluator UNKNOWN.
+        if exc.exit_code == 8:
+            raise TrustedPublicEvaluatorFailure(
+                "PUBLIC_DEV_CANDIDATE_TIMEOUT", cleanup_receipt=exc.cleanup_receipt,
+            ) from None
+        if exc.exit_code in {5, 10}:
+            raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_ERROR") from None
+        raise PublicNewtonDevError(
+            "public Newton evaluator exited without a classifiable candidate result"
+        ) from None
     except (OSError, PublicDevkitError, json.JSONDecodeError, AttributeError, TypeError):
         raise PublicNewtonDevError("public Newton DEV container could not return a valid aggregate") from None

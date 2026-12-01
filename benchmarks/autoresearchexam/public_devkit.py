@@ -50,6 +50,19 @@ class PublicDevkitCleanupError(PublicDevkitError):
         self.timeout_observed = timeout_observed
 
 
+class PublicDevkitNonzeroExitError(PublicDevkitError):
+    """A container exited nonzero after its cleanup was verified."""
+
+    def __init__(self, exit_code: int):
+        self.exit_code = exit_code
+        self.cleanup_receipt = {
+            "status": "VERIFIED_STOPPED", "container_absent": True,
+            "evaluator_process_group_absent": True,
+            "candidate_mount_readonly": True,
+        }
+        super().__init__("public DEV container exited nonzero")
+
+
 def run_public_devkit(
     candidate: bytes,
     *,
@@ -136,6 +149,7 @@ def run_public_devkit(
 def _run_bounded_container(
     argv: list[str], *, docker_binary: str, container_name: str,
     timeout_seconds: int | None = None, execution_deadline: float | None = None,
+    raise_on_nonzero: bool = False,
 ) -> str | None:
     """Read bounded Docker output, optionally honoring an owner's absolute deadline."""
     if (execution_deadline is None) == (timeout_seconds is None):
@@ -245,6 +259,8 @@ def _run_bounded_container(
                 "public DEV cleanup could not be verified",
                 timeout_observed=False,
             )
+        if raise_on_nonzero:
+            raise PublicDevkitNonzeroExitError(returncode)
         return None
     try:
         process_group_absent = _stop_evaluator_process_group(process)

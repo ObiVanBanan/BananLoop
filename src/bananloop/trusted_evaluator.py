@@ -68,6 +68,7 @@ class TrustedPublicEvaluatorFailure(TrustedEvaluatorError):
 
     ALLOWED_FAILURE_DETAILS = frozenset({
         "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+        "PUBLIC_DEV_CANDIDATE_ERROR",
         "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
         "PUBLIC_DEV_CLEANUP_UNVERIFIED",
     })

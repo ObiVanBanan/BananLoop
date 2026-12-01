@@ -653,3 +653,53 @@ def test_dev_container_nonzero_exit_explicitly_stops_named_container(monkeypatch
     ) is None
     assert stopped == [("docker", "are-test")]
     assert len(process_groups_stopped) == 1
+
+
+def test_opt_in_nonzero_exit_preserves_code_only_after_verified_cleanup(monkeypatch):
+    from benchmarks.autoresearchexam.public_devkit import PublicDevkitNonzeroExitError
+
+    class FakeStdout:
+        def fileno(self):
+            return 94
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+        def poll(self):
+            return 10
+
+        def wait(self, timeout=None):
+            return 10
+
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.subprocess.Popen",
+        lambda *_args, **_kwargs: FakeProcess(),
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.time.monotonic", lambda: 10.0,
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.select.select",
+        lambda *_args, **_kwargs: ([94], [], []),
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit.os.read", lambda *_args: b"",
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda *_args: {"container_absent": True},
+    )
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_evaluator_process_group",
+        lambda _process: True,
+    )
+    with pytest.raises(PublicDevkitNonzeroExitError) as raised:
+        _run_bounded_container(
+            ["docker", "run"], docker_binary="docker", container_name="are-test",
+            timeout_seconds=30, raise_on_nonzero=True,
+        )
+    assert raised.value.exit_code == 10
+    assert raised.value.cleanup_receipt["status"] == "VERIFIED_STOPPED"

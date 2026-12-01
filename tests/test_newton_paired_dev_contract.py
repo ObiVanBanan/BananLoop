@@ -7,7 +7,10 @@ from unittest.mock import patch
 import pytest
 from benchmarks.autoresearchexam import public_dev_cli, sketched_newton_runner
 from benchmarks.autoresearchexam.sketched_newton_runner import _BUNDLE_NAMES
-from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
+from benchmarks.autoresearchexam.public_devkit import (
+    PublicDevkitNonzeroExitError, PublicDevkitTimeoutError,
+)
+from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
 from benchmarks.autoresearchexam.prepare_autonomous_task_job import optimizer_visible_paths
 
 
@@ -114,6 +117,57 @@ def test_newton_scorer_uses_90_second_candidate_cap_inside_120_second_wall(tmp_p
     assert result["status"] == "GRADED"
     assert observed["timeout_seconds"] <= 120
     assert observed["command"][-1] == "90"
+    assert observed["raise_on_nonzero"] is True
+
+
+@pytest.mark.parametrize("exit_code, expected", [
+    (5, "PUBLIC_DEV_CANDIDATE_ERROR"),
+    (10, "PUBLIC_DEV_CANDIDATE_ERROR"),
+    (8, "PUBLIC_DEV_CANDIDATE_TIMEOUT"),
+])
+def test_newton_classifies_only_explicit_candidate_exit_codes(
+    tmp_path, monkeypatch, exit_code, expected,
+):
+    nr = sketched_newton_runner.newton_dev
+    task_root = tmp_path / "sketched-newton-cov-estimator"
+    task_root.mkdir()
+    monkeypatch.setattr(nr, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(nr.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {
+        "returncode": 0, "stdout": nr.DEFAULT_IMAGE_ID + "\n",
+    })())
+    monkeypatch.setattr(
+        nr, "_run_bounded_container",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            PublicDevkitNonzeroExitError(exit_code)
+        ),
+    )
+    with pytest.raises(TrustedPublicEvaluatorFailure) as raised:
+        nr.run_public_newton_dev(
+            b"candidate", task_root=task_root, timeout_seconds=120,
+            candidate_timeout_seconds=90,
+        )
+    assert raised.value.failure_detail == expected
+
+
+def test_newton_leaves_unrecognized_exit_as_evaluator_failure(tmp_path, monkeypatch):
+    nr = sketched_newton_runner.newton_dev
+    task_root = tmp_path / "sketched-newton-cov-estimator"
+    task_root.mkdir()
+    monkeypatch.setattr(nr, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(nr.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {
+        "returncode": 0, "stdout": nr.DEFAULT_IMAGE_ID + "\n",
+    })())
+    monkeypatch.setattr(
+        nr, "_run_bounded_container",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            PublicDevkitNonzeroExitError(9)
+        ),
+    )
+    with pytest.raises(nr.PublicNewtonDevError, match="classifiable candidate result"):
+        nr.run_public_newton_dev(
+            b"candidate", task_root=task_root, timeout_seconds=120,
+            candidate_timeout_seconds=90,
+        )
 
 
 def test_newton_adapter_rejects_mismatched_evaluator_wall_timeout(tmp_path, monkeypatch):
