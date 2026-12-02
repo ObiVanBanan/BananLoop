@@ -112,6 +112,8 @@ def score(*, task_id: str, candidate_path: Path, source_task: Path,
                                     ),
                                     docker_binary=docker_binary)
         result = {"dev_score": raw["metric"], "dev_cells": raw["panel_count"]}
+        if "candidate_failure" in raw:
+            result["candidate_failure"] = raw["candidate_failure"]
     elif task_id == "sopcc-online-chance-constrained-policy":
         from .public_sopcc_dev import run_public_sopcc_dev
         raw = run_public_sopcc_dev(candidate, image=image, expected_image_id=image_id,
@@ -138,8 +140,11 @@ def score(*, task_id: str, candidate_path: Path, source_task: Path,
             or isinstance(cells, bool) or not isinstance(cells, int) or cells < 1):
         raise ValueError("public DEV adapter returned an invalid aggregate")
     # The agent sees only the same task-level score and panel size BananLoop receives.
-    return {"status": "GRADED", "task_id": task_id,
-            "dev_score": float(metric), "dev_cells": cells}
+    response = {"status": "GRADED", "task_id": task_id,
+                "dev_score": float(metric), "dev_cells": cells}
+    if task_id == "sketched-newton-cov-estimator" and "candidate_failure" in result:
+        response["candidate_failure"] = result["candidate_failure"]
+    return response
 
 
 def main() -> int:

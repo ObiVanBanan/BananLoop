@@ -75,14 +75,9 @@ $$
 \quad \text{(lower is better)}
 $$
 
-- The task metric above is defined for completed, valid estimates. A candidate exception,
-  timeout, invalid return, or evaluator failure does not produce a numeric task error or score
-  under this contract. The surrounding trusted evaluation protocol determines the outcome; under
-  Core post-dispatch failure semantics these cases are scoreless `UNKNOWN`, with no automatic
-  retry and no inferred numeric penalty.
-- An all-zero matrix earns zero reward. Lower task error is better. When a public protocol requires
-  a higher-is-better reward, its explicit mapping is `task_score = -task_error`; it must preserve
-  the same underlying error measurement and aggregation.
+- If any run for an instance fails, that instance gets an error of `1.0`. This is the same error
+  as an all-zero matrix.
+- An all-zero matrix earns zero reward. Every lower metric earns more reward.
 
 ## Development data
 

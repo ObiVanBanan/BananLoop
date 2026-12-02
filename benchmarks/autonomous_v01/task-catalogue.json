@@ -236,7 +236,7 @@
       "dev_files": [],
       "dockerfile_sha256": "3da867f38842c2553f7ab69c67dd169d3d6c0a20c04600df90b87854c50ce243",
       "dockerignore_sha256": "172c9772dd4171f99e71b3648c2da214e5e24c74d8b8166159cddfca1acb64bb",
-      "instruction_sha256": "f033f6d3693fc58ed0a85c5d3561c96c2858b8d5acbc875d7a2a4772a9d9779d",
+      "instruction_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
       "integration_status": "PINNED_DEV_VALIDATION_ADAPTER",
       "license": "Apache-2.0",
       "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",

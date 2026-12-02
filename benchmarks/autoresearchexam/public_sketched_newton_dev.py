@@ -23,23 +23,27 @@ from .public_devkit import (
     PublicDevkitError, PublicDevkitNonzeroExitError, PublicDevkitTimeoutError,
     _run_bounded_container,
 )
-from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
 
 
 TASK_ID = "sketched-newton-cov-estimator"
 TASK_VERSION = "1.1.0"
 TASK_SHA256 = "df9b2bacf143f20d139d8cad8112ce8ee5a3902a679cf6c99b28dd77fffae9f8"
-INSTRUCTION_SHA256 = "f033f6d3693fc58ed0a85c5d3561c96c2858b8d5acbc875d7a2a4772a9d9779d"
+INSTRUCTION_SHA256 = "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da"
 RUNNER_SHA256 = "537bb3ada2a0846cf62342a4acab31e34f45b87af4171cb59aca4a3b0670fbe9"
 DEV0_JSON_SHA256 = "7300ccc77bda12ba260acd95c8331a03501bf4716e5e5b1e119c808fb4f9ade6"
 DEV0_XI_SHA256 = "a50f6e83bf182f10e3e2d95a546469fd46ba7f54ffca418040f899a8eaf9dd8c"
-SELECTION_SHA256 = "60063850e9a01387f90a9fe1553651683c2fa998e0d444a5d2086fc7ac5cb0ab"
+SELECTION_SHA256 = "071671c5d6a0bf073fb46e277c71fcea46259d0e48ee49943c4c57a26adf0316"
 DEFAULT_IMAGE = "bananloop-are-newton-public-dev:1.1.0"
 DEFAULT_IMAGE_ID = "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8"
 MAX_CANDIDATE_BYTES = 131_072
 MAX_TIMEOUT_SECONDS = 3_600
 RESULT_PREFIX = "BANANLOOP_NEWTON_PUBLIC_DEV="
 IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+CANDIDATE_FAILURE_CODES = {
+    5: "INVALID_ESTIMATE",
+    8: "CANDIDATE_TIMEOUT",
+    10: "CANDIDATE_EXCEPTION",
+}
 
 
 class PublicNewtonDevError(RuntimeError):
@@ -108,6 +112,7 @@ def verify_public_newton_inputs(task_root: Path) -> dict[str, str]:
 
 _EVALUATOR = r'''from __future__ import annotations
 import importlib.util, json, math, sys
+import os
 from pathlib import Path
 import multiprocessing
 import numpy as np
@@ -119,7 +124,15 @@ CANDIDATE = Path("/app/output/estimator.py")
 PREFIX = "BANANLOOP_NEWTON_PUBLIC_DEV="
 CANDIDATE_TIMEOUT_SECONDS = int(sys.argv[1])
 
+class CandidateRequestedExit(BaseException):
+    pass
+
+def _candidate_os_exit(status):
+    raise CandidateRequestedExit(status)
+
 def run_candidate(candidate_path, stream, config, result_pipe):
+    original_os_exit = os._exit
+    os._exit = _candidate_os_exit
     try:
         candidate_spec = importlib.util.spec_from_file_location("are_newton_candidate", candidate_path)
         if candidate_spec is None or candidate_spec.loader is None:
@@ -135,6 +148,7 @@ def run_candidate(candidate_path, stream, config, result_pipe):
     except BaseException:
         result_pipe.send((False, None))
     finally:
+        os._exit = original_os_exit
         result_pipe.close()
 
 def main():
@@ -273,12 +287,20 @@ def run_public_newton_dev(
     except PublicDevkitNonzeroExitError as exc:
         # These explicit evaluator exit codes represent candidate outcomes.
         # Other codes remain ambiguous and fail closed as evaluator UNKNOWN.
-        if exc.exit_code == 8:
-            raise TrustedPublicEvaluatorFailure(
-                "PUBLIC_DEV_CANDIDATE_TIMEOUT", cleanup_receipt=exc.cleanup_receipt,
-            ) from None
-        if exc.exit_code in {5, 10}:
-            raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_ERROR") from None
+        failure = CANDIDATE_FAILURE_CODES.get(exc.exit_code)
+        cleanup = exc.cleanup_receipt
+        if (failure is not None and isinstance(cleanup, dict)
+                and cleanup.get("status") == "VERIFIED_STOPPED"
+                and cleanup.get("container_absent") is True
+                and cleanup.get("evaluator_process_group_absent") is True
+                and cleanup.get("candidate_mount_readonly") is True):
+            # The pinned task assigns error 1.0 to any failed run.  This
+            # evaluator's public score is the negative error, maximizing.
+            return {
+                "status": "GRADED", "metric": -1.0,
+                "relative_error": 1.0, "panel_count": 1,
+                "steps": 300_000, "candidate_failure": failure,
+            }
         raise PublicNewtonDevError(
             "public Newton evaluator exited without a classifiable candidate result"
         ) from None

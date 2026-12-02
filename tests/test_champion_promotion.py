@@ -141,6 +141,10 @@ def test_t2_post_send_fault_keeps_unknown_usage_and_receipt_bound_champion(tmp_p
     ledger.create_root(CAMPAIGN, {"agent_calls": 1})
     ledger.close()
     queue = DurableWorkerQueue(db_path)
+    if sys.platform == "win32":
+        # This test exercises interruption accounting and champion preservation;
+        # the systemd-backed lease reaper is covered by the Linux lifecycle tests.
+        monkeypatch.setattr(DurableWorkerQueue, "_start_lease_reaper", lambda *_args: None)
     queue.enqueue(
         job_id="opt-t2-unknown", enqueue_key="opt-t2-unknown",
         campaign_id=CAMPAIGN, action_id="optimization:t2", resource="agent_calls",
