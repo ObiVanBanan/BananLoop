@@ -13,6 +13,12 @@ from types import SimpleNamespace
 import pytest
 
 
+_T2_AUTHORITY_PLATFORM = pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="T2 durable authority fencing requires Linux directory fsync support",
+)
+
+
 def test_t2_module_cli_fails_closed_before_creating_evidence_without_opt_in(tmp_path):
     repo = Path(__file__).resolve().parents[1]
     state_dir = tmp_path / "isolated-state"
@@ -64,6 +70,73 @@ def _handoff_args(tmp_path, *, deadline=None):
     )
 
 
+def _deadline_handoff_fixture(tmp_path, *, expired=False):
+    import sqlite3
+    from bananloop.evaluator_verification import _digest
+
+    child_id, parent_id = "c-child", "c-parent"
+    child_hash, parent_hash = "a" * 64, "b" * 64
+    payload = {"parent_campaign_id": parent_id, "parent_spec_hash": parent_hash,
+               "allocation_id": "allocation-1"}
+    digest = _digest(payload)
+    epoch = time.time() - 2 if expired else time.time() + 300
+    parent_root, child_root = tmp_path / "parent", tmp_path / "child"
+    parent_root.mkdir()
+    child_root.mkdir()
+    (parent_root / "campaign-run-deadline.json").write_text(json.dumps({
+        "schema": "bananloop-campaign-deadline-v1", "campaign_id": parent_id,
+        "spec_hash": parent_hash, "time_limit_seconds": 300,
+        "started_epoch": epoch - 300, "deadline_epoch": epoch,
+    }))
+    child_db = child_root / "campaign.sqlite3"
+    with sqlite3.connect(child_db) as conn:
+        conn.execute("""CREATE TABLE evaluator_protocol_handoffs(
+            handoff_digest TEXT, child_campaign_id TEXT, child_spec_hash TEXT,
+            parent_campaign_id TEXT, parent_spec_hash TEXT, allocation_id TEXT,
+            approval_digest TEXT, receipt_digest TEXT, protocol_id TEXT,
+            protocol_version INTEGER, protocol_digest TEXT, payload_json TEXT)""")
+        conn.execute("INSERT INTO evaluator_protocol_handoffs VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (
+            digest, child_id, child_hash, parent_id, parent_hash, "allocation-1",
+            "c" * 64, "d" * 64, "protocol", 1, "e" * 64,
+            json.dumps(payload, sort_keys=True, separators=(",", ":")),
+        ))
+    return child_root, parent_root, child_id, parent_id, child_hash, parent_hash, digest, epoch
+
+
+def test_t2_inherits_parent_deadline_when_child_record_is_absent(tmp_path):
+    from benchmarks.autonomous_v01.live.t2_transport_interruption import _verify_campaign_deadline
+
+    values = _deadline_handoff_fixture(tmp_path)
+    child, parent, child_id, parent_id, child_hash, parent_hash, digest, epoch = values
+    _verify_campaign_deadline(child, parent, child_id=child_id, parent_id=parent_id,
+                              child_spec_hash=child_hash, parent_spec_hash=parent_hash,
+                              handoff_digest=digest, seconds=300, deadline_epoch=epoch)
+
+
+@pytest.mark.parametrize("damage", ["parent", "spec", "digest", "expired"])
+def test_t2_rejects_invalid_parent_inherited_deadline(tmp_path, damage):
+    import sqlite3
+
+    from benchmarks.autonomous_v01.live.t2_transport_interruption import (
+        TransportFaultHarnessError, _verify_campaign_deadline,
+    )
+
+    child, parent, child_id, parent_id, child_hash, parent_hash, digest, epoch = (
+        _deadline_handoff_fixture(tmp_path, expired=damage == "expired"))
+    if damage == "parent":
+        parent_id = "c-other"
+    elif damage == "spec":
+        child_hash = "f" * 64
+    elif damage == "digest":
+        with sqlite3.connect(child / "campaign.sqlite3") as conn:
+            conn.execute("UPDATE evaluator_protocol_handoffs SET payload_json='{}'")
+    with pytest.raises(TransportFaultHarnessError):
+        _verify_campaign_deadline(child, parent, child_id=child_id, parent_id=parent_id,
+                                  child_spec_hash=child_hash, parent_spec_hash=parent_hash,
+                                  handoff_digest=digest, seconds=300, deadline_epoch=epoch)
+
+
+@_T2_AUTHORITY_PLATFORM
 def test_t2_handoff_only_runs_transport_after_verified_handoff(tmp_path, monkeypatch):
     from benchmarks.autonomous_v01.live.t2_transport_interruption import (
         run_t2_campaign_handoff,
@@ -86,6 +159,7 @@ def test_t2_handoff_only_runs_transport_after_verified_handoff(tmp_path, monkeyp
     assert calls == []
 
 
+@_T2_AUTHORITY_PLATFORM
 def test_t2_handoff_runs_exactly_once_and_carries_inherited_limits(tmp_path, monkeypatch):
     from benchmarks.autonomous_v01.live.t2_transport_interruption import (
         run_t2_campaign_handoff,
@@ -126,6 +200,7 @@ def test_t2_handoff_runs_exactly_once_and_carries_inherited_limits(tmp_path, mon
     assert fault_args.approve_live_transport_fault is True
 
 
+@_T2_AUTHORITY_PLATFORM
 def test_t2_handoff_failure_cancellation_deadline_and_resume_never_replay(tmp_path, monkeypatch):
     from benchmarks.autonomous_v01.live.t2_transport_interruption import (
         run_t2_campaign_handoff,
@@ -188,6 +263,7 @@ def test_t2_handoff_failure_cancellation_deadline_and_resume_never_replay(tmp_pa
     assert optimizer_calls == transport_calls == []
 
 
+@_T2_AUTHORITY_PLATFORM
 def test_t2_concurrent_callers_atomically_fence_before_optimizer(tmp_path, monkeypatch):
     from benchmarks.autonomous_v01.live.t2_transport_interruption import (
         run_t2_campaign_handoff,

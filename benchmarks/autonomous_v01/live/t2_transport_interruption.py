@@ -323,6 +323,37 @@ def run_t2_transport_interruption(
             or any(row[2] != "managed" for row in indexed)):
         raise TransportFaultHarnessError("isolated T2 state must contain only its fresh parent/child campaigns")
     arm_started_at = deadline_epoch - seconds
+    indexed_by_id = {row[0]: row for row in indexed}
+    parent_id = spec.parent.parent_campaign_id
+    if parent_id not in indexed_by_id or args.campaign_id not in indexed_by_id:
+        raise TransportFaultHarnessError("isolated T2 parent/child campaign identities are incomplete")
+    parent_row = indexed_by_id[parent_id]
+    child_row = indexed_by_id[args.campaign_id]
+    try:
+        parent_root = registry._validate_state_path(parent_row[1], parent_row[2])
+        child_root = registry._validate_state_path(child_row[1], child_row[2])
+        parent_spec_json, parent_spec_hash = _campaign_spec(parent_root / "campaign.sqlite3")
+        child_spec_json, child_spec_hash = _campaign_spec(child_root / "campaign.sqlite3")
+        parent_spec = parse_campaign_spec_document(parent_spec_json)
+        child_frozen_spec = parse_campaign_spec_document(child_spec_json)
+    except Exception as exc:
+        raise TransportFaultHarnessError("isolated T2 parent/child frozen specs cannot be verified") from exc
+    if (parent_spec_hash != spec.parent.parent_spec_hash
+            or parent_spec.approved_hash() != parent_spec_hash
+            or child_spec_hash != campaign_spec_row[1]
+            or child_frozen_spec.approved_hash() != child_spec_hash
+            or child_frozen_spec.parent.parent_campaign_id != parent_id
+            or child_frozen_spec.parent.parent_spec_hash != parent_spec_hash
+            or child_frozen_spec.parent.protocol_handoff_digest != spec.parent.protocol_handoff_digest):
+        raise TransportFaultHarnessError("child lineage does not match the frozen parent/child specs")
+
+    _verify_campaign_deadline(
+        child_root, parent_root, child_id=args.campaign_id, parent_id=parent_id,
+        child_spec_hash=child_spec_hash, parent_spec_hash=parent_spec_hash,
+        handoff_digest=spec.parent.protocol_handoff_digest,
+        seconds=seconds, deadline_epoch=deadline_epoch,
+    )
+
     for row in indexed:
         try:
             created_at = datetime.fromisoformat(row[3].replace("Z", "+00:00")).timestamp()
@@ -334,24 +365,6 @@ def run_t2_transport_interruption(
             indexed_root = registry._validate_state_path(row[1], row[2])
         except Exception as exc:
             raise TransportFaultHarnessError("indexed campaign state path is unsafe") from exc
-        row_spec = _campaign_spec(indexed_root / "campaign.sqlite3")
-        deadline_path = indexed_root / "campaign-run-deadline.json"
-        if deadline_path.is_symlink() or not deadline_path.is_file():
-            raise TransportFaultHarnessError("campaign has no durable inherited deadline record")
-        try:
-            deadline_record = json.loads(deadline_path.read_text(encoding="utf-8"))
-            valid_deadline = (
-                deadline_record.get("schema") == "bananloop-campaign-deadline-v1"
-                and deadline_record.get("campaign_id") == row[0]
-                and deadline_record.get("spec_hash") == row_spec[1]
-                and deadline_record.get("time_limit_seconds") == seconds
-                and deadline_record.get("deadline_epoch") == deadline_epoch
-                and deadline_record.get("started_epoch") == deadline_epoch - seconds
-            )
-        except (OSError, ValueError, TypeError, AttributeError):
-            valid_deadline = False
-        if not valid_deadline:
-            raise TransportFaultHarnessError("campaign deadline is not the unchanged inherited arm deadline")
     initial_snapshot, champion_status = resolve_champion(campaign_root, args.campaign_id)
     if champion_status != "CHAMPION_RECOVERED":
         raise TransportFaultHarnessError("T2 requires a receipt-backed promoted Champion, not baseline fallback")
@@ -608,6 +621,64 @@ def _campaign_spec(campaign_db: Path) -> tuple[str, str]:
     if row is None:
         raise TransportFaultHarnessError("campaign spec is missing from the isolated registry")
     return str(row[0]), str(row[1])
+
+
+def _verify_campaign_deadline(child_root: Path, parent_root: Path, *, child_id: str,
+                              parent_id: str, child_spec_hash: str, parent_spec_hash: str,
+                              handoff_digest: str, seconds: int, deadline_epoch: float) -> None:
+    """Verify the durable arm deadline, following immutable child lineage if needed."""
+    from bananloop.evaluator_verification import _digest
+
+    started_epoch = deadline_epoch - seconds
+
+    def valid_record(path: Path, campaign_id: str, spec_hash: str) -> bool:
+        if path.is_symlink() or not path.is_file():
+            return False
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            return (isinstance(record, dict)
+                    and record.get("schema") == "bananloop-campaign-deadline-v1"
+                    and record.get("campaign_id") == campaign_id
+                    and record.get("spec_hash") == spec_hash
+                    and type(record.get("time_limit_seconds")) is int
+                    and record.get("time_limit_seconds") == seconds
+                    and record.get("deadline_epoch") == deadline_epoch
+                    and record.get("started_epoch") == started_epoch)
+        except (OSError, ValueError, TypeError):
+            return False
+
+    if deadline_epoch <= time.time():
+        raise TransportFaultHarnessError("inherited campaign deadline has expired")
+    if not valid_record(parent_root / "campaign-run-deadline.json", parent_id, parent_spec_hash):
+        raise TransportFaultHarnessError("parent campaign deadline is not the unchanged inherited arm deadline")
+    child_path = child_root / "campaign-run-deadline.json"
+    if child_path.exists() or child_path.is_symlink():
+        if not valid_record(child_path, child_id, child_spec_hash):
+            raise TransportFaultHarnessError("child campaign deadline does not match the inherited arm deadline")
+        return
+
+    try:
+        with sqlite3.connect((child_root / "campaign.sqlite3").resolve().as_uri() + "?mode=ro",
+                             uri=True, timeout=5) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT * FROM evaluator_protocol_handoffs WHERE handoff_digest=? "
+                "AND child_campaign_id=? AND parent_campaign_id=?",
+                (handoff_digest, child_id, parent_id),
+            ).fetchall()
+        if len(rows) != 1:
+            raise ValueError("missing or duplicate handoff")
+        row = rows[0]
+        payload = json.loads(row["payload_json"])
+        if (not isinstance(payload, dict) or _digest(payload) != handoff_digest
+                or row["handoff_digest"] != handoff_digest
+                or row["child_spec_hash"] != child_spec_hash
+                or row["parent_spec_hash"] != parent_spec_hash
+                or payload.get("parent_campaign_id") != parent_id
+                or payload.get("parent_spec_hash") != parent_spec_hash):
+            raise ValueError("handoff binding mismatch")
+    except Exception as exc:
+        raise TransportFaultHarnessError("child deadline inheritance lacks its immutable protocol handoff") from exc
 
 
 def _count_jobs(registry_db: Path, campaign_id: str, resource: str) -> int:
