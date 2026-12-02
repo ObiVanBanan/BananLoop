@@ -265,8 +265,8 @@ def test_public_runner_refuses_holdout_and_unpinned_backend(tmp_path):
 
 
 def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(tmp_path, monkeypatch):
-    protocol, _ = _protocol_and_manifest()
     bundle = _bundle()
+    protocol, _ = _protocol_and_manifest(bundle)
     dev_input = AREPublicEvaluatorRunner.aggregate_case_input(
         tier="dev", task_id="are-task", task_version="1.1.0",
         contract_sha256="f" * 64,
@@ -328,8 +328,8 @@ def test_dev_uses_networkless_public_callback_and_returns_only_panel_aggregate(t
 def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path, remaining):
     from bananloop.trusted_evaluator import EvaluatorDispatchNotStarted
 
-    protocol, _ = _protocol_and_manifest()
     bundle = _bundle()
+    protocol, _ = _protocol_and_manifest(bundle)
     dev_input = AREPublicEvaluatorRunner.aggregate_case_input(
         tier="dev", task_id="are-task", task_version="1.1.0",
         contract_sha256="f" * 64,
@@ -387,8 +387,8 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
     class CheckpointRunner(AREPublicEvaluatorRunner):
         pass
 
-    protocol, _ = _protocol_and_manifest()
     bundle = _bundle()
+    protocol, _ = _protocol_and_manifest(bundle)
     dev_input = AREPublicEvaluatorRunner.aggregate_case_input(
         tier="dev", task_id="are-task", task_version="1.1.0",
         contract_sha256="f" * 64,
@@ -594,8 +594,8 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
 
 
 def test_dev_rejects_changed_frozen_input_without_running_container(tmp_path):
-    protocol, _ = _protocol_and_manifest()
     bundle = _bundle()
+    protocol, _ = _protocol_and_manifest(bundle)
     candidate_input = AREPublicEvaluatorRunner.aggregate_case_input(
         tier="dev", task_id="are-task", task_version="1.1.0",
         contract_sha256="f" * 64,
