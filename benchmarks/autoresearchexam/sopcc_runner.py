@@ -63,8 +63,8 @@ class AREPublicSOPCCEvaluatorRunner(AREPublicEvaluatorRunner):
     """
 
     backend_id = "autoresearchexam-sopcc-public-v1"
-    default_dev_image = "bananloop-are-sopcc-public-dev:2026-11-12"
-    default_dev_image_id = "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e"
+    default_dev_image = "bananloop-are-sopcc-public-dev:2026-12-02"
+    default_dev_image_id = "sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878"
     default_dev_cell_count = 4
     default_repeatability_runs = 4
     dev_aggregate_case_id = "public-sopcc-dev-aggregate"

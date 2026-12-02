@@ -1,0 +1,99 @@
+{
+  "schema": "bl044-carps-sopcc-followup-v1",
+  "date": "2026-12-02",
+  "task_card": {
+    "source": "original Obsidian card unavailable in this checkout",
+    "applied_criterion": "Each historical fault fixed with regression evidence or assigned reproducible BLOCKED status, as quoted in saved BL-044 reports"
+  },
+  "checkout": {
+    "branch": "codex/live-e2e-bl049-diagnostics",
+    "head": "4880e08816e7eaa97588c538e63330a2e8473eb3"
+  },
+  "carps": {
+    "historical_zero_dispatch": {
+      "status": "BLOCKED",
+      "historical_campaign_db_sha256": "5709bed76b1c8a54c0eb7e1c1fb68679dcf02285845b9a998088ae4cb8513a08",
+      "basis_from_saved_read_only_audit": {
+        "initiating_exception_present": false,
+        "stdout_empty": true,
+        "stderr_empty": true,
+        "reservations": 0,
+        "jobs": 0,
+        "events": 0,
+        "model_turns": 0
+      },
+      "handling": "Do not infer cause or rerun unknown historical operation; later scoring/import and protocol rejection are separate.",
+      "archive_modified_or_rerun": false
+    },
+    "saved_current_public_reproduction": {
+      "status": "PASS_CURRENT_PATH_ONLY",
+      "source_sha": "764ce1ffb804f8212a670cbca080a83201b77476",
+      "zero_dispatch_campaign": "c-32ae9bdd3bda7d47d642aebf3ca1cad4",
+      "gate_status": "READY_FOR_OWNER_APPROVAL",
+      "approved_calls": 0,
+      "provider_calls": 0,
+      "public_scorer": {
+        "status": "GRADED",
+        "dev_cells": 8,
+        "dev_score": -0.3746940097424377,
+        "image_id": "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+      },
+      "source_report": "docs/reviews/bl044-final-reconciliation-764ce1f-20261129.md"
+    },
+    "new_live_or_model_calls": 0
+  },
+  "sopcc": {
+    "task_source": {
+      "repository": "https://github.com/bespokelabsai/AutoResearchExam",
+      "commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+      "working_tree_status": "main with pre-existing untracked pycache files; manifest uses git show at the pinned commit"
+    },
+    "image": {
+      "tag": "bananloop-are-sopcc-public-dev:2026-11-12",
+      "pinned_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+      "observed_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+      "observed_repo_digest": "bananloop-are-sopcc-public-dev@sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+      "created": "2026-11-12T23:04:35.845872759+05:00",
+      "runtime_pin_acceptance": "PASS",
+      "source_build_provenance": "BLOCKED: local image metadata inspected here has no source revision/build-context attestation"
+    },
+    "image_name_collision_diagnosis": {
+      "sopcc_image_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+      "imputation_evidence_image_id": "sha256:5d2bac54769dc124be218efc1a1495210197a25652f6005ad327d9fa5bc8f9f4",
+      "result": "Different task-specific images; imputation evidence is not SOPCC provenance evidence."
+    },
+    "public_source_allowlist_manifest": {
+      "sha256": "3ab269cc12d92d4565a007346b8d88d5664794b8985522683abc39a0dce66af4",
+      "files": [
+        {"path": ".dockerignore", "sha256": "172c9772dd4171f99e71b3648c2da214e5e24c74d8b8166159cddfca1acb64bb"},
+        {"path": "Dockerfile", "sha256": "178ddfa84b1e4f63c214322eab4595e0966e4fdfca0138d95183f7b46dcf4cac"},
+        {"path": "requirements.txt", "sha256": "1d4af681c1ad7863590ef9d9df65d871ba636f05699c481e3698caf4fbc958e7"},
+        {"path": "app/harness/dev_eval.py", "sha256": "ddda42b94ad01bf2c63b563a16e5b51cd5e0c2a445bf6527a0d954dd7984f10a"},
+        {"path": "app/harness/runner.py", "sha256": "ebaa669d4c23137cb50cb656e361e7c22c6fc8aa9e40513d9471559d88ad7b70"},
+        {"path": "app/harness/sopcc.py", "sha256": "2272ff4cfe0231321afde43eda0b54e9a532dc0f99966c2e46445cedeab0cca1"},
+        {"path": "app/harness/policy_worker.py", "sha256": "c5a3171bbc2c7bd661639ae4f678286fef8dda75bb58248ecbca9cb7f5885375"},
+        {"path": "app/harness/baseline_policy.py", "sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512"}
+      ],
+      "public_dockerfile_copies": "./app",
+      "public_dockerignore_excludes": "are-grader-ctx"
+    },
+    "public_dev_smoke": {
+      "command": "env -u OPENAI_API_KEY PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m benchmarks.autoresearchexam.public_dev_cli score --task-id sopcc-online-chance-constrained-policy --candidate benchmarks/autoresearchexam/solutions/sopcc/policy.py --source-task /home/sonik/bananloop-benchmark-env/sources/AutoResearchExam/sopcc-online-chance-constrained-policy --image bananloop-are-sopcc-public-dev:2026-11-12 --image-id sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e --timeout-seconds 300",
+      "exit_code": 0,
+      "status": "GRADED",
+      "dev_cells": 4,
+      "dev_score": 3.3136,
+      "provider_calls": 0,
+      "holdout_or_private_grader_access": false,
+      "validation_submission": false,
+      "scope": "One draw, one instance, four episodes; diagnostic smoke only"
+    },
+    "controlled_cycle_status": "BLOCKED per prior verifier/arm evidence; this public smoke does not alter it.",
+    "narrow_fix": "Build from an explicit tracked public-file allowlist at the pinned source commit; hash the canonical context and record Dockerfile/base digests, build command, resulting image ID, inspect match, and public smoke in a SOPCC-specific evidence record."
+  },
+  "evidence_boundary": {
+    "card_file_found": false,
+    "source_scope_incident": "An initial read-only broad environment manifest enumerated the task environment and read files beneath are-grader-ctx to compute hashes. Those contents were not printed, decoded, or used for inference; that command's output and derivatives are excluded. A fresh manifest was computed only from the explicit public build-input allowlist above.",
+    "private_content_used_for_inference": false
+  }
+}

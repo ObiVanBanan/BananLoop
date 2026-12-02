@@ -1,0 +1,46 @@
+{
+  "schema": "bl044-sopcc-image-provenance-v1",
+  "task_id": "sopcc-online-chance-constrained-policy",
+  "source": {
+    "repository": "https://github.com/bespokelabsai/AutoResearchExam",
+    "commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+    "selection": "git show at pinned commit, explicit public allowlist"
+  },
+  "public_context": {
+    "canonical_manifest_sha256": "54191a60bd1b5568b9ecfa8c1818ba437149b59001ad7067fdd40b67d0bf112f",
+    "manifest_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-provenance-20261202/manifest.json",
+    "allowlist": [
+      ".dockerignore",
+      "Dockerfile",
+      "requirements.txt",
+      "app/harness/dev_eval.py",
+      "app/harness/runner.py",
+      "app/harness/sopcc.py",
+      "app/harness/policy_worker.py",
+      "app/harness/baseline_policy.py"
+    ],
+    "dockerfile_sha256": "178ddfa84b1e4f63c214322eab4595e0966e4fdfca0138d95183f7b46dcf4cac",
+    "base_image": "public.ecr.aws/docker/library/python:3.13-slim-bookworm@sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb"
+  },
+  "build": {
+    "command": "docker build --platform linux/amd64 --pull=false --file /home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-provenance-20261202/context/Dockerfile --tag bl044-sopcc-public-dev:2026-12-02 /home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-provenance-20261202/context",
+    "exit_code": 0,
+    "image_id": "sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878",
+    "repo_digests": [
+      "bl044-sopcc-public-dev@sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878",
+      "bananloop-are-sopcc-public-dev@sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878"
+    ],
+    "inspect_matches_image_id": true
+  },
+  "public_dev_smoke": {
+    "runner": "benchmarks.autoresearchexam.public_sopcc_dev.run_public_sopcc_dev",
+    "scope": "draw 0; one instance; four episodes; one worker",
+    "result": {"status": "GRADED", "metric": 3.3136, "episodes": 4, "failure_rate": 0.0},
+    "exit_code": 0,
+    "provider_calls": 0,
+    "private_grader_or_holdout": false,
+    "validation_submission": false,
+    "container_cleanup": "verified"
+  },
+  "scope": "Local image build/runtime provenance only; upstream task trust claims remain as independently sourced. No private grader files were read or enumerated."
+}

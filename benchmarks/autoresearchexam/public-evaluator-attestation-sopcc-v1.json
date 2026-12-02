@@ -24,6 +24,12 @@
   ],
   "local_evidence": {
     "mcp_contract": "sopcc-public-mcp-contract.json",
-    "task_selection": "task-selection.json"
+    "task_selection": "task-selection.json",
+    "image_build_provenance": {
+      "path": "docs/reviews/evidence/bl044-sopcc-image-provenance-20261202.json",
+      "sha256": "3a6d8d66446334b0c275f7abb3998ca8a822b20aecdd618424e896c5eeb28b65",
+      "image_id": "sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878",
+      "manifest_sha256": "54191a60bd1b5568b9ecfa8c1818ba437149b59001ad7067fdd40b67d0bf112f"
+    }
   }
 }

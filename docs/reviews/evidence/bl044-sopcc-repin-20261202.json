@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-02",
+  "fresh_fixture": {
+    "evaluator_bundle_sha256": "24b48227bedbfa9ed7892fc2d9e69c4d109f1ca02fcc8e5b5b95a593fa57419f",
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-repin-20261202/sopcc-public-current.fixture.json",
+    "private_grader_accessed": false,
+    "sha256": "107d5da5ae6cae91e1b95447824a7e6cc7d1dcd66508a12a84373284f586b86f",
+    "tiers": [
+      "dev",
+      "validation"
+    ]
+  },
+  "image": {
+    "id": "sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878",
+    "public_context_manifest_sha256": "54191a60bd1b5568b9ecfa8c1818ba437149b59001ad7067fdd40b67d0bf112f",
+    "repo_digest": "bananloop-are-sopcc-public-dev@sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878",
+    "tag": "bananloop-are-sopcc-public-dev:2026-12-02"
+  },
+  "live_arm": {
+    "reason": "Preflight is not READY; no gate was bypassed.",
+    "started": false
+  },
+  "preflight": {
+    "ai_judge_started": false,
+    "blockers": [
+      "sketched-newton-cov-estimator: invalid task runtime descriptor: evaluator fixture bundle runtime sources differ from this checkout; rebuild the fixture"
+    ],
+    "harbor_started": false,
+    "live_models_started": false,
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-repin-20261202/preflight.json",
+    "status": "PREP_BLOCKED"
+  },
+  "prior_historical_evidence": "preserved unchanged; prior run records retain their historical image pins and interpretation",
+  "project_pins": {
+    "attestation_index_sha256": "6a23d24b7828afd8c9bd1e6c3f387648e000e159654d8510bb46713c88097ded",
+    "build_provenance_path": "docs/reviews/evidence/bl044-sopcc-image-provenance-20261202.json",
+    "build_provenance_sha256": "3a6d8d66446334b0c275f7abb3998ca8a822b20aecdd618424e896c5eeb28b65",
+    "catalogue_sha256": "888e39b30ecd373fc3f8b1064b59a5e53b0763e5dfed91860b8edd7952f0cf2a",
+    "catalogue_sopcc_image_id": "sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878",
+    "indexed_attestation_sha256": "e40c44bfd2bb49033edf21a964c6454476716eda3c8d036aff1c149889be3aba",
+    "runner_source": "benchmarks/autoresearchexam/sopcc_runner.py"
+  },
+  "public_dev_cli_smoke": {
+    "command": "env -u OPENAI_API_KEY PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m benchmarks.autoresearchexam.public_dev_cli score --task-id sopcc-online-chance-constrained-policy --candidate benchmarks/autoresearchexam/solutions/sopcc/policy.py --source-task /home/sonik/bananloop-benchmark-env/sources/AutoResearchExam/sopcc-online-chance-constrained-policy --image bananloop-are-sopcc-public-dev:2026-12-02 --image-id sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878 --timeout-seconds 300",
+    "container_cleanup_verified": true,
+    "dev_cells": 4,
+    "dev_score": 3.3136,
+    "exit_code": 0,
+    "provider_calls": 0,
+    "status": "GRADED"
+  },
+  "schema": "bl044-sopcc-repin-v1",
+  "scope": {
+    "bl046_tests_modified_or_run": false,
+    "commit_or_push": false,
+    "holdout_or_private_grader_used": false,
+    "llm_judge_used": false,
+    "private_grader_files_enumerated_or_read": false,
+    "src_bananloop_runtime_modified": false
+  },
+  "targeted_tests": {
+    "command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -q tests/test_are_sopcc_fixture.py tests/test_are_sopcc_runner.py tests/test_autonomous_v01_task_catalogue.py",
+    "exit_code": 0,
+    "passed": 11
+  },
+  "task_id": "sopcc-online-chance-constrained-policy"
+}

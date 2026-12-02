@@ -1,5 +1,5 @@
 {
-  "catalogue_sha256": "b27bc81a5d335923846e21674a968dba7bd4e77508f3f0e25145686622dbf17b",
+  "catalogue_sha256": "888e39b30ecd373fc3f8b1064b59a5e53b0763e5dfed91860b8edd7952f0cf2a",
   "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
   "schema": "bananloop-autonomous-v01-task-catalogue-v1",
   "source_revision": "23c0d92e11af1dea821f972b5f0a739060958002",
@@ -271,8 +271,8 @@
       "integration_status": "PINNED_DEV_VALIDATION_ADAPTER",
       "license": "Apache-2.0",
       "license_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-      "public_dev_image": "bananloop-are-sopcc-public-dev:2026-11-12",
-      "public_dev_image_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+      "public_dev_image": "bananloop-are-sopcc-public-dev:2026-12-02",
+      "public_dev_image_id": "sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878",
       "requirements_sha256": "1d4af681c1ad7863590ef9d9df65d871ba636f05699c481e3698caf4fbc958e7",
       "resources": {
         "cpus": 8,
