@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Mapping
@@ -16,6 +17,11 @@ from typing import Any, Mapping
 from .optimization_runner import AREPublicEvaluatorRunner
 from benchmarks.autonomous_v01.public_task_runner import run_public_task_dev
 
+
+# V1 approvals were created against this scorer source. V1 manifests keep that
+# historical identity; execution uses the current fail-closed scorer as an
+# explicit compatibility migration (the old source fabricated scores on errors).
+_LEGACY_V1_SCORER_SHA256 = "911c8b1278a7962a973603976e33141214b711f8418ee01ca43c5f21b4a98240"
 
 _SPECS: dict[str, dict[str, Any]] = {
     "act-tensor-public-v1": {
@@ -168,11 +174,22 @@ class AREPublicTaskEvaluatorRunner(AREPublicEvaluatorRunner):
         return files
 
     def _verify_backend_bundle(self, protocol: Any, bundle: bytes) -> None:
+        try:
+            manifest = json.loads(bundle)
+            schema = manifest.get("schema") if isinstance(manifest, dict) else None
+            bundle_version = {
+                "bananloop-are-public-task-evaluator-bundle-v1": 1,
+                "bananloop-are-public-task-evaluator-bundle-v2": 2,
+            }[schema]
+        except (ValueError, TypeError, KeyError):
+            from bananloop.trusted_evaluator import TrustedEvaluatorError
+            raise TrustedEvaluatorError("public task evaluator bundle version is unsupported") from None
         expected = self.build_bundle(
             adapter_id=self.adapter_id, task_id=self.task_id,
             task_version=self.task_version, contract_sha256=self.contract_sha256,
             dev_image_id=self.dev_image_id, task_sha256=self._task_sha256,
             instruction_sha256=self._instruction_sha256, dev_files=self._dev_files,
+            bundle_version=bundle_version,
         )
         if (protocol.execution_backend_id != self.backend_id
                 or hashlib.sha256(bundle).hexdigest() != protocol.evaluator_bundle_sha256
@@ -184,7 +201,7 @@ class AREPublicTaskEvaluatorRunner(AREPublicEvaluatorRunner):
     def build_bundle(cls, *, adapter_id: str, task_id: str, task_version: str,
                      contract_sha256: str, dev_image_id: str, task_sha256: str,
                      instruction_sha256: str,
-                     dev_files: list[dict[str, Any]]) -> bytes:
+                     dev_files: list[dict[str, Any]], bundle_version: int = 2) -> bytes:
         import json
         spec = cls.spec(adapter_id)
         if (task_id != spec["task_id"] or task_version != "1.1.0"
@@ -210,8 +227,25 @@ class AREPublicTaskEvaluatorRunner(AREPublicEvaluatorRunner):
                 task_sha256=task_sha256,
                 instruction_sha256=instruction_sha256, dev_files=dev_files):
             raise ValueError("public task bundle contract digest differs from its frozen scope")
+        if type(bundle_version) is not int or bundle_version not in {1, 2}:
+            raise ValueError("public task evaluator bundle version is unsupported")
+        repo_root = Path(__file__).parents[2]
+        backend_source_paths = (
+            repo_root / "benchmarks/autoresearchexam/public_task_evaluator.py",
+            repo_root / "benchmarks/autonomous_v01/public_task_runner.py",
+            repo_root / "benchmarks/autonomous_v01/public_task_dev.py",
+        )
+        backend_sources = []
+        for path in backend_source_paths:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("public task backend source is missing or unsafe")
+            source = path.read_bytes()
+            backend_sources.append({
+                "path": path.relative_to(repo_root).as_posix(),
+                "sha256": hashlib.sha256(source).hexdigest(),
+            })
         value = {
-            "schema": "bananloop-are-public-task-evaluator-bundle-v1",
+            "schema": f"bananloop-are-public-task-evaluator-bundle-v{bundle_version}",
             "backend_id": f"autoresearchexam-{adapter_id}",
             "adapter_id": adapter_id, "task_id": task_id,
             "task_version": task_version, "task_sha256": task_sha256,
@@ -224,9 +258,14 @@ class AREPublicTaskEvaluatorRunner(AREPublicEvaluatorRunner):
             "dev_files": dev_files,
             "public_task_dev_runner_sha256": hashlib.sha256(
                 (Path(__file__).parents[1] / "autonomous_v01" / "public_task_runner.py").read_bytes()).hexdigest(),
-            "public_task_dev_scorer_sha256": hashlib.sha256(
-                (Path(__file__).parents[1] / "autonomous_v01" / "public_task_dev.py").read_bytes()).hexdigest(),
+            "public_task_dev_scorer_sha256": (
+                _LEGACY_V1_SCORER_SHA256 if bundle_version == 1 else hashlib.sha256(
+                    (Path(__file__).parents[1] / "autonomous_v01" / "public_task_dev.py").read_bytes()
+                ).hexdigest()
+            ),
         }
+        if bundle_version == 2:
+            value["backend_source_files"] = backend_sources
         return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
     @classmethod

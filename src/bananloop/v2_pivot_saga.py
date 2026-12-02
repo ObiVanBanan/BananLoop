@@ -77,6 +77,11 @@ def _parse_v2_spec(value: dict[str, Any] | str):
 
 def _budget_caps(spec: Any) -> dict[str, int]:
     budget = spec.budget
+    if getattr(spec, "time_only", False):
+        return {resource: 0 for resource in (
+            "agent_calls", "evaluator_calls", "model_tokens", "evaluation_units",
+            "experiments", "attempts",
+        )}
     caps = {
         "agent_calls": budget.max_agent_calls,
         "evaluator_calls": budget.max_evaluator_calls,
@@ -1061,7 +1066,10 @@ class V2PivotSaga:
                 raise PivotSagaError("active pivot child budget vector is corrupt") from exc
             if (
                 not isinstance(expected_caps, dict)
-                or any(type(value) is not int or value <= 0 for value in expected_caps.values())
+                # Zero is the durable unlimited-resource sentinel for
+                # Time Only vectors; only negative or non-integer caps are
+                # invalid here.
+                or any(type(value) is not int or value < 0 for value in expected_caps.values())
                 or expected_caps != plan["budget_caps"]
                 or expected_caps != _budget_caps(plan["child_spec"])
             ):

@@ -1,4 +1,4 @@
-"""Owner-facing v2 Exploration campaign creation and bounded SIWC execution."""
+"""Owner-facing v2 Exploration campaign creation and deadline-governed execution."""
 from __future__ import annotations
 
 import hashlib
@@ -11,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import time
+import traceback
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -26,10 +27,15 @@ from .contracts import (
     OptimizationTaskV2,
     PivotExecutionPlanV2, PivotProposal, PivotResourceRequest, RuntimePaths, utc_now,
 )
+from .deadlines import remaining_seconds as deadline_remaining_seconds
 from .evaluator_fixture import EvaluatorFixtureV1
 from .graph_store import GraphRepository
 from .migrations import create_v5_graph_schema
 from .registry import CampaignRegistry
+from .provider_observability import (
+    ProviderDispatchDeadlineExpired, check_provider_dispatch_deadline,
+    record_local_http_invocation, record_provider_dispatch,
+)
 from .roles import RoleDefinitionV1, RoleRegistryV1, TeamManifestAuthority
 from .capabilities import CapabilityPolicyV2
 from .v2_research_runtime import V2ResearchRuntime, V2RuntimeError, make_researcher_invoke
@@ -316,12 +322,12 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
         2 * effective_candidate_iterations
         if optimization_enabled and max_candidate_iterations is not None else 5
     )
-    if (isinstance(effective_max_experiments, bool)
+    if (not benchmark_time_only and (isinstance(effective_max_experiments, bool)
             or not isinstance(effective_max_experiments, int)
-            or not 1 <= effective_max_experiments <= 1000):
+            or not 1 <= effective_max_experiments <= 1000)):
         raise V2CampaignCLIError("max_experiments must be from 1 to 1000")
     minimum_calls = (2 + 2 * effective_candidate_iterations) if optimization_enabled else 2
-    if max_agent_calls < minimum_calls:
+    if not benchmark_time_only and max_agent_calls < minimum_calls:
         raise V2CampaignCLIError(
             "--max-agent-calls must fund Researcher and protocol review, plus the "
             "Optimizer/Integration Verifier pair when Optimization is enabled"
@@ -332,11 +338,8 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
         raise V2CampaignCLIError("benchmark auto-pivot mode must be a boolean")
     if benchmark_auto_pivot and not optimization_write_paths:
         raise V2CampaignCLIError("benchmark auto-pivot requires an exact Optimization write path")
-    if benchmark_time_only and (
-            not benchmark_auto_pivot or max_candidate_iterations is not None
-            or max_experiments != 1000 or max_agent_calls > 1000
-            or max_evaluator_calls > 1000):
-        raise V2CampaignCLIError("time-only mode requires benchmark pivot, no candidate cap, and disclosed 1000 budgets")
+    if benchmark_time_only and (not benchmark_auto_pivot or max_candidate_iterations is not None):
+        raise V2CampaignCLIError("time-only mode requires benchmark pivot and no candidate cap")
     policy = {
         "policy_version": 1,
         "tools": ["read_file", "list_files", "write_artifact", "commit_candidate"],
@@ -356,10 +359,8 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
     # otherwise unused Optimizer slots must not starve Researcher iterations.
     reserved_calls = 1 + (2 * effective_candidate_iterations if optimization_enabled else 0)
     if benchmark_time_only:
-        # Keep a quarter of the finite emergency request ceiling for discovery
-        # and protocol review; the remaining calls are available to the child.
-        researcher_calls = min(max_iterations, max(1, (max_agent_calls - 2) // 4))
-        optimization_pair_budget = max_agent_calls - researcher_calls - 1
+        # Time Only records usage but does not pre-allocate finite role quotas.
+        researcher_calls = optimizer_calls = integration_calls = None
     else:
         researcher_calls = min(max_iterations, max_agent_calls - reserved_calls)
         optimization_pair_budget = (
@@ -368,9 +369,10 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
     # Extra paired calls remain available for the existing bounded retry path;
     # max_candidate_iterations separately caps how many candidate snapshots
     # can enter the evaluator lifecycle.
-    optimizer_calls = optimization_pair_budget // 2 if optimization_enabled else 0
-    integration_calls = optimizer_calls
-    if (optimization_enabled and max_candidate_iterations is not None
+    if not benchmark_time_only:
+        optimizer_calls = optimization_pair_budget // 2 if optimization_enabled else 0
+        integration_calls = optimizer_calls
+    if (not benchmark_time_only and optimization_enabled and max_candidate_iterations is not None
             and optimizer_calls < max_candidate_iterations):
         raise V2CampaignCLIError(
             "--max-agent-calls does not fund the requested candidate iteration cap"
@@ -387,7 +389,7 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
             context_fields=("campaign_goal", "node_id", "node_phase", "public_task",
                             "evidence_refs", "dev_summary", "budget_remaining"),
             min_instances=0, max_instances=1, calls_per_instance=researcher_calls,
-            tokens_per_instance=researcher_calls * max_model_tokens,
+            tokens_per_instance=(None if benchmark_time_only else researcher_calls * max_model_tokens),
         ),
         RoleDefinitionV1(
             role_id="independent_verifier", adapter="codex", provider="openai", model=model,
@@ -395,8 +397,8 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
             prompt_digest=hashlib.sha256(PROTOCOL_VERIFIER_INSTRUCTIONS.encode("utf-8")).hexdigest(),
             capability_policy=verifier_policy,
             context_fields=("campaign_goal", "public_task"),
-            min_instances=0, max_instances=1, calls_per_instance=1,
-            tokens_per_instance=max_model_tokens,
+            min_instances=0, max_instances=1, calls_per_instance=(None if benchmark_time_only else 1),
+            tokens_per_instance=(None if benchmark_time_only else max_model_tokens),
         ),
     ]
     if optimization_enabled:
@@ -414,7 +416,7 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
                 context_fields=("campaign_goal", "node_id", "node_phase", "public_task",
                                 "constraints", "evidence_refs", "dev_summary", "budget_remaining"),
                 min_instances=0, max_instances=1, calls_per_instance=optimizer_calls,
-                tokens_per_instance=optimizer_calls * max_model_tokens,
+                tokens_per_instance=(None if benchmark_time_only else optimizer_calls * max_model_tokens),
             ),
             RoleDefinitionV1(
                 role_id="integration_verifier", adapter="codex", provider="openai", model=model,
@@ -423,7 +425,7 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
                 capability_policy=verifier_policy,
                 context_fields=("campaign_goal", "public_task"),
                 min_instances=0, max_instances=1, calls_per_instance=integration_calls,
-                tokens_per_instance=integration_calls * max_model_tokens,
+                tokens_per_instance=(None if benchmark_time_only else integration_calls * max_model_tokens),
             ),
         ))
     roles = RoleRegistryV1(
@@ -452,14 +454,17 @@ def _build_spec(repo: Path, goal: str, paths: tuple[str, ...], *,
             "capability_policy": policy,
         },
         "budget": {
-            "max_experiments": effective_max_experiments,
-            "max_attempts": effective_max_experiments,
-            "max_agent_calls": max_agent_calls,
-            "max_evaluator_calls": max_evaluator_calls,
+            "max_experiments": None if benchmark_time_only else effective_max_experiments,
+            "max_attempts": None if benchmark_time_only else effective_max_experiments,
+            "max_agent_calls": None if benchmark_time_only else max_agent_calls,
+            "max_evaluator_calls": None if benchmark_time_only else max_evaluator_calls,
             "deadline_seconds": deadline_seconds,
-            "max_model_tokens": max_agent_calls * max_model_tokens,
+            "max_model_tokens": None if benchmark_time_only else max_agent_calls * max_model_tokens,
+            "plateau_experiments": None if benchmark_time_only else 3,
+            "model_token_reserve": None if benchmark_time_only else 300000,
         },
         "role_registry_digest": roles.digest(), "evaluation": None,
+        "time_only": benchmark_time_only,
         "evaluator_fixture_digest": evaluator_fixture_digest,
         "max_candidate_iterations": max_candidate_iterations,
     })
@@ -767,12 +772,7 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
         return {"status": "NEEDS_EXPLICIT_OPTIMIZATION_WRITE_PATH"}
     authority = EvaluatorProtocolAuthority(graph.conn)
     proposal, receipt = authority.approved_protocol(approval_digest)
-    benchmark_time_only = (
-        parent_spec.autonomy.mode == "FULL_AUTO"
-        and parent_spec.max_candidate_iterations is None
-        and parent_spec.budget.max_experiments == 1000
-        and parent_spec.budget.max_attempts == 1000
-    )
+    benchmark_time_only = parent_spec.time_only
     benchmark_binding = None
     if benchmark_time_only:
         benchmark_binding = _read_benchmark_binding(parent_spec.goal)
@@ -836,15 +836,12 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
     frozen_candidate_iterations = parent_spec.max_candidate_iterations
     candidate_iterations = frozen_candidate_iterations or 1
     benchmark_time_only = (
-        parent_spec.autonomy.mode == "FULL_AUTO"
-        and frozen_candidate_iterations is None
-        and parent_spec.budget.max_experiments == 1000
-        and parent_spec.budget.max_attempts == 1000
+        parent_spec.time_only
     )
-    child_calls = _required_optimization_agent_calls(
+    child_calls = (0 if benchmark_time_only else _required_optimization_agent_calls(
         optimizer_calls, integration_calls, candidate_iterations,
-    )
-    if researcher_calls + roles.role("independent_verifier").calls_per_instance + child_calls > parent_spec.budget.max_agent_calls:
+    ))
+    if (not benchmark_time_only and researcher_calls + roles.role("independent_verifier").calls_per_instance + child_calls > parent_spec.budget.max_agent_calls):
         raise V2CampaignCLIError("frozen role call vector exceeds the parent budget")
     scope = AutonomyScopeV2(
         version=1, allowed_paths=write_paths, max_child_depth=0, max_child_campaigns=0,
@@ -875,7 +872,7 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
         "scope": scope.model_dump(mode="json"),
         "capability_policy": child_policy.model_dump(mode="json"),
     }
-    payload["budget"]["max_agent_calls"] = child_calls
+    payload["budget"]["max_agent_calls"] = None if benchmark_time_only else child_calls
     # One supervised pivot currently represents one candidate experiment. Fund
     # its complete trusted lifecycle: candidate DEV and baseline/candidate
     # VALIDATION, plus HOLDOUT only when the frozen protocol defines that tier.
@@ -887,8 +884,8 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
         payload["budget"]["max_experiments"] = 2 * candidate_iterations
     elif benchmark_time_only:
         payload.pop("max_candidate_iterations", None)
-        payload["budget"]["max_experiments"] = parent_spec.budget.max_experiments
-        payload["budget"]["max_attempts"] = parent_spec.budget.max_attempts
+        payload["budget"]["max_experiments"] = None
+        payload["budget"]["max_attempts"] = None
     else:
         payload.pop("max_candidate_iterations", None)
     has_holdout = any(item.tier == "holdout" for item in proposal.protocol.tiers)
@@ -896,17 +893,14 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
         proposal.protocol.repeatability_runs, has_holdout=has_holdout,
         candidate_iterations=candidate_iterations or 1,
     )
-    if parent_spec.budget.max_evaluator_calls < required_evaluator_calls:
+    if not benchmark_time_only and parent_spec.budget.max_evaluator_calls < required_evaluator_calls:
         raise V2CampaignCLIError(
             "parent evaluator budget cannot fund the approved one-candidate lifecycle: "
             f"requires {required_evaluator_calls} calls for repeatability="
             f"{proposal.protocol.repeatability_runs}, has "
             f"{parent_spec.budget.max_evaluator_calls}"
         )
-    payload["budget"]["max_evaluator_calls"] = (
-        parent_spec.budget.max_evaluator_calls if benchmark_time_only
-        else required_evaluator_calls
-    )
+    payload["budget"]["max_evaluator_calls"] = None if benchmark_time_only else required_evaluator_calls
     if parent_spec.budget.max_model_tokens is not None:
         per_call = parent_spec.budget.max_model_tokens // parent_spec.budget.max_agent_calls
         payload["budget"]["max_model_tokens"] = child_calls * per_call
@@ -932,8 +926,9 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
         changed_scope=write_paths,
         resources=PivotResourceRequest(
             additional_agent_calls=child_calls,
-            additional_evaluator_calls=child.budget.max_evaluator_calls,
-            notes="Exact child limits are frozen in execution_plan.",
+            additional_evaluator_calls=0 if benchmark_time_only else child.budget.max_evaluator_calls,
+            notes=("Child resource usage is observational; campaign deadline is inherited."
+                   if benchmark_time_only else "Exact child limits are frozen in execution_plan."),
         ),
         execution_plan=plan,
     )
@@ -1026,8 +1021,12 @@ def _record_provider_call(database: Path, receipt: dict[str, Any]) -> None:
 def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: DurableWorkerQueue,
                                        campaign_id: str, published_root: Path,
                                        auth: ChatGPTPlanAuth, model: str, timeout_seconds: int,
-                                       remaining_calls: int,
+                                       remaining_calls: int | None,
                                        call_observer: Any,
+                                       dispatch_observer: Any = None,
+                                       dispatch_guard: Any = None,
+                                       http_invocation_observer: Any = None,
+                                       deadline_epoch: float | None = None,
                                        trusted_public_evidence_digests: tuple[str, ...] = ()) -> dict[str, Any]:
     """Recover proposal records and spend only the explicitly available verifier calls."""
     from .evaluator_verification import EvaluatorProtocolAuthority, EvaluatorVerificationAdapter
@@ -1055,6 +1054,12 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
         auth, approved_model=model, timeout_seconds=timeout_seconds,
         call_observer=call_observer,
     )
+    if dispatch_observer is not None and hasattr(verifier, "dispatch_observer"):
+        verifier.dispatch_observer = dispatch_observer
+    if dispatch_guard is not None and hasattr(verifier, "dispatch_guard"):
+        verifier.dispatch_guard = dispatch_guard
+    if http_invocation_observer is not None and hasattr(verifier, "http_invocation_observer"):
+        verifier.http_invocation_observer = http_invocation_observer
     results: list[dict[str, Any]] = []
     used_calls = 0
     for proposal in authority.pending_proposals(campaign_id):
@@ -1072,11 +1077,19 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
             results.append({"proposal_digest": proposal.proposal_digest,
                             "verifier_job_id": verifier_job_id, "status": job["state"]})
             continue
-        if used_calls >= remaining_calls:
+        if remaining_calls is not None and used_calls >= remaining_calls:
             results.append({"proposal_digest": proposal.proposal_digest,
                             "verifier_job_id": verifier_job_id,
                             "status": "AWAITING_OWNER_CALL_APPROVAL"})
             continue
+        if deadline_epoch is not None:
+            remaining_seconds = deadline_remaining_seconds(deadline_epoch)
+            if remaining_seconds < 1:
+                results.append({"proposal_digest": proposal.proposal_digest,
+                                "verifier_job_id": verifier_job_id,
+                                "status": "DEADLINE_REACHED"})
+                break
+            verifier.timeout_seconds = min(timeout_seconds, remaining_seconds)
         binding = job["request"].get("role_binding")
         manifest_authority = TeamManifestAuthority(queue.path)
         try:
@@ -1115,7 +1128,7 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
 
 
 def _remaining_researcher_calls(queue: DurableWorkerQueue, campaign_id: str,
-                                capacity: int) -> int:
+                                capacity: int | None) -> int | None:
     used = queue.conn.execute(
         "SELECT COALESCE(SUM(t.upper_bound),0) FROM team_role_call_jobs t "
         "JOIN worker_jobs j USING(job_id) "
@@ -1123,7 +1136,7 @@ def _remaining_researcher_calls(queue: DurableWorkerQueue, campaign_id: str,
         "AND t.job_id NOT IN (SELECT job_id FROM team_role_allocation_releases)",
         (campaign_id,),
     ).fetchone()[0]
-    return max(0, capacity - int(used))
+    return None if capacity is None else max(0, capacity - int(used))
 
 
 def _aggregate_reported_usage(call_history: list[dict[str, Any]]) -> dict[str, int | str] | str:
@@ -1144,8 +1157,8 @@ def _aggregate_reported_usage(call_history: list[dict[str, Any]]) -> dict[str, i
 
 
 def _model_token_budget_status(
-    call_history: list[dict[str, Any]], *, per_call_limit: int,
-    campaign_limit: int,
+    call_history: list[dict[str, Any]], *, per_call_limit: int | None,
+    campaign_limit: int | None,
 ) -> dict[str, Any]:
     """Report observed provider-token overruns, which SIWC cannot prevent before dispatch."""
     records = [item for item in call_history if item.get("dispatched")]
@@ -1157,9 +1170,12 @@ def _model_token_budget_status(
     known = bool(records) and all(type(value) is int and value >= 0 for value in token_counts)
     total = sum(token_counts) if known else None
     per_call_overrun = (
-        any(value > per_call_limit for value in token_counts) if known else None
+        any(value > per_call_limit for value in token_counts)
+        if known and per_call_limit is not None else None
     )
-    campaign_overrun = total > campaign_limit if total is not None else None
+    campaign_overrun = (
+        total > campaign_limit if total is not None and campaign_limit is not None else None
+    )
     breached = (per_call_overrun is True or campaign_overrun is True)
     return {
         "model_token_usage_known": known,
@@ -1202,7 +1218,20 @@ def _safe_failure_diagnostics(exc: Exception) -> list[dict[str, Any]]:
                  "message": str(exc)[:400]}]
     errors = getattr(exc, "errors", None)
     if not callable(errors):
-        return []
+        repo_root = Path(__file__).resolve().parents[2]
+        safe_frames = []
+        for frame in traceback.extract_tb(exc.__traceback__ or None)[-8:]:
+            try:
+                relative_file = Path(frame.filename).resolve().relative_to(repo_root).as_posix()
+            except (OSError, ValueError):
+                continue
+            safe_frames.append({
+                "file": relative_file[:240], "line": int(frame.lineno),
+                "function": str(frame.name)[:120],
+            })
+        return ([{"location": [], "type": "python_exception",
+                  "message": "exception message omitted", "frames": safe_frames}]
+                if safe_frames else [])
     try:
         records = errors(include_input=False, include_context=False, include_url=False)
     except TypeError:
@@ -1222,18 +1251,31 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
     benchmark_time_only = getattr(args, "benchmark_time_only", False)
     if not isinstance(benchmark_time_only, bool):
         raise V2CampaignCLIError("benchmark_time_only must be a boolean")
-    max_budget = 1000 if benchmark_time_only else 100
-    iteration_ceiling = 1000 if benchmark_time_only else 100
-    if (isinstance(args.max_agent_calls, bool) or not 4 <= args.max_agent_calls <= max_budget
+    approve_time_only_unlimited_calls = getattr(
+        args, "approve_time_only_unlimited_calls", False,
+    )
+    if not isinstance(approve_time_only_unlimited_calls, bool):
+        raise V2CampaignCLIError("approve_time_only_unlimited_calls must be a boolean")
+    if approve_time_only_unlimited_calls and not benchmark_time_only:
+        raise V2CampaignCLIError(
+            "unlimited call approval is only valid for the exact Time Only benchmark scope"
+        )
+    max_budget = 100 if not benchmark_time_only else None
+    iteration_ceiling = 100 if not benchmark_time_only else None
+    if ((not benchmark_time_only and (isinstance(args.max_agent_calls, bool)
+             or not 4 <= args.max_agent_calls <= max_budget))
             or isinstance(getattr(args, "max_evaluator_calls", 16), bool)
-            or not 1 <= getattr(args, "max_evaluator_calls", 16) <= 1000
-            or isinstance(args.max_model_tokens, bool) or not 1 <= args.max_model_tokens <= 100_000
+            or (not benchmark_time_only and not 1 <= getattr(args, "max_evaluator_calls", 16) <= 1000)
+            or (not benchmark_time_only and (isinstance(args.max_model_tokens, bool)
+                or not 1 <= args.max_model_tokens <= 100_000))
             or isinstance(getattr(args, "deadline_seconds", 3600), bool)
             or not 1 <= getattr(args, "deadline_seconds", 3600) <= 86_400
-            or isinstance(args.approve_up_to_calls, bool)
-            or not 0 <= args.approve_up_to_calls <= args.max_agent_calls
-            or isinstance(args.max_iterations, bool) or not 1 <= args.max_iterations <= iteration_ceiling
-            or isinstance(args.timeout_seconds, bool) or not 1 <= args.timeout_seconds <= 300
+            or (not benchmark_time_only and (isinstance(args.approve_up_to_calls, bool)
+                or not 0 <= args.approve_up_to_calls <= args.max_agent_calls))
+            or (not benchmark_time_only and (isinstance(args.max_iterations, bool)
+                or not 1 <= args.max_iterations <= iteration_ceiling))
+            or isinstance(args.timeout_seconds, bool)
+            or not 1 <= args.timeout_seconds <= (3600 if benchmark_time_only else 300)
             or (getattr(args, "task_deadline_epoch", None) is not None
                 and (isinstance(args.task_deadline_epoch, bool)
                      or not isinstance(args.task_deadline_epoch, (int, float))
@@ -1241,7 +1283,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                      or args.task_deadline_epoch <= time.time()))
             or not isinstance(args.model, str) or not args.model.strip() or len(args.model) > 200):
         raise V2CampaignCLIError("v2 call, token, or iteration bounds are invalid")
-    if args.approve_up_to_calls > args.max_agent_calls:
+    if not benchmark_time_only and args.approve_up_to_calls > args.max_agent_calls:
         raise V2CampaignCLIError("--approve-up-to-calls cannot exceed --max-agent-calls")
     repo = Path(args.repo).expanduser().resolve()
     if not repo.is_dir() or repo.is_symlink():
@@ -1312,11 +1354,11 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
         repo, goal, paths, max_agent_calls=args.max_agent_calls,
         max_model_tokens=args.max_model_tokens, model=args.model,
         max_evaluator_calls=getattr(args, "max_evaluator_calls", 16),
-        max_iterations=args.max_iterations,
+        max_iterations=(None if benchmark_time_only else args.max_iterations),
         max_candidate_iterations=(None if benchmark_time_only else
                                   getattr(args, "max_candidate_iterations", 1)),
         deadline_seconds=getattr(args, "deadline_seconds", 3600),
-        max_experiments=(1000 if benchmark_time_only else None),
+        max_experiments=None,
         optimization_write_paths=write_paths,
         evaluator_fixture_digest=fixture.content_digest() if fixture else None,
         benchmark_auto_pivot=benchmark_auto_pivot,
@@ -1363,21 +1405,20 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
 
     ledger = registry.budget_ledger()
     try:
-        root_caps = {
-            "agent_calls": args.max_agent_calls,
+        root_caps: dict[str, int | None] = {
+            "agent_calls": spec.budget.max_agent_calls,
             "evaluator_calls": spec.budget.max_evaluator_calls,
+            "evaluation_units": spec.budget.max_evaluation_units,
             "experiments": spec.budget.max_experiments,
             "attempts": spec.budget.max_attempts,
-            "model_tokens": args.max_agent_calls * args.max_model_tokens,
+            "model_tokens": spec.budget.max_model_tokens,
         }
-        if spec.budget.max_evaluation_units is not None:
-            root_caps["evaluation_units"] = spec.budget.max_evaluation_units
         ledger.create_root(entry.campaign_id, root_caps)
     finally:
         ledger.close()
 
     graph = GraphRepository.open(str(database), campaign_id=entry.campaign_id)
-    queue = registry.worker_queue()
+    queue = registry.worker_queue(recover=True)
     try:
         if not graph.scheduling_snapshot()["nodes"]:
             graph.mutate({
@@ -1394,7 +1435,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             state_root=state_root, role_registry=roles,
             trusted_artifact_digests=((fixture.content_digest(),) if fixture else ()),
         )
-        if args.approve_up_to_calls == 0:
+        if args.approve_up_to_calls == 0 and not approve_time_only_unlimited_calls:
             return {
                 "status": "READY_FOR_OWNER_APPROVAL", "mode": "EXPLORATION",
                 "profile": "FULL", "campaign_id": entry.campaign_id,
@@ -1419,6 +1460,40 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             call_history.append(recorded)
             _record_provider_call(database, recorded)
 
+        def observe_dispatch(role_id: str, deadline: float | None = None):
+            def record(receipt: dict[str, Any]) -> None:
+                recorded = {"attempt_id": attempt_id, "role_id": role_id, **receipt}
+                active_deadline = (runtime.adapter.campaign_deadline_epoch
+                                   if deadline is None else deadline)
+                try:
+                    record_provider_dispatch(
+                        database, recorded, deadline_epoch=active_deadline,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2CampaignCLIError(str(exc)) from exc
+            return record
+
+        def guard_dispatch(deadline: float | None = None) -> None:
+            active_deadline = (runtime.adapter.campaign_deadline_epoch
+                               if deadline is None else deadline)
+            try:
+                check_provider_dispatch_deadline(active_deadline)
+            except ProviderDispatchDeadlineExpired as exc:
+                raise V2CampaignCLIError(str(exc)) from exc
+
+        def observe_http_invocation(role_id: str, deadline: float | None = None):
+            def record(event: dict[str, Any]) -> None:
+                recorded = {"attempt_id": attempt_id, "role_id": role_id, **event}
+                active_deadline = (runtime.adapter.campaign_deadline_epoch
+                                   if deadline is None else deadline)
+                try:
+                    record_local_http_invocation(
+                        database, recorded, deadline_epoch=active_deadline,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2CampaignCLIError(str(exc)) from exc
+            return record
+
         # Core inserts this exact registered catalog after reading the frozen
         # Board Games task config; it is not worker-selected data.
         researcher = ChatGPTPlanResearcher(
@@ -1429,6 +1504,12 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 require_protocol_intent=fixture is not None,
             ),
         )
+        if hasattr(researcher, "dispatch_observer"):
+            researcher.dispatch_observer = observe_dispatch("researcher")
+        if hasattr(researcher, "dispatch_guard"):
+            researcher.dispatch_guard = guard_dispatch
+        if hasattr(researcher, "http_invocation_observer"):
+            researcher.http_invocation_observer = observe_http_invocation("researcher")
         try:
             researcher.check_model()
         except SIWCError as exc:
@@ -1446,22 +1527,34 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 published_root=state_root / "rpdi05" / "published", auth=auth,
                 trusted_public_evidence_digests=trusted_public_evidence_digests,
                 model=args.model, timeout_seconds=args.timeout_seconds,
-                remaining_calls=args.approve_up_to_calls,
+                remaining_calls=None if benchmark_time_only else args.approve_up_to_calls,
                 call_observer=lambda receipt: observe_call("independent_verifier", receipt),
+                dispatch_observer=observe_dispatch(
+                    "independent_verifier", runtime.adapter.campaign_deadline_epoch,
+                ),
+                dispatch_guard=lambda: guard_dispatch(runtime.adapter.campaign_deadline_epoch),
+                http_invocation_observer=observe_http_invocation(
+                    "independent_verifier", runtime.adapter.campaign_deadline_epoch,
+                ),
+                deadline_epoch=runtime.adapter.campaign_deadline_epoch,
             )
             verifier_calls += int(reviews_before["calls_used"])
-            remaining_approved = max(0, args.approve_up_to_calls - verifier_calls)
+            remaining_approved = (None if benchmark_time_only else
+                                  max(0, args.approve_up_to_calls - verifier_calls))
             researcher_capacity = _remaining_researcher_calls(
-                queue, entry.campaign_id, args.max_agent_calls - 1,
+                queue, entry.campaign_id,
+                None if benchmark_time_only else args.max_agent_calls - 1,
             )
             protocol_gate_closed = bool(
                 reviews_before["pending_proposal_digests"]
                 or (fixture is not None and reviews_before["approved_protocols"])
             )
-            iterations = (0 if protocol_gate_closed else min(
-                args.max_iterations, remaining_approved, researcher_capacity,
+            iterations = (0 if protocol_gate_closed else (
+                None if benchmark_time_only else min(
+                    args.max_iterations, remaining_approved, researcher_capacity,
+                )
             ))
-            if iterations:
+            if iterations is None or iterations > 0:
                 result = runtime.run_campaign(
                     visible_paths=paths, invoke=make_researcher_invoke(
                         researcher,
@@ -1495,8 +1588,17 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 published_root=state_root / "rpdi05" / "published", auth=auth,
                 trusted_public_evidence_digests=trusted_public_evidence_digests,
                 model=args.model, timeout_seconds=args.timeout_seconds,
-                remaining_calls=max(0, args.approve_up_to_calls - verifier_calls - researcher_calls),
+                remaining_calls=(None if benchmark_time_only else
+                    max(0, args.approve_up_to_calls - verifier_calls - researcher_calls)),
                 call_observer=lambda receipt: observe_call("independent_verifier", receipt),
+                dispatch_observer=observe_dispatch(
+                    "independent_verifier", runtime.adapter.campaign_deadline_epoch,
+                ),
+                dispatch_guard=lambda: guard_dispatch(runtime.adapter.campaign_deadline_epoch),
+                http_invocation_observer=observe_http_invocation(
+                    "independent_verifier", runtime.adapter.campaign_deadline_epoch,
+                ),
+                deadline_epoch=runtime.adapter.campaign_deadline_epoch,
             )
             result["protocol_reviews"] = reviews_after["reviews"]
             result["pending_protocol_proposals"] = reviews_after["pending_proposal_digests"]
@@ -1533,8 +1635,9 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 result["status"] = "BENCHMARK_AUTO_CHILD_CREATED"
         except Exception as exc:
             token_budget = _model_token_budget_status(
-                call_history, per_call_limit=args.max_model_tokens,
-                campaign_limit=int(spec.budget.max_model_tokens or 0),
+                call_history,
+                per_call_limit=None if benchmark_time_only else args.max_model_tokens,
+                campaign_limit=spec.budget.max_model_tokens,
             )
             report = {
                 "attempt_id": attempt_id, "campaign_id": entry.campaign_id,
@@ -1555,8 +1658,9 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 "live_model_called": bool(report["request_history"]),
             }
         token_budget = _model_token_budget_status(
-            call_history, per_call_limit=args.max_model_tokens,
-            campaign_limit=int(spec.budget.max_model_tokens or 0),
+            call_history,
+            per_call_limit=None if benchmark_time_only else args.max_model_tokens,
+            campaign_limit=spec.budget.max_model_tokens,
         )
         if token_budget["budget_breached"]:
             result["status"] = "BUDGET_BREACHED"

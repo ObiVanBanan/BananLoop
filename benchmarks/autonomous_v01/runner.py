@@ -9,8 +9,9 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import json
 import inspect
+import io
+import json
 import os
 import random
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +43,72 @@ from benchmarks.autonomous_v01.arm_watchdog import (
 
 CATALOGUE = Path(__file__).with_name("task-catalogue.json")
 SOURCE_ACCESS_DECLARATION = Path(__file__).with_name("source-access-declaration.json")
+
+
+def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str]]:
+    """Inventory candidate output without following symlinks.
+
+    Shared by artifact production and read-only provenance diagnosis so both
+    agree on the complete regular-file set and safety limits.
+    """
+    root = Path(root)
+    # A missing output directory means the worker produced no deliverable. Keep
+    # that distinct from an unsafe root (symlink/non-directory), which remains
+    # an invalid archive input.
+    if not root.exists() and not root.is_symlink():
+        return [], []
+    if root.is_symlink() or not root.is_dir():
+        return [], ["output_root_missing_or_unsafe"]
+    files: list[tuple[Path, str]] = []
+    violations: list[str] = []
+    entries_seen = 0
+    total_bytes = 0
+
+    def visit(directory: Path) -> None:
+        nonlocal entries_seen, total_bytes
+        try:
+            entries = sorted(os.scandir(directory), key=lambda item: item.name)
+        except OSError:
+            violations.append(f"unreadable_directory:{directory.relative_to(root).as_posix()}")
+            return
+        for entry in entries:
+            entries_seen += 1
+            rel = Path(entry.path).relative_to(root).as_posix()
+            if entries_seen > 256:
+                violations.append("too_many_output_entries")
+                return
+            if "\\" in rel:
+                violations.append(f"unsafe_path:{rel}")
+                continue
+            try:
+                metadata = entry.stat(follow_symlinks=False)
+            except OSError:
+                violations.append(f"unreadable:{rel}")
+                continue
+            if stat.S_ISLNK(metadata.st_mode) or _is_windows_reparse_point(metadata):
+                violations.append(f"symlink:{rel}")
+            elif stat.S_ISDIR(metadata.st_mode):
+                visit(Path(entry.path))
+            elif not _is_regular_single_link_file(metadata):
+                violations.append(f"nonregular_or_hardlinked:{rel}")
+            elif metadata.st_size > 64_000_000 or total_bytes + metadata.st_size > 128_000_000:
+                violations.append(f"oversized:{rel}")
+            else:
+                files.append((Path(entry.path), rel))
+                total_bytes += metadata.st_size
+
+    visit(root)
+    return files, violations
+
+
+def _is_windows_reparse_point(metadata: os.stat_result) -> bool:
+    """Treat Windows junctions and other reparse entries as links."""
+    attributes = getattr(metadata, "st_file_attributes", 0)
+    return bool(attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _is_regular_single_link_file(metadata: os.stat_result) -> bool:
+    return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 HARBOR_BINARY = Path("/home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor")
 EXPECTED_TASK_COUNT = 12
 TASK_IDS = (
@@ -174,6 +242,27 @@ def _read_protocol_review_attestation(descriptor: dict[str, Any]) -> bytes | Non
     return raw
 
 
+def _validate_fixture_runtime_sources(adapter_id: str, fixture: dict[str, Any]) -> None:
+    """Reject pinned fixtures whose bundled runtime code is stale for this checkout."""
+    if adapter_id != "sketched-newton-public-v1":
+        return
+    from benchmarks.autoresearchexam.sketched_newton_runner import _RUNTIME_FILES
+
+    try:
+        encoded = fixture["evaluator_bundle_base64"]
+        if not isinstance(encoded, str):
+            raise ValueError
+        bundle = base64.b64decode(encoded, validate=True)
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            for name, source_path in _RUNTIME_FILES.items():
+                if archive.read(name) != source_path.read_bytes():
+                    raise ValueError
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        raise ValueError(
+            "evaluator fixture bundle runtime sources differ from this checkout; rebuild the fixture",
+        ) from None
+
+
 def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, Any]]) -> list[str]:
     """Verify per-task source, fixture, overlay, and launch pins without running them."""
     from benchmarks.autoresearchexam.prepare_safe_harbor_task import validate_local_public_dev_overlay
@@ -214,6 +303,7 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
             if (not fixture.is_file() or fixture.is_symlink()
                     or hashlib.sha256(fixture.read_bytes()).hexdigest() != descriptor.get("fixture_sha256")):
                 raise ValueError("evaluator fixture is missing or its SHA differs from descriptor")
+            _validate_fixture_runtime_sources(adapter.get("adapter_id", ""), read_json(fixture))
             if (not overlay.is_dir() or not overlay_task.is_file() or overlay_task.is_symlink()
                     or hashlib.sha256(overlay_task.read_bytes()).hexdigest()
                     != descriptor.get("overlay_task_sha256")):
@@ -250,6 +340,8 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
                 if (not isinstance(builder, list) or not builder
                         or any(not isinstance(item, str) or not item for item in builder)):
                     raise ValueError("task-specific Harbor child config builder is missing")
+                if not any("{overlay}" in item for item in builder):
+                    raise ValueError("task-specific Harbor config builder must consume the arm-scoped overlay")
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
             blockers.append(f"{task_id}: invalid task runtime descriptor: {exc}")
     return blockers
@@ -261,19 +353,70 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
     now = time.time() if now_epoch is None else now_epoch
     if not isinstance(binding, dict) or not isinstance(pivot, dict):
         return False
+    def within_benchmark_ceiling(value: Any) -> bool:
+        # Time Only deliberately inherits no call quota; the immutable arm
+        # deadline remains the stopping boundary. Finite caps stay bounded.
+        return value is None or (type(value) is int and 0 <= value <= 1000)
+
     if (pivot.get("status") != "BENCHMARK_AUTO_CHILD_CREATED"
             or pivot.get("benchmark_binding") != binding
             or pivot.get("benchmark_binding_sha256") != canonical_sha(binding)
             or pivot.get("inherited_deadline_epoch") != arm_deadline_epoch
             or now >= arm_deadline_epoch
             or pivot.get("child_candidate_iteration_cap") is not None
-            or pivot.get("child_agent_call_ceiling", 0) > 1000
-            or pivot.get("child_evaluator_call_ceiling", 0) > 1000
+            or not within_benchmark_ceiling(pivot.get("child_agent_call_ceiling", 0))
+            or not within_benchmark_ceiling(pivot.get("child_evaluator_call_ceiling", 0))
             or pivot.get("changed_paths") != [binding.get("candidate_path")]
             or not pivot.get("child_campaign_id")
             or pivot.get("pivot_authorization") != "FROZEN_BENCHMARK_FULL_AUTO_SCOPE"):
         return False
     return True
+
+
+def shortest_ci_timeout_guidance() -> str:
+    """Reject shortest-CI protocols without enough budget for the full DEV panel."""
+    return (
+        " The pinned shortest-CI DEV aggregate evaluates 24 settings × 32 "
+        "replications = 768 candidate subprocess calls, each allowed up to 2 seconds "
+        "(1536 seconds serially before overhead). This task cannot support a safe "
+        "full-cycle timeout within a 600-second campaign; protocol review must reject "
+        "it as infeasible. The 1536-second floor excludes process startup, panel "
+        "generation, and aggregate work, and the pinned backend supplies no finite "
+        "upper bound for that overhead; a larger budget is not proof of safe completion. "
+        "Do not claim a 300-second wall timeout is safe, raise the "
+        "evaluator timeout beyond the arm deadline, or reduce the per-candidate timeout "
+        "to pass protocol review."
+    )
+
+
+def sketched_newton_timeout_guidance() -> str:
+    """Keep the candidate-run cap distinct from evaluator wall time."""
+    return (
+        " Set evaluator timeout_seconds=120 and repeatability_runs=1 for the single "
+        "sketched-Newton DEV evaluation. The adapter applies the task's 90-second "
+        "candidate-run cap (min(90, evaluator timeout)) inside that evaluator wall "
+        "timeout; these are distinct limits, so keep the protocol wall timeout at 120. "
+        "The frozen public "
+        "baseline completed in 21.734 seconds on this host. This is the evaluator "
+        "wall timeout, while the shared campaign deadline remains authoritative and "
+        "clips any remaining evaluator time."
+    )
+
+
+def sketched_newton_hypothesis_guidance() -> str:
+    """Provide a measured public-DEV hypothesis lead without claiming a result."""
+    return (
+        " A separate, temporary public-DEV feasibility prototype (not this campaign, "
+        "not a model-authored candidate, and not Champion evidence) scored -0.382543549852931 "
+        "against the recorded source baseline -1.0 on one fixed 300,000-step DEV panel. "
+        "It used the task's documented record keys g and H, accumulated the final 20% of "
+        "the stream online, and tried a half-sandwich covariance estimate. Treat this only "
+        "as a falsifiable hypothesis lead: inspect the public instruction and source yourself, "
+        "make and explain an independent model-authored candidate edit, and rely only on this "
+        "campaign's own frozen DEV evaluator and independent Integration Verifier receipts "
+        "for any score or Champion decision. Do not copy the prototype score into campaign "
+        "evidence or claim that it proves a general improvement."
+    )
 
 
 def _implementation_gates() -> dict[str, bool]:
@@ -522,15 +665,29 @@ class UsageLedger:
                 stats["unknown_usage_events"] += int(unknown)
                 summary["unknown_usage_events"] += int(unknown)
                 continue
+            unknown_event = event.get("usage_unknown") is True
             for key in ("input_tokens", "output_tokens"):
                 value = usage.get(key)
                 if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                     stats[key] += value
                     summary[key] += value
                 else:
-                    stats["unknown_usage_events"] += 1
-                    summary["unknown_usage_events"] += 1
+                    unknown_event = True
+            if unknown_event:
+                stats["unknown_usage_events"] += 1
+                summary["unknown_usage_events"] += 1
         return summary
+
+
+def _exploration_usage_observation(report: dict[str, Any], dispatched_calls: int
+                                  ) -> tuple[dict[str, Any] | None, bool]:
+    """Return usage and whether it is unknown, using explicit no-call evidence."""
+    usage = report.get("usage")
+    if isinstance(usage, dict):
+        return usage, False
+    if dispatched_calls == 0 and report.get("live_model_called") is False:
+        return {"input_tokens": 0, "output_tokens": 0}, False
+    return None, True
 
 
 @dataclass(frozen=True)
@@ -1083,25 +1240,16 @@ class CodexDirectBackend:
         target.mkdir(mode=0o700)
         entry_exists = False
         files: list[dict[str, Any]] = []
-        violations: list[str] = []
+        source_files, violations = inventory_output_files(output_dir)
         total_bytes = 0
-        source_files = sorted(output_dir.rglob("*")) if output_dir.is_dir() else []
-        if len(source_files) > 256:
-            violations.append("too_many_output_entries")
-            source_files = source_files[:256]
-        for path in source_files:
-            if path.is_dir() and not path.is_symlink():
-                continue
-            rel = path.relative_to(output_dir)
-            if path.is_symlink():
-                violations.append(f"symlink:{rel.as_posix()}")
-                continue
+        for path, relative_path in source_files:
+            rel = Path(relative_path)
             try:
                 metadata = path.stat(follow_symlinks=False)
             except OSError:
                 violations.append(f"unreadable:{rel.as_posix()}")
                 continue
-            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            if not _is_regular_single_link_file(metadata):
                 violations.append(f"nonregular_or_hardlinked:{rel.as_posix()}")
                 continue
             if metadata.st_size > 64_000_000 or total_bytes + metadata.st_size > 128_000_000:
@@ -1131,28 +1279,43 @@ class CodexDirectBackend:
                 "files": files, "violations": violations, "total_bytes": total_bytes}
 
 
-def _verified_champion_from_state(child_root: Path, child_id: str) -> str | None:
-    """Read a durable promotion linked to its exact PASS receipt."""
-    database = child_root / "campaign.sqlite3"
-    if not database.is_file() or database.is_symlink():
-        return None
+def _verified_champion_from_state(child_root: Path, child_id: str,
+                                  *, diagnostics: dict[str, Any] | None = None) -> str | None:
+    """Compatibility wrapper for the read-only external recovery contract."""
+    from .champion_recovery import ChampionRecoveryError, resolve_champion
+
     try:
-        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=1)) as conn:
-            row = conn.execute(
-                """SELECT state.snapshot_id FROM champion_state state
-                   JOIN champion_promotion_history history
-                     ON history.campaign_id=state.campaign_id AND history.revision=state.revision
-                    AND history.promoted_snapshot_id=state.snapshot_id
-                   JOIN evaluator_integration_receipts receipt
-                     ON receipt.receipt_digest=history.integration_receipt_digest
-                    AND receipt.campaign_id=state.campaign_id
-                    AND receipt.candidate_snapshot_id=state.snapshot_id AND receipt.decision='PASS'
-                   WHERE state.id=1 AND state.campaign_id=?""",
-                (child_id,),
-            ).fetchone()
-    except sqlite3.Error:
+        snapshot, _outcome = resolve_champion(child_root, child_id, diagnostics=diagnostics)
+        return snapshot
+    except ChampionRecoveryError as exc:
+        if diagnostics is not None:
+            diagnostics.setdefault("lookup", "RECOVERY_FAILED")
+            diagnostics["error"] = str(exc)
         return None
-    return row[0] if row else None
+
+
+def _copy_arm_scoped_harbor_task(overlay: Path, arm_root: Path, arm_id: str,
+                                 expected_task_sha256: str) -> Path:
+    """Copy the pinned Harbor task under a basename that scopes Compose labels."""
+    from benchmarks.autonomous_v01.harbor_cleanup import arm_project_prefix
+
+    if overlay.is_symlink() or not overlay.is_dir():
+        raise ValueError("Harbor task overlay must be a real directory")
+    source_task = overlay / "task.toml"
+    if (source_task.is_symlink() or not source_task.is_file()
+            or hashlib.sha256(source_task.read_bytes()).hexdigest() != expected_task_sha256):
+        raise ValueError("Harbor task overlay does not match its frozen digest")
+    destination = arm_root / "harbor-task" / arm_project_prefix(arm_id)
+    if destination.exists() or destination.is_symlink():
+        raise ValueError("arm-scoped Harbor task directory already exists")
+    destination.parent.mkdir(mode=0o700)
+    shutil.copytree(overlay, destination, symlinks=True)
+    copied_task = destination / "task.toml"
+    if (destination.is_symlink() or not destination.is_dir()
+            or copied_task.is_symlink() or not copied_task.is_file()
+            or hashlib.sha256(copied_task.read_bytes()).hexdigest() != expected_task_sha256):
+        raise ValueError("arm-scoped Harbor task copy failed integrity verification")
+    return destination
 
 
 class BananLoopFullBackend:
@@ -1167,7 +1330,9 @@ class BananLoopFullBackend:
     def __init__(self, *, initial_repo: Path, base_sha: str, runtime_root: Path,
                  state_root: Path, jobs_root: Path, manifest_sha256: str,
                  model: str = "gpt-6-luna", harbor_binary: Path = HARBOR_BINARY,
-                 python_binary: str = sys.executable, docker_binary: str = "docker"):
+                 python_binary: str = sys.executable, docker_binary: str = "docker",
+                 approve_up_to_calls: int = 0,
+                 t2_transport_interruption: bool = False):
         self.initial_repo = initial_repo.expanduser().resolve(strict=True)
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True)
@@ -1178,6 +1343,17 @@ class BananLoopFullBackend:
         self.harbor_binary = harbor_binary
         self.python_binary = python_binary
         self.docker_binary = docker_binary
+        if (isinstance(approve_up_to_calls, bool) or not isinstance(approve_up_to_calls, int)
+                or not 0 <= approve_up_to_calls <= 100):
+            raise ValueError("approve_up_to_calls must be an integer from 0 to 100")
+        self.approve_up_to_calls = approve_up_to_calls
+        if not isinstance(t2_transport_interruption, bool):
+            raise ValueError("t2_transport_interruption must be a boolean")
+        if t2_transport_interruption and (
+                os.environ.get("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT")
+                != "I_APPROVE_ONE_REAL_REQUEST" or os.environ.get("OPENAI_API_KEY")):
+            raise ValueError("T2 mode requires the explicit public subscription opt-in")
+        self.t2_transport_interruption = t2_transport_interruption
         if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
             raise ValueError("BananLoop Full backend requires the frozen series manifest SHA")
 
@@ -1223,6 +1399,10 @@ class BananLoopFullBackend:
         if not isinstance(value, dict) or value.get("task_id") != task_id:
             raise ValueError(f"Full runtime descriptor task identity differs for {task_id}")
         return value
+
+    def _exploration_approval_args(self) -> list[str]:
+        """Preserve the campaign's explicit initial Explorer call approval."""
+        return ["--approve-up-to-calls", str(self.approve_up_to_calls)]
 
     @staticmethod
     def _fill(value: Any, replacements: dict[str, str]) -> Any:
@@ -1362,6 +1542,17 @@ class BananLoopFullBackend:
                 or runtime.get("overlay_task_sha256") != hashlib.sha256(
                     (overlay_path / "task.toml").read_bytes()).hexdigest()):
             return terminal("FAILED_SAFE_OVERLAY_PIN")
+        # Harbor's DockerEnvironment names Compose projects from the task
+        # directory. Give each arm a distinct task basename so Compose applies
+        # an arm-scoped project label at resource creation (including when
+        # Harbor is killed before it writes a trial config or final report).
+        try:
+            scoped_overlay = _copy_arm_scoped_harbor_task(
+                overlay_path, arm_root, arm_id, runtime["overlay_task_sha256"],
+            )
+        except (OSError, ValueError, shutil.Error):
+            return terminal("FAILED_SAFE_OVERLAY_PIN")
+        overlay_path = scoped_overlay
         local_instruction = ".benchmark-task-instruction.md"
         local_attestation = ".benchmark-protocol-review-attestation.json"
         overlay_files = [local_instruction]
@@ -1470,38 +1661,42 @@ class BananLoopFullBackend:
         }.get(adapter["adapter_id"])
         if repeatability is not None:
             goal += f" The pinned public protocol requires repeatability_runs={repeatability}."
-        goal += (" The final comparison uses the same frozen public DEV scorer, task data and "
-                 "image for BananLoop Full and the archived Codex Direct candidates. "
-                 "Evidence is limited to public DEV.")
+        goal += (" This protocol defines a single-system public DEV measurement for this arm; "
+                 "it does not report a comparative outcome. Before any Champion promotion, "
+                 "Core measures the frozen source and each candidate with the same approved "
+                 "DEV evaluator and requires matching digest-bound DEV receipts and metric "
+                 "evidence from Integration Verifier. Any paired Codex comparison is a "
+                 "separate owner-side evaluation. "
+                 "No archived Codex candidate, comparative equivalence, or blind score "
+                 "is established by this protocol.")
         if adapter["adapter_id"] == "carps-public-v1":
             goal += (" Set timeout_seconds=300 for the CARPS protocol. The eight Docker "
                      "evaluations share a 180-second panel budget, with remaining time for cleanup.")
+        if adapter["adapter_id"] == "shortest-ci-public-v1":
+            goal += shortest_ci_timeout_guidance()
+        if adapter["adapter_id"] == "sketched-newton-public-v1":
+            goal += sketched_newton_timeout_guidance()
         if adapter["adapter_id"] == "cpu-llm-public-v1":
             goal += (" Set timeout_seconds=1800 for CPU LLM DEV. One evaluator run includes "
                      "both pinned timing draws, their median speedup and the 99% token-agreement "
                      "check on each draw. Outer repeats compare result digests exactly, so "
                      "the protocol must keep repeatability_runs=1 for this timing aggregate.")
         if adapter["adapter_id"] == "imputation-public-v2":
-            evidence_path = ROOT / "benchmarks/autoresearchexam/imputation-public-dev-image-evidence.json"
-            evidence = read_json(evidence_path)
-            if evidence["image_id"] != task["public_dev_image_id"]:
-                raise ValueError("imputation DEV image evidence does not match the catalogue")
-            goal += (" Set timeout_seconds=1500 and repeatability_runs=1 for the public "
-                     "imputation aggregate. The 42 cells can each take up to 30 seconds. "
-                     "The Harbor callback passes the approved protocol timeout or the remaining "
-                     "campaign time, whichever is shorter, to the Docker DEV runner. "
-                     "The local image audit compared every /app file byte-for-byte with the "
-                     "public environment/app build inputs. The runner uses only the six "
-                     "data/dev NPZ files and their manifest. The audit measured these hashes: "
-                     + json.dumps(evidence, sort_keys=True, separators=(",", ":")))
+            goal += (" Use timeout_seconds=1500 as the protocol's per-evaluation ceiling "
+                     "and repeatability_runs=1 for the 42-cell public imputation aggregate. "
+                     "The absolute arm deadline is unchanged and the actual Docker DEV "
+                     "runner is bounded by the remaining campaign time. The ceiling is "
+                     "not an expected duration or a grant of additional time. "
+                     "Assess local image identity and public file evidence from pinned review "
+                     "material, not from claims in this goal.")
         if adapter["adapter_id"] == "sopcc-public-v1":
             goal += " The pinned SOPCC protocol requires timeout_seconds=3600."
         if adapter.get("adapter_id") == "sketched-newton-public-v1":
-            goal += (" The pinned public DEV scorer requires timeout_seconds=1200 and "
-                     "repeatability_runs=1; its score is task_score, MAXIMIZE, MEAN. "
+            goal += (" Its score is task_score, MAXIMIZE, MEAN. "
                      "The bundle includes the Codex Direct public_dev_cli.py and Full backend "
                      "source, so the reviewer can inspect their shared DEV scoring path. "
                      "This is a public DEV diagnostic and does not claim independent holdout.")
+            goal += sketched_newton_hypothesis_guidance()
         remaining_seconds = max(1, min(3600, int(remaining_time())))
         explore_command = [
             self.python_binary, "-m", "bananloop.cli", "v2", "explore",
@@ -1509,12 +1704,12 @@ class BananLoopFullBackend:
             "--read-path", candidate_path, "--read-path", local_instruction,
             "--optimization-write-path", candidate_path,
             "--benchmark-auto-pivot", "--benchmark-time-only",
+            "--approve-time-only-unlimited-calls",
             "--evaluator-fixture", str(fixture_path), "--model", self.model,
-            "--max-agent-calls", "1000", "--max-evaluator-calls", "1000",
-            "--max-model-tokens", "100000", "--max-iterations", "1000",
             "--deadline-seconds", str(remaining_seconds),
             "--task-deadline-epoch", str(deadline_epoch),
-            "--approve-up-to-calls", "1000", "--timeout-seconds", "120",
+            "--timeout-seconds", "3600",
+            *self._exploration_approval_args(),
         ]
         if attestation is not None:
             explore_command.extend(["--protocol-review-attestation", local_attestation])
@@ -1538,12 +1733,11 @@ class BananLoopFullBackend:
         observed_calls = (sum(bool(item.get("dispatched")) for item in request_history
                               if isinstance(item, dict))
                           if isinstance(request_history, list) else 0)
-        observed_usage = explore_report.get("usage")
-        usage_unknown = not isinstance(observed_usage, dict)
+        observed_usage, usage_unknown = _exploration_usage_observation(explore_report, observed_calls)
         usage.record(arm_id, "bananloop_full_exploration", {
             "model_turns_observed": observed_calls,
-            "usage": observed_usage if isinstance(observed_usage, dict) else None,
-            "usage_unknown": not isinstance(observed_usage, dict),
+            "usage": observed_usage,
+            "usage_unknown": usage_unknown,
         })
         if explore_status != "COMPLETED":
             return terminal(
@@ -1587,6 +1781,9 @@ class BananLoopFullBackend:
                 if (not isinstance(template, list) or not template
                         or any(not isinstance(item, str) for item in template)):
                     raise ValueError("task runtime has no frozen child configuration builder")
+                if not any("{overlay}" in item for item in template):
+                    return terminal("CHILD_CONFIGURATION_FAILED",
+                                    error_type="ArmScopedHarborOverlayUnavailable")
                 replacements = {
                     "python": self.python_binary, "repo": str(repo),
                     "state_dir": str(state_dir), "campaign_id": pivot["child_campaign_id"],
@@ -1625,7 +1822,18 @@ class BananLoopFullBackend:
                 raise ValueError("child configuration escaped the preparation directory")
             bl_config = read_json(bl_config_path)
             harbor_config = read_json(harbor_config_path)
+            harbor_tasks = harbor_config.get("tasks")
+            if (not isinstance(harbor_tasks, list)
+                    or not any(isinstance(item, dict) and item.get("path") == str(overlay_path)
+                               for item in harbor_tasks)):
+                raise ValueError("Harbor job does not consume the arm-scoped task overlay")
             bl_config["deadline_epoch"] = deadline_epoch
+            if bl_config.get("benchmark_time_only") is True:
+                bl_config["deadline_cleanup_handoff"] = True
+            if self.t2_transport_interruption:
+                if bl_config.get("benchmark_time_only") is not True:
+                    raise ValueError("T2 requires the normal public DEV Time Only child")
+                bl_config["test_only_t2_promotion_handoff"] = True
             bl_config["time_limit_seconds"] = max(1, min(3600, int(remaining)))
             bl_config["repo"] = str(repo)
             bl_config["state_dir"] = str(state_dir)
@@ -1666,20 +1874,44 @@ class BananLoopFullBackend:
                     or any(type(raw_usage.get(key)) is not int
                            for key in ("input_tokens", "output_tokens"))
                 )
+                usage_summary = bridge_receipt.get("usage_summary")
+                if isinstance(usage_summary, dict):
+                    known = usage_summary.get("known_usage")
+                    if isinstance(known, dict):
+                        raw_usage = known
+                    optimization_usage_unknown = (
+                        optimization_usage_unknown or usage_summary.get("complete") is not True
+                    )
                 usage.record(arm_id, "bananloop_full_optimization", {
                     "model_turns_observed": optimization_calls,
                     "usage": raw_usage if isinstance(raw_usage, dict) else None,
                     "usage_unknown": optimization_usage_unknown,
+                    **({"provider_usage_summary": usage_summary}
+                       if isinstance(usage_summary, dict) else {}),
                 })
                 usage_unknown = usage_unknown or optimization_usage_unknown
                 if bridge_receipt.get("bananloop_status") == "DEADLINE_EXCEEDED":
                     status = "TIMED_OUT"
+                elif (isinstance(bridge_receipt.get("bananloop_status"), str)
+                      and bridge_receipt["bananloop_status"].startswith("T2_")):
+                    status = bridge_receipt["bananloop_status"]
                 elif bridge_receipt.get("model_calls") == 1000 or bridge_receipt.get("bananloop_status") in {
                     "LIMIT_EXHAUSTED", "STEP_LIMIT", "ITERATION_LIMIT",
                 }:
                     status = "LIMIT_EXHAUSTED"
                 elif bridge_receipt.get("public_submission_unknown"):
                     status = "INTERRUPTED_UNKNOWN"
+                elif bridge_receipt.get("bananloop_status") == "DEADLINE_DRAINING":
+                    return {
+                        "status": "DEADLINE_DRAINING", "deadline_epoch": deadline_epoch,
+                        "exploration_status": explore_report.get("status"),
+                        "child_campaign_id": pivot["child_campaign_id"],
+                        "harbor_bridge_receipt": bridge_receipt,
+                        "model_turns_observed": observed_calls + optimization_calls,
+                        "usage_unknown": usage_unknown,
+                    }
+                elif bridge_receipt.get("bananloop_status") in {"DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION"}:
+                    status = bridge_receipt["bananloop_status"]
                 elif bridge_receipt.get("bananloop_status") == "RUN_FAILED":
                     status = "OPTIMIZATION_FAILED"
         else:
@@ -1692,6 +1924,8 @@ class BananLoopFullBackend:
         child_root = state_dir / "campaigns" / child_id
         completed_child = bool(bridge_receipt and bridge_receipt.get("bananloop_status") == "ALL_NODES_COMPLETE")
         champion = None
+        recovery_outcome = None
+        champion_diagnostics: dict[str, Any] = {}
         if completed_child:
             from bananloop.v2_optimization_cli import _saved_completed_run_report
 
@@ -1702,38 +1936,109 @@ class BananLoopFullBackend:
             if (not isinstance(champion, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", champion)
                     or report["baseline_candidate_delta"]["candidate_snapshot_id"] != champion):
                 return terminal("VERIFIED_CANDIDATE_ID_INVALID", harbor_bridge_receipt=bridge_receipt)
-        elif status in {"TIMED_OUT", "OPTIMIZATION_FAILED", "INTERRUPTED_UNKNOWN", "LIMIT_EXHAUSTED"}:
-            champion = _verified_champion_from_state(child_root, child_id)
+        elif status != "COMPLETED":
+            from .champion_recovery import ChampionRecoveryError, resolve_champion
+
+            try:
+                champion, recovery_outcome = resolve_champion(
+                    child_root, child_id, diagnostics=champion_diagnostics,
+                )
+            except ChampionRecoveryError as exc:
+                champion_diagnostics.update(lookup="RECOVERY_FAILED", error=str(exc))
+                return terminal("CHAMPION_RECOVERY_FAILED", harbor_bridge_receipt=bridge_receipt,
+                                champion_recovery=champion_diagnostics)
         if isinstance(champion, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", champion):
             key = hashlib.sha256(champion.encode("ascii")).hexdigest()[:16]
             snapshot = child_root / "s" / child_id / key
+            champion_diagnostics.update(snapshot_id=champion, snapshot_path=str(snapshot))
             try:
-                if (snapshot.is_symlink() or not snapshot.is_dir()
-                        or child_root.is_symlink()
-                        or snapshot.resolve() != child_root.resolve() / "s" / child_id / key):
-                    raise ValueError("verified snapshot directory is missing or unsafe")
-                revision = subprocess.check_output(
-                    ["git", "-C", str(snapshot), "rev-parse", "--verify", "HEAD^{commit}"],
-                    stderr=subprocess.PIPE, text=True, timeout=15,
-                ).strip()
-                if revision != champion:
-                    raise ValueError("verified snapshot HEAD differs from the recorded champion")
-                if subprocess.check_output(
-                    ["git", "-C", str(snapshot), "status", "--porcelain", "--untracked-files=all"],
-                    stderr=subprocess.PIPE, timeout=15,
-                ).strip():
-                    raise ValueError("verified snapshot has uncommitted or untracked files")
-            except (OSError, ValueError, subprocess.SubprocessError):
-                if completed_child:
-                    return terminal("VERIFIED_CANDIDATE_SNAPSHOT_INVALID", harbor_bridge_receipt=bridge_receipt)
-            else:
-                artifact_repo = snapshot
-        final_artifact = CodexDirectBackend.snapshot_final_artifacts(
-            task=task, repo=artifact_repo, arm_root=arm_root,
-        )
-        if status == "COMPLETED" and final_artifact["status"] != "CAPTURED":
+                if recovery_outcome:
+                    from .champion_recovery import materialize_snapshot
+
+                    recovered = materialize_snapshot(
+                        child_root, child_id, champion, arm_root / "recovered-project",
+                    )
+                    final_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                        task=task, repo=recovered, arm_root=arm_root,
+                    )
+                    artifact_repo = recovered
+                    champion_diagnostics.update(export=final_artifact.get("status", "UNKNOWN"),
+                                                materialized_path=str(recovered))
+                else:
+                    if (snapshot.is_symlink() or not snapshot.is_dir()
+                            or child_root.is_symlink()
+                            or snapshot.resolve() != child_root.resolve() / "s" / child_id / key):
+                        raise ValueError("verified snapshot directory is missing or unsafe")
+                    revision = subprocess.check_output(
+                        ["git", "-C", str(snapshot), "rev-parse", "--verify", "HEAD^{commit}"],
+                        stderr=subprocess.PIPE, text=True, timeout=15,
+                    ).strip()
+                    if revision != champion:
+                        raise ValueError("verified snapshot HEAD differs from the recorded champion")
+                    if subprocess.check_output(
+                        ["git", "-C", str(snapshot), "status", "--porcelain", "--untracked-files=no"],
+                        stderr=subprocess.PIPE, timeout=15,
+                    ).strip():
+                        raise ValueError("verified snapshot has uncommitted tracked changes")
+                    untracked = bool(subprocess.check_output(
+                        ["git", "-C", str(snapshot), "status", "--porcelain", "--untracked-files=all"],
+                        stderr=subprocess.PIPE, timeout=15,
+                    ).strip())
+                    champion_diagnostics["untracked_files_present"] = untracked
+                    if untracked:
+                        # Evaluator-generated files must not contaminate the export.
+                        # Materialize only the exact, verified committed tree.
+                        with tempfile.TemporaryDirectory(prefix="verified-export-", dir=arm_root) as tmp:
+                            export = Path(tmp) / "snapshot"
+                            subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout",
+                                            "--quiet", str(snapshot), str(export)], check=True,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                            subprocess.run(["git", "-C", str(export), "checkout", "--detach",
+                                            "--quiet", champion], check=True,
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+                            exported = subprocess.check_output(
+                                ["git", "-C", str(export), "rev-parse", "--verify", "HEAD^{commit}"],
+                                stderr=subprocess.PIPE, text=True, timeout=15).strip()
+                            if exported != champion:
+                                raise ValueError("export HEAD differs from verified champion")
+                            final_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                                task=task, repo=export, arm_root=arm_root,
+                            )
+                    else:
+                        final_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                            task=task, repo=snapshot, arm_root=arm_root,
+                        )
+                    artifact_repo = snapshot
+                champion_diagnostics["export"] = final_artifact.get("status", "UNKNOWN")
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                champion_diagnostics.update(export="FAILED", error_type=type(exc).__name__,
+                                            error_detail=str(exc) if type(exc) is ValueError else None)
+                if recovery_outcome:
+                    return terminal("CHAMPION_RECOVERY_FAILED", harbor_bridge_receipt=bridge_receipt,
+                                    champion_recovery=champion_diagnostics)
+                if completed_child or status == "DEADLINE_FINALIZED":
+                    return terminal("VERIFIED_CANDIDATE_SNAPSHOT_INVALID",
+                                    harbor_bridge_receipt=bridge_receipt,
+                                    champion_recovery=champion_diagnostics)
+                final_artifact = {"status": "UNKNOWN", "files": []}
+        else:
+            final_artifact = CodexDirectBackend.snapshot_final_artifacts(
+                task=task, repo=artifact_repo, arm_root=arm_root,
+            )
+        if status in {"COMPLETED", "DEADLINE_FINALIZED"} and final_artifact["status"] != "CAPTURED":
             status = "FAILED"
         return {"status": status, "exploration_status": explore_report.get("status"),
+                "termination_reason": (
+                    bridge_receipt.get("termination_reason")
+                    if isinstance(bridge_receipt, dict) else None
+                ),
+                "evaluator_stop": (
+                    bridge_receipt.get("evaluator_stop")
+                    if isinstance(bridge_receipt, dict) else None
+                ),
+                "deadline_reached": status in {
+                    "DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION", "TIMED_OUT",
+                },
                 "model_turns_observed": observed_calls + optimization_calls,
                 "usage_unknown": usage_unknown,
                 "optimization_returncode": harbor_return, "deadline_epoch": deadline_epoch,
@@ -1745,7 +2050,12 @@ class BananLoopFullBackend:
                     "bananloop": hashlib.sha256(bl_config_path.read_bytes()).hexdigest(),
                     "harbor": hashlib.sha256(harbor_config_path.read_bytes()).hexdigest(),
                 }, "final_artifact": final_artifact,
-                "final_artifact_source": "VERIFIED_CHAMPION" if artifact_repo != repo else "BASELINE",
+                "final_artifact_source": (
+                    "VERIFIED_CHAMPION" if artifact_repo != repo and final_artifact.get("status") == "CAPTURED"
+                    else "UNKNOWN" if champion is not None else "BASELINE"
+                ),
+                "result_status": recovery_outcome or ("VERIFIED_CHAMPION" if champion else "UNRECOVERED"),
+                "champion_recovery": champion_diagnostics,
                 "harbor_bridge_receipt": bridge_receipt}
 
 

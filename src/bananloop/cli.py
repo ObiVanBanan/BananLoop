@@ -1142,7 +1142,7 @@ def parser() -> argparse.ArgumentParser:
     v2_explore.add_argument("--benchmark-auto-pivot", action="store_true",
                             help="preauthorize one frozen in-scope Optimization pivot for a benchmark run")
     v2_explore.add_argument("--benchmark-time-only", action="store_true",
-                            help="use 1000-call/attempt/experiment technical ceilings without candidate-count cap")
+                            help="remove resource and candidate-count caps; use only the campaign deadline")
     v2_explore.add_argument("--evaluator-fixture",
                             help="owner-controlled evaluator bundle and tier inputs; pass the same fixture on every resume")
     v2_explore.add_argument("--boardgames-task-id",
@@ -1165,6 +1165,8 @@ def parser() -> argparse.ArgumentParser:
                             help="inherit an absolute arm deadline; never reset during Exploration-to-Optimization")
     v2_explore.add_argument("--approve-up-to-calls", type=int, default=0,
                             help="explicit consent to spend up to this many ChatGPT plan requests now")
+    v2_explore.add_argument("--approve-time-only-unlimited-calls", action="store_true",
+                            help="explicit consent to model calls without a numeric cap in the exact scoped Time Only benchmark")
     v2_explore.add_argument("--timeout-seconds", type=int, default=120)
     v2_explore.set_defaults(func=cmd_v2_explore)
 

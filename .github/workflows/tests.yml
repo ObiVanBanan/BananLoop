@@ -32,6 +32,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -U pip
       - run: python -m pip install -e ".[test]"
+      - name: Run Ruff
+        run: python -m ruff check .
       - name: Prepare private Windows pytest root
         if: matrix.os == 'windows-latest'
         shell: pwsh
@@ -69,6 +71,20 @@ jobs:
           PYTHONPATH: tests/plugins
       - name: Run pytest on Ubuntu
         if: matrix.os == 'ubuntu-latest'
-        run: python -m pytest -p isolate_home
+        # Lease process isolation requires a writable delegated cgroup v2
+        # subtree. Keep production fail-closed behavior and run the complete
+        # suite in a test-owned delegated scope instead of disabling those
+        # checks when the runner's default app.slice is not writable.
+        run: |
+          systemd-run --user --scope --property=Delegate=yes -- \
+            python -c '
+          import os, sys
+          from bananloop.process_cgroup import current_cgroup_v2_path
+          root = current_cgroup_v2_path()
+          if root is None:
+              raise SystemExit("GitHub runner did not provide a writable delegated cgroup v2 scope")
+          print(f"pytest delegated cgroup v2 root: {root}", flush=True)
+          os.execvp(sys.executable, [sys.executable, "-m", "pytest", "-p", "isolate_home"])
+          '
         env:
           PYTHONPATH: tests/plugins

@@ -8,7 +8,7 @@ import pytest
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="arm watchdog requires POSIX")
 
-from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline, run_arm_command
+from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline, run_arm_command, terminate_arm_process
 
 
 def _run(command, tmp_path, deadline):
@@ -42,6 +42,8 @@ def test_success_passes_deadline_environment_and_captures_output(tmp_path, monke
 
     assert result["status"] == "COMPLETED"
     assert result["returncode"] == 0
+    assert result["creator_quiescence"] == "PROVEN"
+    assert result["process_group_id"] > 0
     assert result["deadline_epoch"] > time.time()
     assert (arm_root / "arm-worker.stdout").read_text().strip() == "stdout-ok"
     assert (arm_root / "arm-worker.stderr").read_text().strip() == "stderr-ok"
@@ -64,6 +66,11 @@ def test_timeout_kills_child_process_group_and_preserves_partial_output(tmp_path
 
     assert result["status"] == "TIMED_OUT"
     assert result["returncode"] == -signal.SIGKILL
+    assert result["creator_quiescence"] == "PROVEN"
+    assert result["process_group_frozen"] is True
+    assert result["active_compose_mutation_at_termination"] is False
+    assert result["process_group_absent"] is True
+    assert result["process_group_absent_at_utc"]
     assert (arm_root / "arm-worker.stdout").read_text().strip() == "before-timeout"
     assert (arm_root / "arm-worker.stderr").read_text().strip() == "error-before-timeout"
     child_pid = int(child_pid_file.read_text())
@@ -80,6 +87,42 @@ def test_timeout_kills_child_process_group_and_preserves_partial_output(tmp_path
         time.sleep(0.02)
     else:
         pytest.fail(f"child process {child_pid} survived watchdog timeout")
+
+
+def test_watchdog_marks_creator_group_unknown_if_members_survive_sigkill(monkeypatch):
+    class Process:
+        pid = 4242
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return -9
+
+    clock = [0.0]
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.time.sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.os.killpg", lambda _pid, _sig: None)
+
+    assert terminate_arm_process(Process(), graceful=False) is False
+
+
+def test_watchdog_marks_group_unknown_if_compose_create_is_in_flight(monkeypatch):
+    class Process:
+        pid = 4242
+
+        def poll(self):
+            return None
+
+        def wait(self, timeout=None):
+            return -9
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog._active_compose_mutation",
+                        lambda _pgid: True)
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.os.killpg",
+                        lambda _pid, sig: (_ for _ in ()).throw(ProcessLookupError()) if sig == 0 else None)
+
+    assert terminate_arm_process(Process(), graceful=False) is False
 
 
 def test_expired_deadline_does_not_dispatch_command(tmp_path):

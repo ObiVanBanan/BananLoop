@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 import benchmarks.autoresearchexam.sopcc_runner as sopcc_runner_module
+import benchmarks.autoresearchexam.public_sopcc_dev as public_sopcc_dev_module
 from benchmarks.autoresearchexam.sopcc_runner import (
     AREPublicSOPCCEvaluatorRunner, normalize_sopcc_dev_result,
 )
@@ -17,6 +18,7 @@ from benchmarks.autoresearchexam.public_mcp_contract import make_public_mcp_cont
 from bananloop.contracts import ProtocolCase, ProtocolManifest
 from bananloop.evaluator_verification import EvaluatorProtocolV1, EvaluatorTierManifestV1
 from bananloop.trusted_evaluator import TrustedEvaluatorError, _case_protocol_digest
+from benchmarks.autoresearchexam.optimization_runner import EvaluatorDeadlineAdmissionClosed
 
 
 ROOT = Path(__file__).parents[1]
@@ -148,6 +150,7 @@ def test_sopcc_runner_default_dev_path_runs_and_normalizes_public_result(monkeyp
         "image": runner.default_dev_image,
         "expected_image_id": runner.default_dev_image_id,
         "timeout_seconds": 120,
+        "cleanup_reserve_seconds": 0,
         "draws": (0,), "instances_per_draw": 1,
         "episodes_per_instance": 4, "workers": 1,
     })]
@@ -229,7 +232,7 @@ def test_sopcc_aggregate_case_binds_exact_task_panel_and_metric():
         )
 
 
-def test_sopcc_dev_runs_through_trusted_evaluator_runner_contract(tmp_path):
+def test_sopcc_dev_runs_through_trusted_evaluator_runner_contract(tmp_path, monkeypatch):
     bundle = _bundle()
     cls = AREPublicSOPCCEvaluatorRunner
     provisional = EvaluatorProtocolV1(
@@ -269,16 +272,30 @@ def test_sopcc_dev_runs_through_trusted_evaluator_runner_contract(tmp_path):
         inputs[(case_id, 1)] = payload
     protocol = provisional.model_copy(update={"tiers": tuple(tiers)})
     grader = SimpleNamespace(
-        deadline_epoch=10_000.0, contract_sha256=CONTRACT_SHA,
+        # The approved protocol permits a 3,600 second callback, plus the
+        # shared 25 second cleanup reserve. Give this successful-path fixture
+        # enough remaining time to admit that exact window.
+        deadline_epoch=5000.311, contract_sha256=CONTRACT_SHA,
         repeatability_runs=4,
     )
+    docker_calls = []
+    def fake_inspect(argv, **kwargs):
+        docker_calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stdout=cls.default_dev_image_id + "\n")
+    def fake_container(argv, **kwargs):
+        docker_calls.append((argv, kwargs))
+        return (
+            "deliverable: /app/solution (830 bytes)\n\n"
+            "1 instances x 4 episodes = 4 episodes\n"
+            "pooled metric 3.3136  (R=3.3136, F=0.0000, per-episode delivered sd=2.346)\n"
+        )
+    monkeypatch.setattr(public_sopcc_dev_module.subprocess, "run", fake_inspect)
+    monkeypatch.setattr(public_sopcc_dev_module, "_run_bounded_container", fake_container)
+    monkeypatch.setattr(public_sopcc_dev_module.time, "monotonic", lambda: 100.0)
     runner = AREPublicSOPCCEvaluatorRunner(
         grader=grader, publish_candidate=lambda _: pytest.fail("DEV must not publish to grader"),
         task_id=TASK_ID, task_version=TASK_VERSION, contract_sha256=CONTRACT_SHA,
         candidate_path="benchmarks/autoresearchexam/solutions/sopcc/policy.py",
-        evaluate_dev=lambda _candidate, _timeout: {
-            "status": "GRADED", "dev_score": 3.3136, "dev_cells": 4,
-        },
         clock=lambda: 100.0,
     )
     runner._verify_backend_bundle(protocol, bundle)
@@ -291,7 +308,23 @@ def test_sopcc_dev_runs_through_trusted_evaluator_runner_contract(tmp_path):
     )
     result = json.loads(execution.private_result_bytes)
     assert execution.tier == "dev"
+    assert [kwargs.get("timeout") for _argv, kwargs in docker_calls[:1]] == [20]
+    # Callback gets the protocol's 3,600 seconds; the admission check has
+    # already reserved the separate 25 seconds for cleanup.
+    assert docker_calls[1][1]["execution_deadline"] == 3700.0
     assert result["metrics"]["sopcc_score"] == {"value": 3.3136, "unit": "reward", "n": 1}
     assert result["cases"][0]["metrics"] == {"sopcc_score": 3.3136}
     assert result["diagnostics"] == {"split": "public_dev"}
+
+    runner.deadline_epoch = 153.311
+    runner.clock = lambda: 100.0
+    with pytest.raises(EvaluatorDeadlineAdmissionClosed, match="too close for the approved public DEV timeout"):
+        runner.run(
+            protocol=protocol, approval_digest="2" * 64, campaign_id="c-sopcc",
+            spec_hash="3" * 64, candidate_snapshot_id="4" * 40,
+            candidate_files={"benchmarks/autoresearchexam/solutions/sopcc/policy.py": b"candidate"},
+            evaluator_bundle=bundle, tier="dev", tier_manifest=manifests["dev"],
+            case_inputs={(cls.dev_aggregate_case_id, 1): inputs[(cls.dev_aggregate_case_id, 1)]},
+        )
+    assert len(docker_calls) == 2
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -16,6 +17,9 @@ from bananloop.chatgpt_responses import (
     INSTRUCTIONS, INTEGRATION_VERIFIER_INSTRUCTIONS, PROTOCOL_VERIFIER_INSTRUCTIONS,
 )
 from bananloop.evaluator_verification import (
+    _MAX_VERIFIER_CONTEXT_CHARS,
+    _build_protocol_review_material,
+    _validate_public_image_rebuild_evidence,
     _safe_failure_detail,
     EvaluatorProtocolAuthority,
     EvaluatorProtocolDraftV1,
@@ -80,6 +84,67 @@ def test_researcher_protocol_draft_instructions_preserve_private_tier_boundary()
     assert "source_snapshot_id must copy the exact trusted value" in INSTRUCTIONS
     assert "never include, request, infer, or generate validation or HOLDOUT case data" in INSTRUCTIONS
     assert "omit protocol_draft" in INSTRUCTIONS
+
+
+def _review_material_for_source(tmp_path: Path, source: str) -> dict:
+    protocol = _protocol().model_copy(update={
+        "entrypoint": ("python", "evaluate.py"),
+        "execution_backend_id": None,
+    })
+    bundle_path = tmp_path / "bundle.zip"
+    with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("evaluate.py", source)
+    bundle_bytes = bundle_path.read_bytes()
+    bundle_digest = hashlib.sha256(bundle_bytes).hexdigest()
+    protocol = protocol.model_copy(update={"evaluator_bundle_sha256": bundle_digest})
+    case_digest = _case_protocol_digest(protocol)
+    input_bytes = b"public test input"
+    input_digest = hashlib.sha256(input_bytes).hexdigest()
+    tier_digests = {}
+    for tier in protocol.tiers:
+        manifest = ProtocolManifest(
+            protocol_sha256=case_digest,
+            cases=(ProtocolCase(case_id=f"{tier.tier}-case", repetition=0,
+                                input_sha256=input_digest),),
+        )
+        raw = json.dumps(manifest.model_dump(mode="json"), sort_keys=True,
+                         separators=(",", ":")).encode()
+        tier_digests[tier.tier] = hashlib.sha256(raw).hexdigest()
+        (tmp_path / tier_digests[tier.tier]).write_bytes(raw)
+    protocol = protocol.model_copy(update={
+        "tiers": tuple(tier.model_copy(update={"manifest_sha256": tier_digests[tier.tier],
+                                               "case_count": 1})
+                        for tier in protocol.tiers),
+    })
+    (tmp_path / bundle_digest).write_bytes(bundle_bytes)
+    (tmp_path / input_digest).write_bytes(input_bytes)
+    proposal = _proposal().model_copy(update={
+        "protocol": protocol,
+        "evidence_refs": (f"artifact://sha256/{bundle_digest}",),
+    })
+    allowed = {bundle_digest, input_digest, *tier_digests.values()}
+    return _build_protocol_review_material(
+        proposal, published_artifact_root=tmp_path,
+        allowed_artifact_digests=allowed,
+    )
+
+
+def test_protocol_review_keeps_complete_cpu_sized_source_within_explicit_bound(tmp_path):
+    source = "# complete source\n" + ("x = 1\n" * 28_000)
+    material = _review_material_for_source(tmp_path, source)
+    serialized = json.dumps(material, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False, allow_nan=False)
+
+    assert material["evaluator_source_files"] == [{"path": "evaluate.py", "content": source}]
+    assert len(serialized) <= _MAX_VERIFIER_CONTEXT_CHARS
+
+
+def test_protocol_review_rejects_source_above_explicit_bound_without_truncating(tmp_path):
+    source = "# complete source\n" + ("x = 1\n" * 41_000)
+
+    with pytest.raises(EvaluatorVerificationError,
+                       match="complete evaluator source exceeds the independent verifier source limit"):
+        _review_material_for_source(tmp_path, source)
 
 
 def test_protocol_supports_single_trial_for_noisy_public_pilots():
@@ -215,7 +280,7 @@ def build_full_optimization_runtime(
 def test_integration_verifier_prompt_matches_strict_check_array_contract():
     assert "JSON array of check-name strings" in INTEGRATION_VERIFIER_INSTRUCTIONS
     assert "never an object/map of names to booleans" in INTEGRATION_VERIFIER_INSTRUCTIONS
-    assert "diagnostics or return a JSON array of strings" in INTEGRATION_VERIFIER_INSTRUCTIONS
+    assert "diagnostics as a JSON array of strings" in INTEGRATION_VERIFIER_INSTRUCTIONS
     for name in (
         "candidate_identity", "protocol_identity", "evaluation_receipt",
         "budget_receipt", "artifact_integrity", "regression_policy",
@@ -480,6 +545,8 @@ def test_durable_evaluator_run_receipt_requires_and_binds_frozen_approval():
             "approval_digest": approval.approval_digest,
             "protocol_digest": protocol.content_digest(),
             "candidate_snapshot_id": "b" * 40,
+            "metric_field": protocol.metric_field, "direction": protocol.direction,
+            "baseline_metric": 0.5, "candidate_metric": 0.8,
             "baseline_run_receipt_digest": baseline_receipt.receipt_digest,
             "candidate_run_receipt_digest": run_receipt.receipt_digest,
             "budget_settlement_digest": "1" * 64,
@@ -530,6 +597,8 @@ def test_core_integration_evidence_digest_binds_every_deterministic_check():
         "campaign_id": "campaign-1", "spec_hash": "1" * 64,
         "source_snapshot_id": "a" * 40, "approval_digest": "2" * 64,
         "protocol_digest": "3" * 64, "candidate_snapshot_id": "b" * 40,
+        "metric_field": "quality", "direction": "MAXIMIZE",
+        "baseline_metric": 0.5, "candidate_metric": 0.5,
         "baseline_run_receipt_digest": "4" * 64,
         "candidate_run_receipt_digest": "5" * 64,
         "budget_settlement_digest": "6" * 64,
@@ -559,8 +628,10 @@ def test_core_integration_evidence_digest_binds_every_deterministic_check():
         (0.8, "FAIL", "FAIL", "OPTIMIZATION", "PENDING", "REGRESSION_FAILED"),
     ],
 )
+@pytest.mark.parametrize("unlimited_role_quotas", [False, True])
 def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
     tmp_path, candidate_quality, reviewer_decision, decision, phase, status, guard,
+    unlimited_role_quotas, offline_lease_supervision,
 ):
     proposal = _proposal()
     approval = _receipt(proposal)
@@ -576,7 +647,8 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         ),
         context_fields=("campaign_goal", "public_task"),
         priority=1, min_instances=1, max_instances=1,
-        calls_per_instance=1, tokens_per_instance=100,
+        calls_per_instance=None if unlimited_role_quotas else 1,
+        tokens_per_instance=None if unlimited_role_quotas else 100,
     )
     registry = RoleRegistryV1(
         registry_id="test-integration-registry", version=1,
@@ -594,9 +666,13 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
             },
         },
         "budget": {
-            "max_experiments": 5, "max_attempts": 8, "max_agent_calls": 20,
-            "max_evaluator_calls": 10, "deadline_seconds": 3600,
-            "plateau_experiments": 3, "max_model_tokens": 1_000,
+            "max_experiments": None if unlimited_role_quotas else 5,
+            "max_attempts": None if unlimited_role_quotas else 8,
+            "max_agent_calls": None if unlimited_role_quotas else 20,
+            "max_evaluator_calls": None if unlimited_role_quotas else 10,
+            "deadline_seconds": 3600,
+            "plateau_experiments": 3,
+            "max_model_tokens": None if unlimited_role_quotas else 1_000,
         },
         "role_registry_digest": registry.digest(),
         "evaluation": {
@@ -609,7 +685,10 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
     spec_hash = spec.approved_hash()
     db_path = tmp_path / "campaign.sqlite3"
     ledger = BudgetLedger(db_path)
-    ledger.create_root(campaign_id, {"agent_calls": 20, "model_tokens": 1_000})
+    ledger.create_root(campaign_id, {
+        "agent_calls": None if unlimited_role_quotas else 20,
+        "model_tokens": None if unlimited_role_quotas else 1_000,
+    })
     ledger.close()
 
     conn = sqlite3.connect(db_path, isolation_level=None)
@@ -697,7 +776,8 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         TeamRequestV1(
             campaign_id=campaign_id, spec_hash=spec_hash,
             requested_instances={"integration_verifier": 1}, specializations=(),
-            available_agent_calls=10, available_model_tokens=1000,
+            available_agent_calls=None if unlimited_role_quotas else 10,
+            available_model_tokens=None if unlimited_role_quotas else 1000,
         ),
         expected_registry_digest=registry.digest(),
     )
@@ -788,7 +868,10 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
         assert len(job_ids) == 1
         assert queue.get_job(job_ids[0])["state"] == "COMPLETED"
         integration_result = queue.get_result(job_ids[0])["response"]
-        assert integration_result["actual_usage"]["model_tokens"] == 59
+        if unlimited_role_quotas:
+            assert "model_tokens" not in integration_result["actual_usage"]
+        else:
+            assert integration_result["actual_usage"]["model_tokens"] == 59
         if reviewer_decision == "FAIL":
             assert integration_result["result"]["diagnostics"] == [
                 "One or more Core checks failed."
@@ -828,11 +911,16 @@ def test_real_integration_adapter_queue_receipt_graph_transition_and_replay(
 
 @pytest.mark.parametrize(
     ("real_isolation", "verifier_unknown"),
-    [(False, False), (True, False), (False, True)],
-    ids=["test-runner", "real-bwrap", "verifier-unknown"],
+    [
+        pytest.param(False, False, id="test-runner"),
+        pytest.param(True, False, id="real-bwrap",
+                     marks=pytest.mark.skipif(os.name == "nt",
+                                              reason="bubblewrap process isolation is Linux-only")),
+        pytest.param(False, True, id="verifier-unknown"),
+    ],
 )
 def test_optimization_lifecycle_integrates_durable_evaluator_and_verification_queues(
-    tmp_path, monkeypatch, real_isolation, verifier_unknown,
+    tmp_path, monkeypatch, real_isolation, verifier_unknown, offline_lease_supervision,
 ):
     repo = tmp_path / "source-repo"
     repo.mkdir()
@@ -1282,8 +1370,35 @@ print(json.dumps({
             "JOIN evaluator_integration_receipts r ON r.core_evidence_digest=e.evidence_digest "
             "WHERE r.receipt_digest=?", (rejected["integration_receipt_digest"],),
         ).fetchone()
-        assert json.loads(core)["decision"] == "FAIL"
-        assert json.loads(core)["check_results"]["regression_policy"] is False
+        rejected_evidence = json.loads(core)
+        assert rejected_evidence["decision"] == "FAIL"
+        assert rejected_evidence["check_results"]["regression_policy"] is False
+        rejected_snapshot = regressing["candidate_snapshot_id"]
+        archived_repo = state_root / "s" / campaign_id / hashlib.sha256(
+            rejected_snapshot.encode("ascii"),
+        ).hexdigest()[:16]
+        assert subprocess.check_output(
+            ["git", "-C", str(archived_repo), "rev-parse", "--verify",
+             f"{rejected_snapshot}^{{commit}}"], text=True,
+        ).strip() == rejected_snapshot
+        archived_runs = graph.conn.execute(
+            "SELECT receipt_json FROM evaluator_run_receipts "
+            "WHERE campaign_id=? AND candidate_snapshot_id=? ORDER BY rowid",
+            (campaign_id, rejected_snapshot),
+        ).fetchall()
+        archived_receipts = [json.loads(row[0]) for row in archived_runs]
+        assert {item["tier"] for item in archived_receipts} >= {"dev", "validation"}
+        rejected_receipt = graph.conn.execute(
+            "SELECT candidate_snapshot_id,decision,core_evidence_digest "
+            "FROM evaluator_integration_receipts WHERE receipt_digest=?",
+            (rejected["integration_receipt_digest"],),
+        ).fetchone()
+        assert rejected_receipt[0] == rejected_snapshot
+        assert rejected_receipt[1] == "FAIL"
+        assert rejected_receipt[2] == rejected_evidence["evidence_digest"]
+        assert rejected_evidence["candidate_run_receipt_digest"] in {
+            row["receipt_digest"] for row in archived_receipts
+        }
         champion = graph.conn.execute(
             "SELECT snapshot_id, revision FROM champion_state",
         ).fetchone()
@@ -1387,20 +1502,21 @@ print(json.dumps({
             worker_id="v2-recovery-verifier",
         )
         assert recovered["status"] == "INDEPENDENT_VERIFICATION_PASS"
-        assert recovered["champion"]["snapshot_id"] == revised["candidate_snapshot_id"]
+        assert recovered["champion"]["promoted"] is False
+        assert recovered["champion"]["snapshot_id"] == proposed["candidate_snapshot_id"]
         finalized = runtime.run_campaign(
             visible_paths=["src/app.py"], integration_verifier_executor=executor,
             max_steps=1, worker_id="v2-optimization-finalize",
         )
         assert finalized["status"] == "ALL_NODES_COMPLETE"
         assert finalized["holdout"]["status"] == "VERIFIED"
-        assert finalized["holdout"]["candidate_snapshot_id"] == revised["candidate_snapshot_id"]
+        assert finalized["holdout"]["candidate_snapshot_id"] == proposed["candidate_snapshot_id"]
         assert finalized["holdout"]["metric"]["metric_id"] == "quality"
         assert finalized["holdout"]["metric"]["value"] == 0.8
         optimization_report = json.loads(Path(finalized["report_path"]).read_text())
         assert optimization_report["campaign_id"] == campaign_id
         assert optimization_report["status"] == finalized["status"]
-        assert optimization_report["champion"]["snapshot_id"] == revised["candidate_snapshot_id"]
+        assert optimization_report["champion"]["snapshot_id"] == proposed["candidate_snapshot_id"]
         assert optimization_report["holdout"]["tier"] == "holdout"
         assert optimization_report["holdout"]["metric"]["value"] == 0.8
         assert {item["tier"] for item in optimization_report["evaluation_receipts"]} == {
@@ -1416,8 +1532,10 @@ print(json.dumps({
 
 
 
-def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path):
-    campaign_id = "research-campaign"
+@pytest.mark.parametrize("time_only_unlimited", [False, True], ids=["finite", "time-only-unlimited"])
+def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(
+        tmp_path, time_only_unlimited, offline_lease_supervision):
+    campaign_id = "research-campaign-unlimited" if time_only_unlimited else "research-campaign"
     source_snapshot_id = "a" * 40
     input_bytes = b'{"private":"CASE_BYTES_SENTINEL"}'
     input_sha = hashlib.sha256(input_bytes).hexdigest()
@@ -1459,7 +1577,8 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         prompt_digest="1" * 64, capability_policy=reviewer_policy,
         context_fields=("campaign_goal", "node_id", "public_task"),
         priority=1, min_instances=1, max_instances=1,
-        calls_per_instance=2, tokens_per_instance=200,
+        calls_per_instance=None if time_only_unlimited else 2,
+        tokens_per_instance=None if time_only_unlimited else 200,
     )
     verifier_role = RoleDefinitionV1(
         role_id="independent_verifier", adapter="codex", provider="openai",
@@ -1467,7 +1586,8 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         prompt_digest="2" * 64, capability_policy=reviewer_policy,
         context_fields=("campaign_goal", "public_task"),
         priority=2, min_instances=1, max_instances=1,
-        calls_per_instance=2, tokens_per_instance=200,
+        calls_per_instance=None if time_only_unlimited else 2,
+        tokens_per_instance=None if time_only_unlimited else 200,
     )
     registry = RoleRegistryV1(
         registry_id="protocol-workflow-registry", version=1,
@@ -1479,21 +1599,33 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         "source_repo": "https://example.invalid/source",
         "base_commit": source_snapshot_id,
         "autonomy": {
-            "mode": "SUPERVISED", "scope_digest": "3" * 64,
+            "mode": "FULL_AUTO" if time_only_unlimited else "SUPERVISED",
+            "scope_digest": "3" * 64,
             "scope_version": 1,
             "capability_policy": {
                 "tools": [], "read_paths": [], "write_paths": [],
                 "backend": "ISOLATED", "network_access": False,
             },
         },
-        "budget": {"max_agent_calls": 20, "max_model_tokens": 1_000},
+        "budget": (
+            {"deadline_seconds": 3600, "max_experiments": None, "max_attempts": None,
+             "max_agent_calls": None, "max_evaluator_calls": None,
+             "max_model_tokens": None, "max_evaluation_units": None,
+             "plateau_experiments": None, "model_token_reserve": None}
+            if time_only_unlimited else
+            {"max_agent_calls": 20, "max_model_tokens": 1_000}
+        ),
+        **({"time_only": True} if time_only_unlimited else {}),
         "role_registry_digest": registry.digest(),
         "evaluation": None,
     })
     spec_hash = spec.approved_hash()
     db_path = tmp_path / "protocol-workflow.sqlite3"
     ledger = BudgetLedger(db_path)
-    ledger.create_root(campaign_id, {"agent_calls": 20, "model_tokens": 1_000})
+    ledger.create_root(campaign_id, {
+        "agent_calls": None if time_only_unlimited else 20,
+        "model_tokens": None if time_only_unlimited else 1_000,
+    })
     ledger.close()
 
     conn = sqlite3.connect(db_path, isolation_level=None)
@@ -1545,8 +1677,9 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         TeamRequestV1(
             campaign_id=campaign_id, spec_hash=spec_hash,
             requested_instances={"researcher": 1, "independent_verifier": 1},
-            specializations=(), available_agent_calls=10,
-            available_model_tokens=1000,
+            specializations=(),
+            available_agent_calls=None if time_only_unlimited else 10,
+            available_model_tokens=None if time_only_unlimited else 1000,
         ),
         expected_registry_digest=registry.digest(),
     )
@@ -1604,9 +1737,13 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
     role_allocation = {
         "manifest_digest": manifest.manifest_digest,
         "role_instance_id": researcher.instance_id, "role_id": researcher.role.role_id,
-        "calls_limit": researcher.role.calls_per_instance,
-        "tokens_limit": researcher.role.tokens_per_instance,
-        "token_upper_bound": researcher.role.tokens_per_instance // researcher.role.calls_per_instance,
+        "calls_limit": researcher.role.calls_per_instance or 0,
+        "tokens_limit": researcher.role.tokens_per_instance or 0,
+        "token_upper_bound": (
+            researcher.role.tokens_per_instance // researcher.role.calls_per_instance
+            if researcher.role.tokens_per_instance is not None
+            and researcher.role.calls_per_instance is not None else 1
+        ),
     }
     researcher_request = {
         "schema": "evidence-only-research-v2", "campaign_id": campaign_id,
@@ -1648,7 +1785,8 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
         ensure_ascii=False, allow_nan=False,
     ).encode()).hexdigest()
     lease = queue.claim("researcher-job-1", "research-worker", lease_seconds=30)
-    queue.mark_dispatched("researcher-job-1", "research-worker", lease["fence"])
+    queue.mark_dispatched("researcher-job-1", "research-worker", lease["fence"],
+                          now=lease["lease_until"] - 1)
     queue.complete(
         "researcher-job-1", "research-worker", lease["fence"],
         output_digest=output_digest, actual_amount=1,
@@ -1764,7 +1902,10 @@ def test_protocol_proposal_and_approval_use_real_pinned_queue_workflow(tmp_path)
     assert receipt.verifier_role_instance_id != proposal.proposer_role_instance_id
     assert receipt.approval_digest
     verifier_result = queue.get_result(verifier_job["job_id"])["response"]
-    assert verifier_result["actual_usage"]["model_tokens"] == 73
+    if time_only_unlimited:
+        assert verifier_result["actual_usage"] == {"agent_calls": 1}
+    else:
+        assert verifier_result["actual_usage"]["model_tokens"] == 73
 
     approved_proposal, stored_receipt = protocol_authority.approved_protocol(
         receipt.approval_digest,
@@ -1842,10 +1983,17 @@ def test_registered_are_json_bundle_review_pins_runner_and_scorer(tmp_path):
     assert (root / "manifest.json").read_bytes() == bundle
     manifest = json.loads(bundle)
     for filename, field in (
+        ("public_task_evaluator.py", "backend_source_files"),
         ("public_task_runner.py", "public_task_dev_runner_sha256"),
         ("public_task_dev.py", "public_task_dev_scorer_sha256"),
     ):
-        assert hashlib.sha256((root / filename).read_bytes()).hexdigest() == manifest[field]
+        digest = hashlib.sha256((root / filename).read_bytes()).hexdigest()
+        if filename == "public_task_evaluator.py":
+            record = next(item for item in manifest[field]
+                          if item["path"] == "benchmarks/autoresearchexam/public_task_evaluator.py")
+            assert digest == record["sha256"]
+        else:
+            assert digest == manifest[field]
 
     manifest["public_task_dev_scorer_sha256"] = "e" * 64
     with pytest.raises(ValueError, match="does not match the frozen task and source"):
@@ -1853,3 +2001,335 @@ def test_registered_are_json_bundle_review_pins_runner_and_scorer(tmp_path):
             json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(),
             tmp_path / "tampered", backend,
         )
+    manifest = json.loads(bundle)
+    manifest["backend_source_files"][0]["sha256"] = "f" * 64
+    with pytest.raises(ValueError, match="does not match the frozen task and source"):
+        _project_are_json_review_bundle(
+            json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode(),
+            tmp_path / "tampered-backend", backend,
+        )
+
+
+@pytest.mark.parametrize("bundle_version", [1, 2])
+def test_causalpfn_json_bundle_review_is_bounded_and_version_compatible(
+    tmp_path, bundle_version,
+):
+    from benchmarks.autoresearchexam.public_task_evaluator import (
+        ARECausalPFNPublicEvaluatorRunner,
+        AREPublicTaskEvaluatorRunner,
+    )
+    from bananloop.evaluator_verification import _project_are_json_review_bundle
+
+    adapter_id = "causalpfn-public-v1"
+    spec = AREPublicTaskEvaluatorRunner.spec(adapter_id)
+    task_sha, instruction_sha = "a" * 64, "b" * 64
+    dev_files = [{"path": f"environment/app/data/dev/realization_{i:03d}.npz",
+                  "sha256": f"{i:064x}", "size_bytes": 12}
+                 for i in range(spec["count"])]
+    contract = AREPublicTaskEvaluatorRunner.task_contract_digest(
+        adapter_id=adapter_id, task_version="1.1.0", task_sha256=task_sha,
+        instruction_sha256=instruction_sha, dev_files=dev_files,
+    )
+    bundle = AREPublicTaskEvaluatorRunner.build_bundle(
+        adapter_id=adapter_id, task_id=spec["task_id"], task_version="1.1.0",
+        contract_sha256=contract, dev_image_id=spec["image_id"],
+        task_sha256=task_sha, instruction_sha256=instruction_sha, dev_files=dev_files,
+        bundle_version=bundle_version,
+    )
+    assert len(bundle) < 65_536
+    root = tmp_path / f"review-v{bundle_version}"
+    _project_are_json_review_bundle(
+        bundle, root, ARECausalPFNPublicEvaluatorRunner.backend_id,
+    )
+    expected_sources = {"public_task_runner.py", "public_task_dev.py"}
+    if bundle_version == 2:
+        expected_sources.add("public_task_evaluator.py")
+    assert {path.name for path in root.glob("*.py")} == expected_sources
+    for path in root.glob("*.py"):
+        assert path.stat().st_size > 0
+    if bundle_version == 2:
+        source = (root / "public_task_dev.py").read_text(encoding="utf-8")
+        assert "if task_id == CATE" in source
+        adapter_source = (root / "public_task_evaluator.py").read_text(encoding="utf-8")
+        assert "autoresearchexam-causalpfn-public-v1" in adapter_source
+
+
+def test_causalpfn_full_protocol_review_contains_complete_bounded_sources(tmp_path):
+    from benchmarks.autoresearchexam.public_task_evaluator import (
+        ARECausalPFNPublicEvaluatorRunner,
+        AREPublicTaskEvaluatorRunner,
+    )
+
+    adapter_id = "causalpfn-public-v1"
+    spec = AREPublicTaskEvaluatorRunner.spec(adapter_id)
+    task_sha, instruction_sha = "a" * 64, "b" * 64
+    dev_files = [{"path": f"environment/app/data/dev/realization_{i:03d}.npz",
+                  "sha256": f"{i:064x}", "size_bytes": 12}
+                 for i in range(spec["count"])]
+    contract = AREPublicTaskEvaluatorRunner.task_contract_digest(
+        adapter_id=adapter_id, task_version="1.1.0", task_sha256=task_sha,
+        instruction_sha256=instruction_sha, dev_files=dev_files,
+    )
+    bundle = AREPublicTaskEvaluatorRunner.build_bundle(
+        adapter_id=adapter_id, task_id=spec["task_id"], task_version="1.1.0",
+        contract_sha256=contract, dev_image_id=spec["image_id"],
+        task_sha256=task_sha, instruction_sha256=instruction_sha, dev_files=dev_files,
+    )
+    bundle_digest = hashlib.sha256(bundle).hexdigest()
+    protocol = _protocol().model_copy(update={
+        "evaluator_bundle_sha256": bundle_digest,
+        "entrypoint": ("python3", "{evaluator}/public_task_runner.py"),
+        "execution_backend_id": ARECausalPFNPublicEvaluatorRunner.backend_id,
+        "tiers": (EvaluatorTierManifestV1(
+            tier="dev", manifest_sha256="0" * 64, case_count=1,
+        ),),
+    })
+    protocol_digest = _case_protocol_digest(protocol)
+    input_bytes = b"{}"
+    input_digest = hashlib.sha256(input_bytes).hexdigest()
+    manifest = ProtocolManifest(
+        protocol_sha256=protocol_digest,
+        cases=(ProtocolCase(case_id="public-dev-aggregate", repetition=1,
+                            input_sha256=input_digest),),
+    )
+    manifest_bytes = json.dumps(manifest.model_dump(mode="json"), sort_keys=True,
+                                separators=(",", ":")).encode()
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    protocol = protocol.model_copy(update={
+        "tiers": (EvaluatorTierManifestV1(
+            tier="dev", manifest_sha256=manifest_digest, case_count=1,
+        ),),
+    })
+    bundle_digest = hashlib.sha256(bundle).hexdigest()
+    (tmp_path / bundle_digest).write_bytes(bundle)
+    (tmp_path / input_digest).write_bytes(input_bytes)
+    (tmp_path / manifest_digest).write_bytes(manifest_bytes)
+    proposal = _proposal().model_copy(update={
+        "protocol": protocol,
+        "evidence_refs": (f"artifact://sha256/{bundle_digest}",),
+    })
+    material = _build_protocol_review_material(
+        proposal, published_artifact_root=tmp_path,
+        allowed_artifact_digests={bundle_digest, input_digest, manifest_digest},
+    )
+    source_paths = {item["path"] for item in material["evaluator_source_files"]}
+    assert {"public_task_evaluator.py", "public_task_runner.py", "public_task_dev.py"} <= source_paths
+    serialized = json.dumps(material, sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=False, allow_nan=False)
+    assert len(serialized) <= _MAX_VERIFIER_CONTEXT_CHARS
+
+
+def test_carps_image_rebuild_evidence_binds_public_pin_and_rejects_mismatch():
+    root = Path(__file__).parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    comparison_bytes = (root / "carps-public-image-comparison.json").read_bytes()
+    build_bytes = (root / "carps-public-image-rebuild-evidence.json").read_bytes()
+    attestation = json.loads(
+        (root / "carps-star-discrepancy-subset-select.json").read_bytes()
+    )
+    comparison_sha = hashlib.sha256(comparison_bytes).hexdigest()
+    build_sha = hashlib.sha256(build_bytes).hexdigest()
+    result = _validate_public_image_rebuild_evidence(
+        comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+        build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+        public_attestation=attestation,
+        expected_task_id="carps-star-discrepancy-subset-select",
+        expected_task_version="1.1.0",
+        expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+        expected_pinned_image_id=(
+            "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+        ),
+    )
+    assert result["rootfs_layer_count"] == 12
+    assert result["public_app_file_count"] == 9
+    assert result["rootfs_layers_sha256"] == (
+        "0f5f538511219d7ff06d3bf151ef22212028f75b68f294379f2150dedb1d9a66"
+    )
+    assert result["claim_authority"] == (
+        "operator_asserted_consistency_checked_not_publisher_authenticated"
+    )
+
+    with pytest.raises(EvaluatorVerificationError, match="differs from the clean public rebuild"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=attestation,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id="sha256:" + "0" * 64,
+        )
+    with pytest.raises(EvaluatorVerificationError, match="do not match their pinned digests"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes + b" ", comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=attestation,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+    forged_scope = json.loads(json.dumps(attestation))
+    forged_scope["scope"]["task_instruction_sha256"] = "0" * 64
+    with pytest.raises(EvaluatorVerificationError, match="instruction claim differs from pinned local bytes"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=forged_scope,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+    forged_revision = json.loads(json.dumps(attestation))
+    forged_revision["scope"]["task_source_revision"] = "0" * 40
+    with pytest.raises(EvaluatorVerificationError, match="source revision differs from the local task pin"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=forged_revision,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+    forged_source = json.loads(json.dumps(attestation))
+    forged_source["sources"].append({
+        "url": "https://github.com/bespokelabsai/AutoResearchExam/blob/"
+               "23c0d92e11af1dea821f972b5f0a739060958002/carps-star-discrepancy-subset-select/instruction.md",
+        "commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+        "sha256": "0" * 64,
+    })
+    with pytest.raises(EvaluatorVerificationError, match="source SHA differs from pinned local instruction bytes"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=comparison_bytes, comparison_sha256=comparison_sha,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=forged_source,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+    comparison = json.loads(comparison_bytes)
+    comparison["pinned_image"]["rootfs_layers"][0] = "sha256:" + "0" * 64
+    comparison["pinned_image"]["rootfs_layers_sha256"] = hashlib.sha256(
+        json.dumps(comparison["pinned_image"]["rootfs_layers"], separators=(",", ":")).encode()
+    ).hexdigest()
+    forged_comparison = json.dumps(comparison, sort_keys=True, separators=(",", ":")).encode()
+    forged_digest = hashlib.sha256(forged_comparison).hexdigest()
+    forged_scope = json.loads(json.dumps(attestation))
+    forged_scope["local_public_image_comparison_sha256"] = forged_digest
+    with pytest.raises(EvaluatorVerificationError, match="differs from the clean public rebuild"):
+        _validate_public_image_rebuild_evidence(
+            comparison_bytes=forged_comparison, comparison_sha256=forged_digest,
+            build_evidence_bytes=build_bytes, build_evidence_sha256=build_sha,
+            public_attestation=forged_scope,
+            expected_task_id="carps-star-discrepancy-subset-select",
+            expected_task_version="1.1.0",
+            expected_source_revision="23c0d92e11af1dea821f972b5f0a739060958002",
+            expected_pinned_image_id=(
+                "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+            ),
+        )
+
+
+def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tmp_path):
+    artifact_dir = Path(__file__).parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    attestation_bytes = (artifact_dir / "carps-star-discrepancy-subset-select.json").read_bytes()
+    comparison_bytes = (artifact_dir / "carps-public-image-comparison.json").read_bytes()
+    build_bytes = (artifact_dir / "carps-public-image-rebuild-evidence.json").read_bytes()
+    attestation_sha = hashlib.sha256(attestation_bytes).hexdigest()
+    comparison_sha = hashlib.sha256(comparison_bytes).hexdigest()
+    build_sha = hashlib.sha256(build_bytes).hexdigest()
+    pinned_image = "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
+
+    def review(image_id, *, include_local_image_records=True):
+        bundle_path = tmp_path / f"bundle-{image_id[-1]}.zip"
+        with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+            bundle.writestr("evaluate.py", "# public evaluator entrypoint\n")
+        bundle_bytes = bundle_path.read_bytes()
+        bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
+        input_bytes = json.dumps({
+            "schema": "autoresearchexam-public-carps-aggregate-v1",
+            "task_id": "carps-star-discrepancy-subset-select",
+            "task_version": "1.1.0", "tier": "dev",
+            "public_dev_image_id": image_id,
+        }, sort_keys=True, separators=(",", ":")).encode()
+        input_sha = hashlib.sha256(input_bytes).hexdigest()
+        protocol = _protocol().model_copy(update={
+            "protocol_id": "carps-public-dev", "evaluator_bundle_sha256": bundle_sha,
+            "entrypoint": ("python", "evaluate.py"),
+            "execution_backend_id": "autoresearchexam-carps-public-v1",
+            "tiers": (EvaluatorTierManifestV1(
+                tier="dev", manifest_sha256="0" * 64, case_count=1,
+            ),), "repeatability_runs": 1,
+        })
+        manifest_bytes = json.dumps(ProtocolManifest(
+            protocol_sha256=_case_protocol_digest(protocol),
+            cases=(ProtocolCase(case_id="public-carps-dev", repetition=1,
+                                input_sha256=input_sha),),
+        ).model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
+        manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+        protocol = protocol.model_copy(update={
+            "tiers": (EvaluatorTierManifestV1(
+                tier="dev", manifest_sha256=manifest_sha, case_count=1,
+            ),),
+        })
+        evidence_digests = [bundle_sha, manifest_sha, input_sha, attestation_sha]
+        if include_local_image_records:
+            evidence_digests.extend((comparison_sha, build_sha))
+        proposal = _proposal().model_copy(update={
+            "protocol": protocol,
+            "evidence_refs": tuple(f"artifact://sha256/{digest}" for digest in evidence_digests),
+        })
+        artifact_contents = [
+            (bundle_sha, bundle_bytes), (manifest_sha, manifest_bytes),
+            (input_sha, input_bytes), (attestation_sha, attestation_bytes),
+        ]
+        if include_local_image_records:
+            artifact_contents.extend(((comparison_sha, comparison_bytes), (build_sha, build_bytes)))
+        for digest, content in artifact_contents:
+            (tmp_path / digest).write_bytes(content)
+        return _build_protocol_review_material(
+            proposal, published_artifact_root=tmp_path,
+            allowed_artifact_digests={
+                bundle_sha, manifest_sha, input_sha, attestation_sha,
+                *([comparison_sha, build_sha] if include_local_image_records else []),
+            },
+            trusted_public_evidence_digests=(attestation_sha,),
+        )
+
+    material = review(pinned_image)
+    proof = material["public_image_evidence"][0]
+    assert proof["pinned_image_id"] == pinned_image
+    assert proof["rootfs_layers_sha256"] == (
+        "0f5f538511219d7ff06d3bf151ef22212028f75b68f294379f2150dedb1d9a66"
+    )
+    assert proof["build_evidence_sha256"] == build_sha
+    assert proof["claim_authority"] == (
+        "operator_asserted_consistency_checked_not_publisher_authenticated"
+    )
+    assert material["public_attestations"][0]["claim_authority"] == (
+        "operator_supplied_unverified_source_authority"
+    )
+    assert material["public_source_checks"][0]["matches_local_pinned_bytes"] is True
+    assert material["public_image_pin_checks"][0]["image_contents_verified"] is False
+    assert material["public_image_pin_checks"][0]["operator_comparison_consistency_checked"] is True
+
+    without_sidecars = review(pinned_image, include_local_image_records=False)
+    assert without_sidecars["public_image_evidence"] == []
+    assert without_sidecars["public_source_checks"][0]["matches_local_pinned_bytes"] is True
+
+    with pytest.raises(EvaluatorVerificationError, match="differs from the Core-registered backend pin"):
+        review("sha256:" + "0" * 64)

@@ -39,6 +39,16 @@ def _status(graph, node_id, from_status, to_status, guard, actor, evidence=()):
             "to_status": to_status, "guard": guard, "actor": actor, "evidence_refs": list(evidence)}
 
 
+def test_unlimited_budget_remains_schedulable_after_large_observed_usage():
+    _conn, graph = _repo()
+    _command(graph, "unlimited", _node("explore"))
+    plan = HybridScheduler(graph).plan(budget={
+        "agent_calls": {"cap": None, "spent": 5000, "reserved": 0, "unknown": 0},
+    })
+    assert plan.reason == "CONTINUE"
+    assert [(item.node_id, item.resource) for item in plan.candidates] == [("explore", "agent_calls")]
+
+
 def _budget(*, agent_calls=10, experiments=10, evaluator_calls=10):
     return {
         "agent_calls": {"cap": agent_calls, "spent": 0, "reserved": 0, "unknown": 0},

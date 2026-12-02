@@ -16,7 +16,7 @@ from bananloop.trusted_evaluator import (
     _manifest_from_bytes,
 )
 
-from .optimization_runner import AREPublicEvaluatorRunner
+from .optimization_runner import AREPublicEvaluatorRunner, DEV_CLEANUP_RESERVE_SECONDS
 from .public_mcp_contract import validate_public_mcp_contract
 from .public_sopcc_dev import run_public_sopcc_dev
 
@@ -42,11 +42,13 @@ def normalize_sopcc_dev_result(result: Mapping[str, Any]) -> dict[str, Any]:
 
 def evaluate_sopcc_public_dev(
     candidate: bytes, *, image: str, expected_image_id: str, timeout_seconds: int,
+    cleanup_reserve_seconds: int = DEV_CLEANUP_RESERVE_SECONDS,
 ) -> dict[str, Any]:
     """Run and normalize the exact public SOPCC DEV path used by the backend."""
     raw = run_public_sopcc_dev(
         candidate, image=image, expected_image_id=expected_image_id,
         timeout_seconds=timeout_seconds,
+        cleanup_reserve_seconds=cleanup_reserve_seconds,
         draws=(0,), instances_per_draw=1, episodes_per_instance=4, workers=1,
     )
     return normalize_sopcc_dev_result(raw)
@@ -61,8 +63,8 @@ class AREPublicSOPCCEvaluatorRunner(AREPublicEvaluatorRunner):
     """
 
     backend_id = "autoresearchexam-sopcc-public-v1"
-    default_dev_image = "bananloop-are-sopcc-public-dev:2026-11-12"
-    default_dev_image_id = "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e"
+    default_dev_image = "bananloop-are-sopcc-public-dev:2026-12-02"
+    default_dev_image_id = "sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878"
     default_dev_cell_count = 4
     default_repeatability_runs = 4
     dev_aggregate_case_id = "public-sopcc-dev-aggregate"
@@ -85,7 +87,7 @@ class AREPublicSOPCCEvaluatorRunner(AREPublicEvaluatorRunner):
         if kwargs.get("evaluate_dev") is None:
             kwargs["evaluate_dev"] = lambda candidate, timeout: evaluate_sopcc_public_dev(
                 candidate, image=image, expected_image_id=image_id,
-                timeout_seconds=timeout,
+                timeout_seconds=timeout, cleanup_reserve_seconds=0,
             )
         super().__init__(
             dev_image=image, dev_image_id=image_id,

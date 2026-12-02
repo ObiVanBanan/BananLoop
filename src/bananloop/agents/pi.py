@@ -12,8 +12,8 @@ from typing import Any
 
 from .base import AgentAdapter, AgentError
 from ..process import (
-    ProcessError, check_process_control, process_group_options,
-    run_process, terminate_process_tree,
+    ProcessError, check_process_control, start_managed_process,
+    process_group_options, run_process, terminate_process_tree,
 )
 
 
@@ -477,7 +477,7 @@ class PiAdapter(AgentAdapter):
         action_id = self._action_id(task)
         stderr_lines: list[str] = []
         try:
-            proc = subprocess.Popen(
+            proc = start_managed_process(
                 argv,
                 cwd=workspace,
                 stdin=subprocess.PIPE,

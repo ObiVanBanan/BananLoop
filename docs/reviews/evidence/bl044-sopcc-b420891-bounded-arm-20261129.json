@@ -1,0 +1,177 @@
+{
+  "schema": "bl044-sopcc-b420891-bounded-arm-evidence-v1",
+  "status": "INCOMPLETE_NO_PUBLIC_SCORE_RECEIPT",
+  "source": {
+    "commit": "b420891c713c0b5ba386b07f603396b7815a1d50",
+    "exact_head_checkout_clean": true,
+    "run_mode": "REAL_PROVIDER_AND_PUBLIC_DEV",
+    "preflight_status": "READY_NON_RPDI_DIAGNOSTIC"
+  },
+  "fixture_rebuild": {
+    "builder": "benchmarks.autoresearchexam.build_sopcc_fixture",
+    "fixture_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-b420891-fixture.json",
+    "fixture_sha256": "b488a8495436be6284033cb4878e33012ee96d841315d4aabf8a6c1b6c08426d",
+    "evaluator_bundle_sha256": "882a24ceebb7d16b233e77d8e824c607dcbf384ad513b90149e94163f584c237",
+    "embedded_files": [
+      "are-public-sopcc-backend.json",
+      "are_public_mcp_client.py",
+      "optimization_runner.py",
+      "public-mcp-contract.json",
+      "public_grader.py",
+      "public_mcp_contract.py",
+      "public_sopcc_dev.py",
+      "sopcc_runner.py",
+      "task-Dockerfile",
+      "task-dev_eval.py",
+      "task-instruction.md",
+      "task-policy_worker.py",
+      "task-requirements.txt",
+      "task-runner.py",
+      "task-sopcc.py"
+    ],
+    "embedded_source_hashes_match_exact_head": {
+      "benchmarks/autoresearchexam/public_sopcc_dev.py": "1b9758b1534333c6ac10400004f1616b2c6586478041decc2895221d26a575a8",
+      "benchmarks/autoresearchexam/optimization_runner.py": "6191435a4c5d5849271383e35566c5b071296dfafef4b5b156e4e2fd49b7ecff",
+      "benchmarks/autoresearchexam/sopcc_runner.py": "ddf6df29dcae9b4988682fc996fcd1dabd73350fd44de37aa289a263bc2694f1"
+    },
+    "fixture_source_tiers": ["dev", "validation"],
+    "comparison_to_previously_allowlisted_fixture": {
+      "previous_fixture_sha256": "7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977",
+      "public_task_inputs_identical": true,
+      "scoring_and_panel_contract_identical": true,
+      "image_and_image_id_identical": true,
+      "public_mcp_contract_sha256": "9b496aba613517689191824be0fae755929db95136e5447fe9c3c3b3c67a51de",
+      "instruction_sha256": "6eeb6a3162149487c9ef7ab1607657dceaefec2ac3154432a1e2da520c65dc07",
+      "task_source_sha256s": {
+        "task-Dockerfile": "178ddfa84b1e4f63c214322eab4595e0966e4fdfca0138d95183f7b46dcf4cac",
+        "task-dev_eval.py": "ddda42b94ad01bf2c63b563a16e5b51cd5e0c2a445bf6527a0d954dd7984f10a",
+        "task-policy_worker.py": "c5a3171bbc2c7bd661639ae4f678286fef8dda75bb58248ecbca9cb7f5885375",
+        "task-requirements.txt": "1d4af681c1ad7863590ef9d9df65d871ba636f05699c481e3698caf4fbc958e7",
+        "task-runner.py": "ebaa669d4c23137cb50cb656e361e7c22c6fc8aa9e40513d9471559d88ad7b70",
+        "task-sopcc.py": "2272ff4cfe0231321afde43eda0b54e9a532dc0f99966c2e46445cedeab0cca1"
+      }
+    },
+    "fixture_accessed_private_grader_or_holdout": false
+  },
+  "test_campaign_descriptor": {
+    "runtime_root": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-b420891-runtime",
+    "sopcc_descriptor": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-b420891-runtime/sopcc-online-chance-constrained-policy.json",
+    "sopcc_descriptor_sha256": "c8ebd179a65080b8d778aa0525e8b76c93c683f03c7f539f4b5d52c330a5b3da",
+    "fixture_sha_pinned_only_in_this_external_test_descriptor": true,
+    "global_allowlists_changed": false,
+    "other_runtime_descriptors": "copied unchanged from the previously READY public runtime, limited to the 11 task IDs required by the standard preflight"
+  },
+  "public_scope_pins": {
+    "image": "bananloop-are-sopcc-public-dev:2026-11-12",
+    "expected_and_locally_inspected_image_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+    "attestation_path": "benchmarks/autoresearchexam/public-evaluator-attestations/sopcc-online-chance-constrained-policy.json",
+    "attestation_sha256": "21a69173f03554f33de51a27093969e36cc484346996b8bde6b91eb2062798aa",
+    "attestation_unchanged_from_allowlisted_descriptor": true,
+    "task_id": "sopcc-online-chance-constrained-policy",
+    "task_version": "1.1.0"
+  },
+  "baseline": {
+    "evidence_path": "benchmarks/autoresearchexam/results/sopcc-public-dev-baseline-smoke-2026-11-12.json",
+    "evidence_sha256": "49b8d9d109e9d40f630c8f3033087a77a8e813ae6d4a73fabf2ff01ceebee8cb",
+    "policy_sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+    "public_dev_score": 3.3136,
+    "classification": "PUBLIC_DEV_SMOKE_ONLY",
+    "separate_from_campaign_candidate": true
+  },
+  "preflight": {
+    "status": "READY_NON_RPDI_DIAGNOSTIC",
+    "artifact_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-b420891-arm-final-20261129/preflight.json",
+    "artifact_sha256": "f8276ad5eea76c02fb85b872016d86577c474dd37cd0d5aeabb5370c20e89fc8",
+    "preflight_diagnostics_sha256": "2c24277dcac2230eb919fdfad6bf19204c355bc7365caef0fd68de8dccb57423",
+    "codex_version": "codex-cli 0.172.0",
+    "harbor_version": "0.25.0",
+    "blockers": [],
+    "live_models_started_during_preflight": false,
+    "harbor_started_during_preflight": false
+  },
+  "arm": {
+    "output_root": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-b420891-arm-final-20261129",
+    "selection_sha256": "712ceb69ec4ed5190f43f0af9320cd84543abc31c0832e463f0bb42429b850a7",
+    "live_report_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-b420891-arm-final-20261129/live-e2e-report.json",
+    "live_report_sha256": "dc73a2c2a079c43c971365fed777e529acd8c5ba687a52ce02a0fdf567f3bb56",
+    "candidate_source_sha": "b420891c713c0b5ba386b07f603396b7815a1d50",
+    "deadline_seconds": 300,
+    "automatic_retry": false,
+    "approve_up_to_calls": 1,
+    "arm_id": "are-09-bananloop_full",
+    "campaign_id": "c-93ef9c45563ed201f64bc8563b397e8f",
+    "worker_status": "CHAMPION_RECOVERY_FAILED",
+    "failure_type": "V2OptimizationError",
+    "failure_site": "bananloop.chatgpt_responses:__call__:514",
+    "safe_failure_detail": "optimizer received a completed provider response with invalid JSON; the failed job is terminal and will not be replayed",
+    "provider_response_status": "COMPLETED_INVALID_OUTPUT",
+    "terminal_not_replayed": true,
+    "automatic_retry": false,
+    "public_score_receipt": "ABSENT",
+    "public_submission_count": 0,
+    "public_submission_unknown": false,
+    "public_dev_evaluator_dispatched": false,
+    "effective_evaluator_scope": {
+      "policy": "PUBLIC_DEV_ONLY_DURING_ARM",
+      "included_tiers": ["dev"],
+      "excluded_tiers": ["validation"],
+      "source_fixture_sha256": "b488a8495436be6284033cb4878e33012ee96d841315d4aabf8a6c1b6c08426d",
+      "effective_fixture_sha256": "18ac066b040c11820ea292c90d79e55e8701090099710885b0ed92b3e762bd09",
+      "effective_fixture_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-b420891-arm-final-20261129/arm/benchmark-public-dev-fixture.json",
+      "effective_fixture_sha256_verified": "18ac066b040c11820ea292c90d79e55e8701090099710885b0ed92b3e762bd09"
+    },
+    "integration_verdict": {
+      "decision_counts": {"FAIL": 2},
+      "verifier_receipt_decisions": {"FAIL": 2},
+      "dev_comparison_verified": false,
+      "comparison_status": "INCOMPLETE",
+      "comparison_error_type": "ChampionPromotionError",
+      "public_score_receipt_available": false
+    },
+    "cleanup_status": "CLEANED",
+    "cleanup_verified": true,
+    "unresolved_jobs": [],
+    "usage": {
+      "model_turns_observed": 7,
+      "input_tokens": 60186,
+      "output_tokens": 2566,
+      "unknown_usage_events": 1,
+      "harbor_model_calls": 5,
+      "harbor_known_usage_requests": 4,
+      "harbor_unknown_usage_requests": 1,
+      "harbor_known_input_tokens": 6900,
+      "harbor_known_output_tokens": 997,
+      "harbor_public_submissions": 0
+    },
+    "timing": {
+      "selection_created_utc": "2026-11-29T10:46:15.561424+00:00",
+      "arm_started_utc": "2026-11-29T10:46:17.268552+00:00",
+      "report_written_utc": "2026-11-29T10:50:55.249944+00:00",
+      "arm_wall_seconds": 277.981392,
+      "deadline_epoch": 1795949477.258411,
+      "deadline_slack_seconds_at_terminal": 22.008467
+    },
+    "checks": {
+      "auto_pivot_observed": true,
+      "four_roles_with_completed_request_ids": true,
+      "harbor_completed": false,
+      "worker_completed": false,
+      "champion_recovery_failed": true,
+      "cleanup_verified": true
+    }
+  },
+  "preflight_only_attempt": {
+    "output_root": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-b420891-arm-20261129",
+    "stage": "BLOCKED_PREFLIGHT",
+    "blocker": "The isolated runtime root initially contained only the SOPCC descriptor; the standard offline preflight required the other 11 catalog descriptors. They were copied unchanged from the previously READY public runtime; no model or Harbor arm was launched in this first attempt."
+  },
+  "scope_integrity": {
+    "private_grader_opened": false,
+    "holdout_opened": false,
+    "old_campaign_db_read_or_modified": false,
+    "old_unknown_replayed": false,
+    "llm_as_judge_used": false,
+    "global_allowlists_modified": false,
+    "source_files_modified": false
+  }
+}

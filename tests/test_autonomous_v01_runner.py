@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import base64
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -23,11 +26,39 @@ from benchmarks.autonomous_v01.runner import (
     build_manifest,
     authorize_benchmark_pivot,
     canonical_sha,
+    _exploration_usage_observation,
+    _validate_fixture_runtime_sources,
     offline_preflight,
     parse_codex_jsonl_usage,
     run_fake_series,
+    shortest_ci_timeout_guidance,
+    sketched_newton_timeout_guidance,
+    sketched_newton_hypothesis_guidance,
 )
+from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
+
+
+def test_newton_fixture_preflight_rejects_stale_runtime_bundle_sources():
+    from benchmarks.autoresearchexam.sketched_newton_runner import _RUNTIME_FILES
+
+    def fixture_bundle(*, stale: bool) -> dict[str, str]:
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w") as archive:
+            for name, source_path in _RUNTIME_FILES.items():
+                content = source_path.read_bytes()
+                if stale and name == "public_devkit.py":
+                    content += b"\n# stale runtime fixture\n"
+                archive.writestr(name, content)
+        return {"evaluator_bundle_base64": base64.b64encode(bundle.getvalue()).decode("ascii")}
+
+    _validate_fixture_runtime_sources("sketched-newton-public-v1", fixture_bundle(stale=False))
+    with pytest.raises(ValueError, match="runtime sources differ.*rebuild the fixture"):
+        _validate_fixture_runtime_sources("sketched-newton-public-v1", fixture_bundle(stale=True))
+
+
+def test_other_task_fixture_preflight_does_not_apply_newton_bundle_rules():
+    _validate_fixture_runtime_sources("shortest-ci-public-v1", {"evaluator_bundle_base64": "invalid"})
 
 
 def _dispatch_fake_executables_through_python(monkeypatch, *paths):
@@ -41,6 +72,14 @@ def _dispatch_fake_executables_through_python(monkeypatch, *paths):
         return original_popen(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", portable_popen)
+
+
+def test_exploration_usage_marks_explicit_no_call_as_zero_but_missing_call_usage_unknown():
+    assert _exploration_usage_observation({"live_model_called": False}, 0) == (
+        {"input_tokens": 0, "output_tokens": 0}, False,
+    )
+    assert _exploration_usage_observation({"live_model_called": False}, 1) == (None, True)
+    assert _exploration_usage_observation({"live_model_called": True}, 0) == (None, True)
 
 
 def test_manifest_freezes_exact_curated_tasks_and_randomizes_only_arm_order():
@@ -163,6 +202,11 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
     assert authorize_benchmark_pivot(
         binding=binding, pivot=pivot, arm_deadline_epoch=deadline, now_epoch=4999,
     ) is True
+    unlimited = {**pivot, "child_agent_call_ceiling": None,
+                 "child_evaluator_call_ceiling": None}
+    assert authorize_benchmark_pivot(
+        binding=binding, pivot=unlimited, arm_deadline_epoch=deadline, now_epoch=4999,
+    ) is True
     changed = {**pivot, "changed_paths": ["src/other.py"]}
     assert authorize_benchmark_pivot(
         binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
@@ -170,6 +214,13 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
     assert authorize_benchmark_pivot(
         binding=binding, pivot=pivot, arm_deadline_epoch=deadline, now_epoch=deadline,
     ) is False
+    for key, invalid in (("child_agent_call_ceiling", 1001),
+                         ("child_evaluator_call_ceiling", -1),
+                         ("child_agent_call_ceiling", "unlimited")):
+        changed = {**pivot, key: invalid}
+        assert authorize_benchmark_pivot(
+            binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
+        ) is False
     for key, replacement in (
         ("task_id", "different-task"),
         ("evaluator_bundle_sha256", "c" * 64),
@@ -181,6 +232,46 @@ def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
         assert authorize_benchmark_pivot(
             binding=binding, pivot=changed, arm_deadline_epoch=deadline, now_epoch=4999,
         ) is False
+
+
+def test_live_e2e_exports_checked_out_agent_modules_to_harbor():
+    from pathlib import Path
+    import os
+
+    checkout = Path("/tmp/live-checkout")
+    result = checkout_pythonpath(checkout, os.pathsep.join(("/opt/extra", str(checkout))))
+    assert result.split(os.pathsep) == [
+        str(checkout.resolve() / "src"), str(checkout.resolve()), "/opt/extra",
+    ]
+
+
+def test_shortest_ci_goal_distinguishes_candidate_and_evaluator_timeouts():
+    guidance = shortest_ci_timeout_guidance()
+    assert "768 candidate subprocess calls" in guidance
+    assert "1536 seconds serially before overhead" in guidance
+    assert "cannot support a safe full-cycle timeout within a 600-second campaign" in guidance
+    assert "protocol review must reject it as infeasible" in guidance
+    assert "pinned backend supplies no finite upper bound" in guidance
+    assert "Do not claim a 300-second wall timeout is safe" in guidance
+
+
+def test_sketched_newton_timeout_guidance_matches_measured_single_instance_contract():
+    guidance = sketched_newton_timeout_guidance()
+    assert "evaluator timeout_seconds=120" in guidance
+    assert "repeatability_runs=1" in guidance
+    assert "90-second candidate-run cap" in guidance
+    assert "these are distinct limits" in guidance
+    assert "completed in 21.734 seconds" in guidance
+    assert "shared campaign deadline remains authoritative" in guidance
+
+
+def test_sketched_newton_hypothesis_context_discloses_prototype_as_non_evidence():
+    guidance = sketched_newton_hypothesis_guidance()
+    assert "-0.382543549852931" in guidance
+    assert "baseline -1.0" in guidance
+    assert "keys g and H" in guidance
+    assert "not a model-authored candidate" in guidance
+    assert "Do not copy the prototype score into campaign evidence" in guidance
 
 
 def test_usage_ledger_is_observational_and_does_not_enforce_a_call_cap(tmp_path):
@@ -283,7 +374,9 @@ def test_fake_series_marks_non_success_arm_outcomes_and_archives_them(tmp_path, 
 
 
 @pytest.mark.parametrize("scenario", ["success", "exploration_failure", "prepare_timeout", "prepare_corrupt", "child_deadline"])
-def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tmp_path, monkeypatch, scenario):
+def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(
+        tmp_path, monkeypatch, scenario, offline_lease_supervision,
+        offline_artifact_inventory):
     """Exercise both production backend classes with subprocess-only fakes."""
     from bananloop.evaluator_fixture import EvaluatorFixtureV1
 
@@ -344,7 +437,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
             "bl=out/'bananloop.json'; harbor=out/'harbor.json'\n"
             "bl.write_text(json.dumps({'repo':repo,'state_dir':state,'candidate_path':candidate,'deadline_epoch':float(deadline)}))\n"
             "job='job-'+task\n"
-            "harbor.write_text(json.dumps({'jobs_dir':str(jobs),'job_name':job,'task_id':task,'overlay_path':sys.argv[8],'candidate_path':candidate,'repo':repo,'bananloop_config':str(bl),'agents':[{}]}))\n"
+            "harbor.write_text(json.dumps({'jobs_dir':str(jobs),'job_name':job,'task_id':task,'overlay_path':sys.argv[8],'tasks':[{'path':sys.argv[8]}],'candidate_path':candidate,'repo':repo,'bananloop_config':str(bl),'agents':[{}]}))\n"
             "print(json.dumps({'bananloop_config':str(bl),'harbor_config':str(harbor)}))\n",
             encoding="utf-8",
         )
@@ -353,7 +446,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
             "source_task_root": str(source), "overlay_path": str(overlay),
             "config_builder_command": [sys.executable, str(config_builder), "{output_dir}",
                                        "{jobs_dir}", task_id, "{candidate_path}", "{repo}",
-                                       "{state_dir}", "{deadline_epoch}", str(overlay)],
+                                           "{state_dir}", "{deadline_epoch}", "{overlay}"],
         }
         adapter = task["adapter"]
         descriptor = {
@@ -369,7 +462,7 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
             "dev_command": ["fake-dev", "--task", task_id],
             "config_builder_command": task["runtime_descriptor"]["config_builder_command"],
         }
-        if adapter["adapter_id"] == "carps-public-v1":
+        if adapter["adapter_id"] in {"carps-public-v1", "sopcc-public-v1"}:
             evidence = tmp_path / "carps-attestation.json"
             evidence.write_text('{"schema":"public-evaluator-attestation-v1"}', encoding="utf-8")
             descriptor["protocol_review_attestation_path"] = str(evidence)
@@ -384,14 +477,17 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
         " opts=dict(zip(args[2::2],args[3::2])); task=pathlib.Path(opts['--source-task']).name\n"
         " assert opts['--adapter-id'].endswith('-public-v1')\n"
         " import runpy\n"
-        " builder=pathlib.Path(opts['--overlay']).parent.parent/('builder-'+task+'.py')\n"
+            " builder=pathlib.Path(__file__).parent/('builder-'+task+'.py')\n"
         " sys.argv=[str(builder),opts['--output-dir'],opts['--jobs-dir'],task,"
         + repr({task["task_id"]: task["adapter"]["candidate_path"] for task in tasks})
         + "[task],opts['--repo'],opts['--state-dir'],opts['--deadline-epoch'],opts['--overlay']]\n"
         " runpy.run_path(str(builder),run_name='__main__'); sys.exit(0)\n"
         "goal=args[args.index('--goal')+1]\n"
+        "assert 'does not report a comparative outcome' in goal\n"
+        "assert 'same approved DEV evaluator' in goal\n"
+        "assert 'requires matching digest-bound DEV receipts and metric evidence' in goal\n"
         "binding=json.loads(goal.split('BANANLOOP_BENCHMARK_BINDING_V1:',1)[1].split('\\n',1)[0])\n"
-        "if binding['adapter_id']=='carps-public-v1':\n"
+        "if binding['adapter_id'] in ('carps-public-v1','sopcc-public-v1'):\n"
         " attestation=args[args.index('--protocol-review-attestation')+1]\n"
         " assert (pathlib.Path(args[args.index('--repo')+1])/attestation).is_file()\n"
         "state=pathlib.Path(args[args.index('--state-dir')+1]); state.mkdir(parents=True, exist_ok=True)\n"
@@ -512,14 +608,16 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(tm
         assert not (archived / "bananloop-optimization.stdout").exists()
         return
     if scenario == "child_deadline":
-        failed, = [item for item in report["runs"] if item["result"]["status"] == "TIMED_OUT"]
+        failed, = [item for item in report["runs"] if item["task_id"] == "act-tensor-sparse-panel-imputation-r2"
+                   and item["system"] == "bananloop_full"]
         result = failed["result"]
-        assert failed["task_id"] == "act-tensor-sparse-panel-imputation-r2"
-        assert result["optimization_returncode"] == 0
+        assert result["status"] == "CHAMPION_RECOVERY_FAILED"
         assert result["harbor_bridge_receipt"]["bananloop_status"] == "DEADLINE_EXCEEDED"
         assert result["usage_unknown"] is True
         assert report["usage"]["unknown_usage_events"] == 1
         assert result["final_artifact"]["status"] == "CAPTURED"
+        assert result["champion_recovery"]["lookup"] == "RECOVERY_FAILED"
+        assert result["champion_recovery"]["error"] == "campaign database is missing or unsafe"
         assert (root / "final-archive" / failed["arm_id"] / "bananloop-optimization.stdout").is_file()
         return
     assert report["usage"]["model_turns_observed"] == 96
@@ -635,7 +733,8 @@ def test_codex_jsonl_marks_malformed_tail_as_unknown(tmp_path):
     assert usage["usage"] is None
 
 
-def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(tmp_path, monkeypatch):
+def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
+        tmp_path, monkeypatch, offline_artifact_inventory):
     initial = tmp_path / "initial"
     initial.mkdir()
     subprocess.run(["git", "init", "-q", str(initial)], check=True)
@@ -699,6 +798,49 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(tmp_path, monk
         task=task, repo=timeout_root / "missing-repo", arm_root=timeout_root / "missing-snapshot",
     )
     assert missing["status"] == "MISSING_OUTPUT"
+    assert missing["files"] == []
+    assert missing["violations"] == []
+
+
+def test_snapshot_missing_output_root_is_missing_but_symlink_root_is_invalid(tmp_path):
+    from benchmarks.autonomous_v01.runner import CodexDirectBackend, inventory_output_files
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    arm = tmp_path / "arm"
+    arm.mkdir()
+    task = {"adapter": {"candidate_path": "generated/answer.py"}}
+
+    absent = CodexDirectBackend.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm)
+    assert absent["status"] == "MISSING_OUTPUT"
+    assert absent["violations"] == []
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / "generated").symlink_to(outside, target_is_directory=True)
+    files, violations = inventory_output_files(repo / "generated")
+    assert files == []
+    assert violations == ["output_root_missing_or_unsafe"]
+
+
+def test_regular_file_guard_rejects_multiple_hard_links():
+    import stat
+    from types import SimpleNamespace
+
+    from benchmarks.autonomous_v01.runner import _is_regular_single_link_file
+
+    mode = stat.S_IFREG | 0o600
+    assert _is_regular_single_link_file(SimpleNamespace(st_mode=mode, st_nlink=1))
+    assert not _is_regular_single_link_file(SimpleNamespace(st_mode=mode, st_nlink=2))
+
+
+def test_windows_reparse_point_metadata_is_classified_as_link():
+    from types import SimpleNamespace
+
+    from benchmarks.autonomous_v01.runner import _is_windows_reparse_point
+
+    assert _is_windows_reparse_point(SimpleNamespace(st_file_attributes=0x400))
+    assert not _is_windows_reparse_point(SimpleNamespace(st_file_attributes=0))
 
 
 def test_full_backend_deadline_polling_uses_inherited_monotonic_deadline(tmp_path, monkeypatch):
@@ -750,6 +892,41 @@ def test_all_catalogue_candidates_exist_in_repository():
         compile(candidate.read_bytes(), str(candidate), "exec")
 
 
+def test_full_backend_explicit_explorer_approval_is_bounded_and_default_safe(tmp_path):
+    kwargs = {
+        "initial_repo": tmp_path,
+        "base_sha": "0" * 40,
+        "runtime_root": tmp_path,
+        "state_root": tmp_path / "state",
+        "jobs_root": tmp_path / "jobs",
+        "manifest_sha256": "0" * 64,
+    }
+    default = BananLoopFullBackend(**kwargs)
+    assert default._exploration_approval_args() == ["--approve-up-to-calls", "0"]
+    approved = BananLoopFullBackend(**kwargs, approve_up_to_calls=1)
+    assert approved._exploration_approval_args() == ["--approve-up-to-calls", "1"]
+    with pytest.raises(ValueError, match="approve_up_to_calls"):
+        BananLoopFullBackend(**kwargs, approve_up_to_calls=True)
+
+
+def test_full_backend_t2_handoff_requires_separate_explicit_opt_in(tmp_path, monkeypatch):
+    kwargs = {
+        "initial_repo": tmp_path,
+        "base_sha": "0" * 40,
+        "runtime_root": tmp_path,
+        "state_root": tmp_path / "state",
+        "jobs_root": tmp_path / "jobs",
+        "manifest_sha256": "0" * 64,
+    }
+    monkeypatch.delenv("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="explicit public subscription opt-in"):
+        BananLoopFullBackend(**kwargs, t2_transport_interruption=True)
+    monkeypatch.setenv("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT", "I_APPROVE_ONE_REAL_REQUEST")
+    enabled = BananLoopFullBackend(**kwargs, t2_transport_interruption=True)
+    assert enabled.t2_transport_interruption is True
+
+
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX-specific")
 def test_full_backend_kills_process_group_after_term_leader_exits(monkeypatch):
     """A terminated group leader can exit while its grandchild keeps running."""
@@ -767,12 +944,16 @@ def test_full_backend_kills_process_group_after_term_leader_exits(monkeypatch):
             return 0
 
     sent_signals = []
-    monkeypatch.setattr(autonomous_runner.os, "killpg",
-                        lambda pid, sig: sent_signals.append((pid, sig)))
+    def fake_killpg(pid, sig):
+        sent_signals.append((pid, sig))
+        if sig == 0:
+            raise ProcessLookupError
+    monkeypatch.setattr(autonomous_runner.os, "killpg", fake_killpg)
 
     BananLoopFullBackend._kill_process(ExitedLeader())
 
-    assert sent_signals == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
+    assert sent_signals == [(4242, signal.SIGTERM), (4242, signal.SIGSTOP),
+                            (4242, signal.SIGKILL), (4242, 0)]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="process groups are POSIX-specific")
@@ -827,3 +1008,17 @@ def test_full_backend_closes_inherited_pipe_when_term_ignoring_child_remains():
             process.wait()
         if process.stdout is not None:
             process.stdout.close()
+
+
+
+def test_usage_ledger_preserves_known_partial_totals_and_unknown_event(tmp_path):
+    ledger = UsageLedger(tmp_path / "usage.sqlite3")
+    ledger.record("arm", "optimization", {
+        "model_turns_observed": 3, "usage": {"input_tokens": 30, "output_tokens": 5},
+        "usage_unknown": True,
+    })
+    report = ledger.summary()
+    assert report["input_tokens"] == 30
+    assert report["output_tokens"] == 5
+    assert report["model_turns_observed"] == 3
+    assert report["unknown_usage_events"] == 1

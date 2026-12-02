@@ -16,6 +16,7 @@ from .chatgpt_plan import ChatGPTPlanAuth, SIWCError
 from .chatgpt_responses import ChatGPTPlanIntegrationVerifier, ChatGPTPlanOptimizer
 from .budget_ledger import BudgetLedger
 from .contracts import OptimizationCampaignSpecV2, RuntimePaths, utc_now
+from .deadlines import deadline_reached, remaining_seconds as deadline_remaining_seconds
 from .evaluator_verification import (
     EvaluatorVerificationError, EvaluatorProtocolAuthority,
     IntegrationVerificationAdapter,
@@ -27,7 +28,14 @@ from .roles import (
     TeamManifestAuthority, TeamRequestV1,
 )
 from .trusted_evaluator import (
-    TrustedEvaluatorAdapter, TrustedEvaluatorError, TrustedPublicEvaluatorFailure,
+    EvaluatorDispatchNotStarted, TrustedEvaluatorAdapter, TrustedEvaluatorError,
+    TrustedPublicEvaluatorFailure,
+)
+from .provider_observability import (
+    ProviderDispatchDeadlineExpired,
+    check_provider_dispatch_deadline,
+    record_local_http_invocation,
+    record_provider_dispatch as _record_provider_dispatch,
 )
 from .v2_optimization_runtime import (
     V2OptimizationError, V2OptimizationRuntime, _atomic_write_report,
@@ -41,6 +49,12 @@ class V2OptimizationCLIError(ValueError):
 
 class _CallAllowanceReached(V2OptimizationCLIError):
     pass
+
+
+def _call_allowance_exhausted(*, benchmark_time_only: bool, spent: int,
+                             approved_calls: int) -> bool:
+    """Finite owner call allowances apply only outside Time Only."""
+    return not benchmark_time_only and spent >= approved_calls
 
 
 def _aggregate_successful_request_usage(
@@ -73,6 +87,123 @@ def _aggregate_successful_request_usage(
     return totals
 
 
+def _request_usage_summary(
+    request_history: dict[str, list[dict[str, Any]]], *, spent: int,
+) -> dict[str, Any]:
+    """Retain known provider usage independently of semantic or job success."""
+    totals = {key: 0 for key in ("input_tokens", "output_tokens", "total_tokens")}
+    known_fields = dict.fromkeys(totals, 0)
+    records = [item for history in request_history.values()
+               if isinstance(history, list) for item in history]
+    seen = set()
+    unknown = max(0, spent - len(records))
+    dispatched = known = 0
+    for record in records:
+        if not isinstance(record, dict) or record.get("dispatched") is not True:
+            unknown += 1
+            continue
+        rid = record.get("request_id")
+        if isinstance(rid, str) and rid:
+            if rid in seen:
+                unknown += 1
+                continue
+            seen.add(rid)
+        dispatched += 1
+        usage = record.get("usage")
+        if record.get("status") not in {
+            "COMPLETED", "FAILED", "COMPLETED_INVALID_OUTPUT",
+        } or not isinstance(usage, dict):
+            unknown += 1
+            continue
+        complete = True
+        for key in totals:
+            value = usage.get(key)
+            if type(value) is int and value >= 0:
+                totals[key] += value
+                known_fields[key] += 1
+            else:
+                complete = False
+        if complete:
+            known += 1
+        else:
+            unknown += 1
+    return {"known_usage": totals, "known_field_counts": known_fields,
+            "known_usage_requests": known, "unknown_usage_requests": unknown,
+            "dispatched_requests": dispatched, "attempted_calls": spent,
+            "complete": spent > 0 and len(records) == spent and known == spent and unknown == 0}
+
+
+def _attach_request_usage(report: dict[str, Any], *, spent: int) -> None:
+    summary = _request_usage_summary(report["request_history"], spent=spent)
+    report["usage_summary"] = summary
+    report["usage"] = summary["known_usage"] if summary["complete"] else "UNKNOWN"
+
+
+def _provider_timeout_in_chain(exc: BaseException) -> bool:
+    """Distinguish a transport timeout from an evaluator or local Git timeout."""
+    from .provider_diagnostics import safe_failure_site
+
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, TimeoutError):
+            site = safe_failure_site(current)
+            if site and site.startswith("bananloop.chatgpt_responses:"):
+                return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _recover_failed_dev_comparison(runtime: V2OptimizationRuntime) -> dict[str, Any]:
+    """Recover a verified public DEV comparison from the last durable promotion.
+
+    This does not schedule an evaluator, replay a model request, or complete
+    the campaign. In particular a timed-out verifier stays UNKNOWN.
+    """
+    from .champion_promotion import ChampionPromotionService
+
+    incomplete = {"status": "INCOMPLETE", "tier": "dev", "comparison_table": []}
+    try:
+        spec = runtime.graph.campaign_spec()
+        if spec.benchmark_integration_tier != "dev":
+            return {**incomplete, "reason": "not a public DEV campaign"}
+        authority = EvaluatorProtocolAuthority(runtime.graph.conn)
+        promotion = ChampionPromotionService(runtime.graph.conn, authority)
+        history = runtime.graph.conn.execute(
+            "SELECT 1 FROM champion_promotion_history WHERE campaign_id=? LIMIT 1",
+            (runtime.campaign_id,),
+        ).fetchone()
+        if history is None:
+            return {**incomplete, "reason": "no durable Champion promotion",
+                    "promotion_status": "NOT_PROMOTED"}
+        champion = promotion.current()
+        row = runtime.graph.conn.execute(
+            "SELECT integration_receipt_digest FROM champion_promotion_history "
+            "WHERE campaign_id=? AND revision=? AND promoted_snapshot_id=?",
+            (runtime.campaign_id, champion["revision"], champion["snapshot_id"]),
+        ).fetchone()
+        if row is None:
+            return {**incomplete, "reason": "no durable Champion promotion"}
+        proposal, _ = authority.approved_protocol(spec.evaluation.approval_digest)
+        authority.require_integration_decision(
+            row[0], decision="PASS", campaign_id=runtime.campaign_id,
+            approval_digest=spec.evaluation.approval_digest,
+            spec_hash=spec.approved_hash(),
+            source_snapshot_id=proposal.protocol.source_snapshot_id,
+            protocol_digest=proposal.protocol.content_digest(),
+            candidate_snapshot_id=champion["snapshot_id"],
+        )
+        comparison = runtime._build_baseline_candidate_delta(champion)
+        return {**comparison, "source": "DURABLE_PRE_FAILURE_CHAMPION",
+                "campaign_completed": False, "champion_revision": champion["revision"]}
+    except Exception as exc:
+        # Keep the original run failure visible even if recovery fails.
+        from .provider_diagnostics import safe_failure_site
+        return {**incomplete, "reason": "durable comparison recovery failed",
+                "error_type": type(exc).__name__, "failure_site": safe_failure_site(exc)}
+
+
 def _public_evaluator_failure_detail(exc: BaseException) -> str | None:
     """Return only a Core-allowlisted public evaluator code from an exception chain."""
     seen: set[int] = set()
@@ -87,13 +218,122 @@ def _public_evaluator_failure_detail(exc: BaseException) -> str | None:
     return None
 
 
+def _durable_evaluator_dispatch(queue: Any, campaign_id: str) -> tuple[str, str | None, str | None]:
+    """Resolve dispatch from the latest durable evaluator job and its event log."""
+    try:
+        job = queue.get_latest_job_for_resource(campaign_id, "evaluator_calls")
+        if job is None:
+            return "UNKNOWN", None, None
+        job_id = job.get("job_id")
+        state = job.get("state")
+        events = queue.events(job_id) if isinstance(job_id, str) else []
+        dispatched_event = any(event.get("event_type") == "JOB_DISPATCHED" for event in events)
+        if state in {"DISPATCHED", "UNKNOWN"} or dispatched_event:
+            return "DISPATCHED", state if isinstance(state, str) else None, job_id
+        if state in {"READY", "LEASED", "CANCELLED"}:
+            return "NOT_DISPATCHED", state, job_id
+        # A completed latest job cannot explain a pre-dispatch failure, and an
+        # unfamiliar state must not be reported as a refusal.
+        return "UNKNOWN", state if isinstance(state, str) else None, job_id
+    except Exception:
+        # If durable evidence cannot be read, fail closed instead of asserting
+        # that no evaluator request was dispatched.
+        return "UNKNOWN", None, None
+
+
+def _evaluator_stop_evidence(exc: BaseException, *, queue: Any | None = None,
+                             campaign_id: str | None = None) -> dict[str, str] | None:
+    """Expose only typed dispatch/timeout facts, never infer them from text."""
+    detail = _public_evaluator_failure_detail(exc)
+    if detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT":
+        # The ARE runner raises this typed timeout only inside evaluate_dev;
+        # Core marks the durable external-dispatch checkpoint immediately
+        # before that callback. The score and evaluator usage are indeterminate.
+        return {
+            "dispatch_state": "DISPATCHED",
+            "outcome": "UNKNOWN",
+            "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+        }
+    if detail in {
+        "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
+        "PUBLIC_DEV_CLEANUP_UNVERIFIED",
+    }:
+        # The evaluator request was dispatched, but containment cleanup did
+        # not produce the complete receipt required to classify a timeout as
+        # safely stopped.  Do not turn this into a terminal score or retry.
+        suffix = (
+            "TIMEOUT_CLEANUP_UNVERIFIED"
+            if detail == "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED"
+            else "CLEANUP_UNVERIFIED"
+        )
+        return {
+            "dispatch_state": "DISPATCHED",
+            "outcome": "UNKNOWN",
+            "stop_reason": f"PUBLIC_DEV_{suffix}_AFTER_DISPATCH",
+        }
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, EvaluatorDispatchNotStarted):
+            dispatch_state, durable_state, job_id = (
+                _durable_evaluator_dispatch(queue, campaign_id)
+                if queue is not None and isinstance(campaign_id, str) and campaign_id
+                else ("UNKNOWN", None, None)
+            )
+            if dispatch_state == "DISPATCHED":
+                evidence = {
+                    "dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+                    "stop_reason": "EVALUATOR_JOB_DISPATCHED_OUTCOME_UNKNOWN",
+                }
+                if durable_state:
+                    evidence["durable_job_state"] = durable_state
+                if job_id:
+                    evidence["job_id"] = job_id
+                return evidence
+            if dispatch_state == "UNKNOWN":
+                evidence = {
+                    "dispatch_state": "UNKNOWN", "outcome": "UNKNOWN",
+                    "stop_reason": "DURABLE_EVALUATOR_DISPATCH_STATE_UNAVAILABLE",
+                }
+                if job_id:
+                    evidence["job_id"] = job_id
+                return evidence
+            return {
+                "dispatch_state": "NOT_DISPATCHED",
+                "outcome": "CANCELLED_WITHOUT_EVALUATOR_USAGE",
+                "stop_reason": "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+                **({"durable_job_state": durable_state} if durable_state else {}),
+                **({"job_id": job_id} if job_id else {}),
+            }
+        current = current.__cause__ or current.__context__
+    return None
+
+
+# Keep time for the owner report, Harbor shutdown and exact Git export.
+# This is an admission reserve, not a second or extended campaign deadline.
+DEADLINE_FINALIZATION_RESERVE_SECONDS = 120
+
+
+def _deadline_stop_requested(deadline_epoch: float | None, model_timeout: int,
+                             *, now: float | None = None) -> bool:
+    if deadline_epoch is None:
+        return False
+    current = time.time() if now is None else now
+    return deadline_epoch - current <= DEADLINE_FINALIZATION_RESERVE_SECONDS + model_timeout
+
+
+def _campaign_deadline_reached(deadline_epoch: float | None) -> bool:
+    return deadline_epoch is not None and deadline_reached(float(deadline_epoch))
+
+
 def _task_request_timeout(deadline_epoch: float | None, ceiling: int,
                           *, now: float | None = None) -> int:
     """Bound each model request by the durable outer task deadline."""
     if deadline_epoch is None:
         return ceiling
-    current = time.time() if now is None else now
-    remaining = int(float(deadline_epoch) - current)
+    remaining = (int(float(deadline_epoch) - (time.time() if now is None else now))
+                 if now is not None else deadline_remaining_seconds(float(deadline_epoch)))
     if remaining < 1:
         raise V2OptimizationCLIError("AutoResearchExam task deadline expired before model dispatch")
     return min(ceiling, remaining)
@@ -144,8 +384,12 @@ def _mark_optimization_complete(database: Path, spec: OptimizationCampaignSpecV2
     """Record terminal campaign state only after the scheduler reports completion."""
     from .lock import CampaignLock
 
-    if report.get("status") != "ALL_NODES_COMPLETE":
-        raise V2OptimizationCLIError("only a fully completed optimization can become terminal")
+    scheduler_status = report.get("status")
+    if scheduler_status not in {"ALL_NODES_COMPLETE", "DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION"}:
+        raise V2OptimizationCLIError("only a completed or deadline-finalized optimization can become terminal")
+    terminal_status = "GOAL_MET" if scheduler_status == "ALL_NODES_COMPLETE" else "STOPPED"
+    if terminal_status == "STOPPED" and spec.benchmark_integration_tier != "dev":
+        raise V2OptimizationCLIError("deadline finalization requires public DEV")
     report_digest = hashlib.sha256(json.dumps(
         report, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
     ).encode("utf-8")).hexdigest()
@@ -158,18 +402,18 @@ def _mark_optimization_complete(database: Path, spec: OptimizationCampaignSpecV2
         row = conn.execute("SELECT spec_hash,status FROM campaigns WHERE id=1").fetchone()
         if row is None or row[0] != spec.approved_hash():
             raise V2OptimizationCLIError("campaign identity changed before terminal recording")
-        if row[1] == "GOAL_MET":
+        if row[1] == terminal_status:
             conn.commit()
             return
         if row[1] not in {"READY", "RUNNING"}:
-            raise V2OptimizationCLIError("campaign cannot enter GOAL_MET from its current state")
+            raise V2OptimizationCLIError("campaign cannot enter terminal state from its current state")
         now = utc_now()
-        conn.execute("UPDATE campaigns SET status='GOAL_MET',updated_at=? WHERE id=1", (now,))
+        conn.execute("UPDATE campaigns SET status=?,updated_at=? WHERE id=1", (terminal_status, now))
         conn.execute(
             "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
             ("V2_CAMPAIGN_TERMINAL", json.dumps({
                 "campaign_id": report.get("campaign_id"),
-                "spec_hash": spec.approved_hash(), "status": "GOAL_MET",
+                "spec_hash": spec.approved_hash(), "status": terminal_status,
                 "scheduler_status": report["status"], "report_digest": report_digest,
             }, sort_keys=True, separators=(",", ":")), now),
         )
@@ -187,15 +431,16 @@ def _mark_optimization_complete(database: Path, spec: OptimizationCampaignSpecV2
 def _close_completed_child_allocation(result: dict[str, Any], *,
                                       spec: OptimizationCampaignSpecV2,
                                       database: Path, registry: CampaignRegistry) -> dict[str, Any]:
-    if result.get("status") != "ALL_NODES_COMPLETE":
+    if result.get("status") not in {"ALL_NODES_COMPLETE", "DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION"}:
         return result
+    terminal_status = "GOAL_MET" if result["status"] == "ALL_NODES_COMPLETE" else "STOPPED"
     _mark_optimization_complete(database, spec, result)
     allocation_closed = False
     if spec.parent is not None:
         settlement_ledger = BudgetLedger(registry.path)
         try:
             settlement_ledger.close_child(
-                spec.parent.allocation_id, terminal_status="GOAL_MET",
+                spec.parent.allocation_id, terminal_status=terminal_status,
             )
         finally:
             settlement_ledger.close()
@@ -203,7 +448,7 @@ def _close_completed_child_allocation(result: dict[str, Any], *,
         result = _mark_parent_campaign_complete(
             result, spec=spec, database=database, registry=registry,
         )
-    result["campaign_terminal_status"] = "GOAL_MET"
+    result["campaign_terminal_status"] = terminal_status
     result["child_allocation_closed"] = allocation_closed
     return result
 
@@ -214,8 +459,10 @@ def _mark_parent_campaign_complete(result: dict[str, Any], *,
                                    registry: CampaignRegistry) -> dict[str, Any]:
     """Finalize the parent after its authorized child and evaluator handoff complete."""
     parent_ref = spec.parent
-    if parent_ref is None or result.get("status") != "ALL_NODES_COMPLETE":
+    scheduler_status = result.get("status")
+    if parent_ref is None or scheduler_status not in {"ALL_NODES_COMPLETE", "DEADLINE_FINALIZED", "DEADLINE_NO_VERIFIED_CHAMPION"}:
         return result
+    terminal_status = "GOAL_MET" if scheduler_status == "ALL_NODES_COMPLETE" else "STOPPED"
     if not (parent_ref.parent_spec_hash and parent_ref.pivot_decision_id
             and parent_ref.pivot_proposal_id and parent_ref.pivot_proposal_digest
             and parent_ref.protocol_handoff_digest):
@@ -240,7 +487,7 @@ def _mark_parent_campaign_complete(result: dict[str, Any], *,
     if (not isinstance(final_report, dict)
             or final_report.get("campaign_id") != parent_ref.parent_campaign_id
             or final_report.get("optimization_campaign_id") != child_id
-            or final_report.get("status") != "ALL_NODES_COMPLETE"):
+            or final_report.get("status") != scheduler_status):
         raise V2OptimizationCLIError("parent final report does not prove this completed optimization")
 
     if not database.is_file() or database.is_symlink():
@@ -261,7 +508,7 @@ def _mark_parent_campaign_complete(result: dict[str, Any], *,
     exploration = final_report.get("exploration_report")
     review = exploration.get("protocol_review", {}) if isinstance(exploration, dict) else {}
     if (child is None or child["spec_hash"] != spec.approved_hash()
-            or child["status"] != "GOAL_MET"
+            or child["status"] != terminal_status
             or handoff is None or handoff["handoff_digest"] != parent_ref.protocol_handoff_digest
             or handoff["child_spec_hash"] != spec.approved_hash()
             or handoff["approval_digest"] != review.get("approval_digest")):
@@ -316,25 +563,25 @@ def _mark_parent_campaign_complete(result: dict[str, Any], *,
                     or decision["decision"] != "approve" or decision["status"] != "APPROVED"):
                 raise V2OptimizationCLIError("parent owner approval does not match frozen child lineage")
             allowed_status = "PAUSED_NEEDS_INPUT"
-        if campaign["status"] not in {allowed_status, "GOAL_MET"}:
-            raise V2OptimizationCLIError("parent campaign cannot enter GOAL_MET from its current state")
-        if campaign["status"] != "GOAL_MET":
+        if campaign["status"] not in {allowed_status, terminal_status}:
+            raise V2OptimizationCLIError("parent campaign cannot enter terminal state from its current state")
+        if campaign["status"] != terminal_status:
             now = utc_now()
-            final_report["campaign_terminal_status"] = "GOAL_MET"
+            final_report["campaign_terminal_status"] = terminal_status
             final_report["terminalized_at"] = now
             digest = hashlib.sha256(json.dumps(
                 final_report, sort_keys=True, separators=(",", ":"),
                 ensure_ascii=False, allow_nan=False,
             ).encode("utf-8")).hexdigest()
             conn.execute(
-                "UPDATE campaigns SET status='GOAL_MET',updated_at=? WHERE id=1", (now,),
+                "UPDATE campaigns SET status=?,updated_at=? WHERE id=1", (terminal_status, now),
             )
             conn.execute(
                 "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
                 ("V2_CAMPAIGN_TERMINAL", json.dumps({
                     "campaign_id": parent_ref.parent_campaign_id,
                     "spec_hash": parent_ref.parent_spec_hash,
-                    "status": "GOAL_MET", "scheduler_status": "ALL_NODES_COMPLETE",
+                    "status": terminal_status, "scheduler_status": scheduler_status,
                     "child_campaign_id": child_id, "report_digest": digest,
                 }, sort_keys=True, separators=(",", ":")), now),
             )
@@ -343,7 +590,7 @@ def _mark_parent_campaign_complete(result: dict[str, Any], *,
                 "SELECT created_at FROM events WHERE event_type='V2_CAMPAIGN_TERMINAL' "
                 "ORDER BY seq DESC LIMIT 1",
             ).fetchone()
-            final_report["campaign_terminal_status"] = "GOAL_MET"
+            final_report["campaign_terminal_status"] = terminal_status
             final_report.setdefault(
                 "terminalized_at", terminal_event["created_at"] if terminal_event else utc_now(),
             )
@@ -364,7 +611,7 @@ def _mark_parent_campaign_complete(result: dict[str, Any], *,
         report_path.with_suffix(".md"),
         _render_final_report_markdown(final_report).encode("utf-8"),
     )
-    result["parent_campaign_terminal_status"] = "GOAL_MET"
+    result["parent_campaign_terminal_status"] = terminal_status
     result["final_report_path"] = str(report_path)
     result["final_report_markdown_path"] = str(report_path.with_suffix(".md"))
     return result
@@ -521,23 +768,233 @@ def _safe_paths(visible_paths: list[str], write_paths: list[str]) -> tuple[list[
     return sorted(visible), sorted(writes)
 
 
+def _t2_promotion_checkpoint(database: Path, campaign_id: str,
+                             starting_revision: int) -> dict[str, Any] | None:
+    """Return a durable T2 handoff only for a newly receipt-verified promotion."""
+    handoff_event = "T2_TEST_PROMOTION_HANDOFF"
+    with sqlite3.connect(database, timeout=5) as conn:
+        existing = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type=? ORDER BY seq DESC LIMIT 1",
+            (handoff_event,),
+        ).fetchone()
+        if existing is not None:
+            payload = json.loads(existing[0])
+            if not isinstance(payload, dict) or payload.get("campaign_id") != campaign_id:
+                raise V2OptimizationCLIError("persisted T2 handoff identity is invalid")
+            revision = payload.get("revision")
+            snapshot_id = payload.get("snapshot_id")
+            receipt_digest = payload.get("integration_receipt_digest")
+        else:
+            tables = {row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "champion_state" not in tables or "champion_promotion_history" not in tables:
+                return None
+            state = conn.execute(
+                "SELECT campaign_id,snapshot_id,revision FROM champion_state WHERE id=1",
+            ).fetchone()
+            if state is None or state[0] != campaign_id or state[2] <= starting_revision:
+                return None
+            revision = state[2]
+            if revision != starting_revision + 1:
+                raise V2OptimizationCLIError("T2 handoff observed a skipped Champion revision")
+            history = conn.execute(
+                "SELECT previous_snapshot_id,promoted_snapshot_id,integration_receipt_digest "
+                "FROM champion_promotion_history WHERE campaign_id=? AND revision=?",
+                (campaign_id, revision),
+            ).fetchone()
+            if history is None or history[0] == history[1] or history[1] != state[1]:
+                raise V2OptimizationCLIError("T2 handoff lacks a strict promotion history row")
+            snapshot_id, receipt_digest = history[1], history[2]
+
+        state = conn.execute(
+            "SELECT campaign_id,snapshot_id,revision FROM champion_state WHERE id=1",
+        ).fetchone()
+        history = conn.execute(
+            "SELECT previous_snapshot_id,promoted_snapshot_id,integration_receipt_digest "
+            "FROM champion_promotion_history WHERE campaign_id=? AND revision=?",
+            (campaign_id, revision),
+        ).fetchone()
+        if (state is None or state[0] != campaign_id or state[1] != snapshot_id
+                or state[2] != revision or history is None
+                or history[0] == history[1] or history[1] != snapshot_id
+                or history[2] != receipt_digest or type(revision) is not int or revision < 1
+                or not isinstance(snapshot_id, str)
+                or not isinstance(receipt_digest, str)):
+            raise V2OptimizationCLIError("persisted T2 handoff no longer matches strict promotion history")
+        _verify_t2_strict_integration_receipt(
+            conn, campaign_id=campaign_id, source_snapshot_id=history[0],
+            candidate_snapshot_id=snapshot_id, receipt_digest=receipt_digest,
+        )
+
+    from benchmarks.autonomous_v01.champion_recovery import (
+        ChampionRecoveryError, resolve_champion,
+    )
+
+    try:
+        recovered_snapshot, recovered_status = resolve_champion(
+            database.parent, campaign_id,
+        )
+    except ChampionRecoveryError as exc:
+        raise V2OptimizationCLIError(
+            "T2 handoff Champion receipt verification failed closed",
+        ) from exc
+    if recovered_status != "CHAMPION_RECOVERED" or recovered_snapshot != snapshot_id:
+        raise V2OptimizationCLIError("T2 handoff pointer is not receipt-verified")
+    checkpoint = {
+        "campaign_id": campaign_id, "revision": revision,
+        "snapshot_id": snapshot_id,
+        "integration_receipt_digest": receipt_digest,
+    }
+    with sqlite3.connect(database, timeout=5, isolation_level=None) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        found = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type=? ORDER BY seq DESC LIMIT 1",
+            (handoff_event,),
+        ).fetchone()
+        if found is None:
+            conn.execute(
+                "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+                (handoff_event, json.dumps(checkpoint, sort_keys=True, separators=(",", ":")), utc_now()),
+            )
+        else:
+            persisted = json.loads(found[0])
+            if persisted != checkpoint:
+                conn.rollback()
+                raise V2OptimizationCLIError("persisted T2 handoff checkpoint changed identity")
+        conn.commit()
+    return checkpoint
+
+
+def _arm_t2_promotion_handoff(database: Path, campaign_id: str,
+                              deadline_epoch: float) -> int:
+    """Persist the test-only starting revision so a crash can resume without guessing."""
+    event_type = "T2_TEST_HANDOFF_ARMED"
+    with sqlite3.connect(database, timeout=5, isolation_level=None) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        records = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type=? ORDER BY seq",
+            (event_type,),
+        ).fetchall()
+        if records:
+            if len(records) != 1:
+                conn.rollback()
+                raise V2OptimizationCLIError("T2 handoff arm record is duplicated")
+            record = json.loads(records[0][0])
+            if (not isinstance(record, dict) or record.get("campaign_id") != campaign_id
+                    or record.get("deadline_epoch") != deadline_epoch
+                    or type(record.get("starting_revision")) is not int
+                    or record["starting_revision"] != 0):
+                conn.rollback()
+                raise V2OptimizationCLIError("T2 handoff arm record changed identity")
+            conn.commit()
+            return record["starting_revision"]
+
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        history_count = 0
+        if "champion_promotion_history" in tables:
+            history_count = int(conn.execute(
+                "SELECT COUNT(*) FROM champion_promotion_history WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()[0])
+        pointer = None
+        if "champion_state" in tables:
+            pointer = conn.execute(
+                "SELECT campaign_id,snapshot_id,revision FROM champion_state WHERE id=1",
+            ).fetchone()
+        if history_count or (pointer is not None and (pointer[0] != campaign_id or pointer[2] != 0)):
+            conn.rollback()
+            raise V2OptimizationCLIError("T2 handoff must be armed before the first promotion")
+        record = {
+            "campaign_id": campaign_id, "deadline_epoch": deadline_epoch,
+            "starting_revision": 0,
+        }
+        conn.execute(
+            "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+            (event_type, json.dumps(record, sort_keys=True, separators=(",", ":")), utc_now()),
+        )
+        conn.commit()
+    return 0
+
+
+def _verify_t2_strict_integration_receipt(
+    conn: sqlite3.Connection, *, campaign_id: str, source_snapshot_id: str,
+    candidate_snapshot_id: str, receipt_digest: str,
+) -> None:
+    from .evaluator_verification import (
+        IntegrationCoreEvidenceV1, IntegrationVerifierReceiptV1,
+    )
+
+    campaign = conn.execute("SELECT spec_hash FROM campaigns WHERE id=1").fetchone()
+    receipt_row = conn.execute(
+        "SELECT receipt_json,core_evidence_digest FROM evaluator_integration_receipts "
+        "WHERE receipt_digest=? AND campaign_id=? AND candidate_snapshot_id=? "
+        "AND decision='PASS'",
+        (receipt_digest, campaign_id, candidate_snapshot_id),
+    ).fetchone()
+    if campaign is None or receipt_row is None:
+        raise V2OptimizationCLIError("T2 handoff lacks a durable Integration PASS receipt")
+    try:
+        receipt = IntegrationVerifierReceiptV1.model_validate_json(receipt_row[0])
+        evidence_row = conn.execute(
+            "SELECT evidence_json FROM evaluator_integration_evidence WHERE evidence_digest=?",
+            (receipt_row[1],),
+        ).fetchone()
+        evidence = (IntegrationCoreEvidenceV1.model_validate_json(evidence_row[0])
+                    if evidence_row is not None else None)
+    except (ValueError, TypeError) as exc:
+        raise V2OptimizationCLIError("T2 handoff Integration PASS evidence is corrupt") from exc
+    if (evidence is None or receipt.receipt_digest != receipt_digest
+            or receipt.campaign_id != campaign_id or receipt.spec_hash != campaign[0]
+            or receipt.source_snapshot_id != source_snapshot_id
+            or receipt.candidate_snapshot_id != candidate_snapshot_id
+            or receipt.core_evidence_digest != receipt_row[1] or receipt.decision != "PASS"
+            or evidence.campaign_id != campaign_id or evidence.spec_hash != campaign[0]
+            or evidence.source_snapshot_id != source_snapshot_id
+            or evidence.candidate_snapshot_id != candidate_snapshot_id
+            or evidence.evidence_digest != receipt_row[1] or evidence.decision != "PASS"):
+        raise V2OptimizationCLIError("T2 handoff Integration receipt binding is inconsistent")
+    strict_improvement = (
+        evidence.candidate_metric > evidence.baseline_metric
+        if evidence.direction == "MAXIMIZE"
+        else evidence.candidate_metric < evidence.baseline_metric
+    )
+    if not strict_improvement:
+        raise V2OptimizationCLIError("T2 handoff Integration evidence does not prove strict improvement")
+
+
 def run_v2_optimize(args: Namespace, *,
                     optimizer_factory: Callable[..., Any] | None = None,
                     verifier_factory: Callable[..., Any] | None = None,
-                    evaluator_runner_factory: Callable[[Any], Any] | None = None) -> dict[str, Any]:
+                    optimizer_transport_factory: Callable[..., Any] | None = None,
+                    evaluator_runner_factory: Callable[[Any], Any] | None = None,
+                    deadline_cleanup_handoff: bool = False,
+                    test_only_t2_promotion_handoff: bool = False) -> dict[str, Any]:
     """Run one bounded Optimization child using its frozen spec and role registry.
 
     Provider request allowance is shared by optimizer and integration verifier.
     Trusted evaluation runs in Core and does not spend model requests.
     """
+    if optimizer_factory is not None and optimizer_transport_factory is not None:
+        raise V2OptimizationCLIError(
+            "production transport injection cannot be combined with a replacement optimizer factory",
+        )
+    if not isinstance(test_only_t2_promotion_handoff, bool):
+        raise V2OptimizationCLIError("test-only T2 handoff flag must be a boolean")
+    if test_only_t2_promotion_handoff and (
+            os.environ.get("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT")
+            != "I_APPROVE_ONE_REAL_REQUEST"
+            or os.environ.get("OPENAI_API_KEY")
+            or getattr(args, "approve_live_transport_fault", False) is not True):
+        raise V2OptimizationCLIError("test-only T2 handoff requires its explicit live opt-in")
     benchmark_time_only = getattr(args, "benchmark_time_only", False)
     if not isinstance(benchmark_time_only, bool):
         raise V2OptimizationCLIError("benchmark_time_only must be a boolean")
-    execution_ceiling = 1000 if benchmark_time_only else 100
-    if (isinstance(args.approve_up_to_calls, bool)
-            or not 0 <= args.approve_up_to_calls <= execution_ceiling
-            or isinstance(args.max_steps, bool) or not 1 <= args.max_steps <= execution_ceiling
-            or isinstance(args.timeout_seconds, bool) or not 1 <= args.timeout_seconds <= 300):
+    if ((not benchmark_time_only and (isinstance(args.approve_up_to_calls, bool)
+            or not 0 <= args.approve_up_to_calls <= 100
+            or isinstance(args.max_steps, bool) or not 1 <= args.max_steps <= 100))
+            or isinstance(args.timeout_seconds, bool)
+            or not 1 <= args.timeout_seconds <= (3600 if benchmark_time_only else 300)):
         raise V2OptimizationCLIError("call, step, or timeout bounds are invalid")
     task_deadline_epoch = getattr(args, "task_deadline_epoch", None)
     if task_deadline_epoch is not None and (
@@ -573,19 +1030,17 @@ def run_v2_optimize(args: Namespace, *,
         raise V2OptimizationCLIError("campaign has no safe initialized v2 database")
 
     graph = GraphRepository.open(str(database), campaign_id=args.campaign_id)
-    queue = registry.worker_queue()
+    queue = registry.worker_queue(recover=True)
     try:
         spec = graph.campaign_spec()
         if not isinstance(spec, OptimizationCampaignSpecV2):
             raise V2OptimizationCLIError("campaign is not an approved v2 Optimization child")
         if benchmark_time_only and (
-                spec.autonomy.mode != "FULL_AUTO"
-                or spec.max_candidate_iterations is not None
-                or spec.budget.max_agent_calls > 1000
-                or spec.budget.max_evaluator_calls > 1000):
+                not spec.time_only or spec.autonomy.mode != "FULL_AUTO"
+                or spec.max_candidate_iterations is not None):
             raise V2OptimizationCLIError(
                 "time-only execution requires a benchmark Full Auto child without an iteration cap "
-                "and with disclosed technical budgets at or below 1000"
+                "with unbounded resource budgets"
             )
         if spec.source_repo != str(repo):
             raise V2OptimizationCLIError("campaign source repository does not match --repo")
@@ -639,8 +1094,29 @@ def run_v2_optimize(args: Namespace, *,
             state_root=state_root, role_registry=role_registry,
             trusted_evaluator=trusted, integration_verifier=integration,
         )
+        t2_starting_revision: int | None = None
+        if test_only_t2_promotion_handoff:
+            if (not benchmark_time_only or task_deadline_epoch is None or spec.parent is None
+                    or spec.benchmark_integration_tier != "dev"):
+                raise V2OptimizationCLIError(
+                    "test-only T2 handoff requires an inherited-deadline public DEV child",
+                )
+            with sqlite3.connect(database, timeout=5) as conn:
+                tables = {row[0] for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                t2_starting_revision = _arm_t2_promotion_handoff(
+                    database, args.campaign_id, float(task_deadline_epoch),
+                )
+
+        def promotion_handoff() -> dict[str, Any] | None:
+            if not test_only_t2_promotion_handoff:
+                return None
+            assert t2_starting_revision is not None
+            return _t2_promotion_checkpoint(
+                database, args.campaign_id, t2_starting_revision,
+            )
         plan = runtime.plan()
-        if args.approve_up_to_calls == 0:
+        if not benchmark_time_only and args.approve_up_to_calls == 0:
             saved_report = _saved_completed_run_report(state_root, args.campaign_id)
             if plan.reason == "ALL_NODES_COMPLETE" and saved_report is not None:
                 # A completed graph with durable verification/HOLDOUT evidence
@@ -709,17 +1185,63 @@ def run_v2_optimize(args: Namespace, *,
                 database, {"role_id": role_id, **receipt},
             )
 
+        def observe_dispatch(role_id: str):
+            def record(receipt: dict[str, Any]) -> None:
+                try:
+                    _record_provider_dispatch(
+                        database, {"role_id": role_id, **receipt},
+                        deadline_epoch=task_deadline_epoch,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2OptimizationCLIError(str(exc)) from exc
+            return record
+
+        def guard_dispatch() -> None:
+            try:
+                check_provider_dispatch_deadline(task_deadline_epoch)
+            except ProviderDispatchDeadlineExpired as exc:
+                raise V2OptimizationCLIError(str(exc)) from exc
+
+        def observe_http_invocation(role_id: str):
+            def record(event: dict[str, Any]) -> None:
+                try:
+                    record_local_http_invocation(
+                        database, {"role_id": role_id, **event},
+                        deadline_epoch=task_deadline_epoch,
+                    )
+                except ProviderDispatchDeadlineExpired as exc:
+                    raise V2OptimizationCLIError(str(exc)) from exc
+            return record
+
         optimizer_ctor = optimizer_factory or ChatGPTPlanOptimizer
         verifier_ctor = verifier_factory or ChatGPTPlanIntegrationVerifier
+        optimizer_kwargs: dict[str, Any] = {
+            "call_observer": observe("optimizer"),
+        }
+        verifier_kwargs: dict[str, Any] = {
+            "call_observer": observe("integration_verifier"),
+        }
+        # Custom test/owner supplied transports keep their established contract;
+        # the production HTTP adapters persist a write-ahead dispatch event.
+        if optimizer_factory is None:
+            optimizer_kwargs["dispatch_observer"] = observe_dispatch("optimizer")
+            optimizer_kwargs["dispatch_guard"] = guard_dispatch
+            optimizer_kwargs["http_invocation_observer"] = observe_http_invocation("optimizer")
+            if optimizer_transport_factory is not None:
+                optimizer_kwargs["transport_factory"] = optimizer_transport_factory
+        if verifier_factory is None:
+            verifier_kwargs["dispatch_observer"] = observe_dispatch("integration_verifier")
+            verifier_kwargs["dispatch_guard"] = guard_dispatch
+            verifier_kwargs["http_invocation_observer"] = observe_http_invocation("integration_verifier")
         optimizer = optimizer_ctor(
             auth, approved_model=optimizer_role.model,
             timeout_seconds=initial_model_timeout,
-            call_observer=observe("optimizer"),
+            **optimizer_kwargs,
         )
         verifier = verifier_ctor(
             auth, approved_model=verifier_role.model,
             timeout_seconds=initial_model_timeout,
-            call_observer=observe("integration_verifier"),
+            **verifier_kwargs,
         )
         try:
             optimizer.check_model()
@@ -757,7 +1279,11 @@ def run_v2_optimize(args: Namespace, *,
 
         def consume_approval() -> None:
             nonlocal spent
-            if spent >= args.approve_up_to_calls:
+            if _call_allowance_exhausted(
+                benchmark_time_only=benchmark_time_only,
+                spent=spent,
+                approved_calls=args.approve_up_to_calls,
+            ):
                 raise _CallAllowanceReached(
                     "owner-approved model-call allowance is exhausted; resume with a new explicit allowance",
                 )
@@ -798,17 +1324,21 @@ def run_v2_optimize(args: Namespace, *,
                 visible_paths=visible_paths, write_paths=write_paths,
                 model_reply=bounded_optimizer,
                 integration_verifier_executor=verifier_executor,
-                max_steps=args.max_steps, benchmark_time_only=benchmark_time_only,
+                max_steps=None if benchmark_time_only else args.max_steps,
+                benchmark_time_only=benchmark_time_only,
                 worker_id="v2-optimization-cli",
+                deadline_stop_requested=(
+                    lambda: _campaign_deadline_reached(task_deadline_epoch)
+                ) if benchmark_time_only and task_deadline_epoch is not None else None,
+                deadline_epoch=(float(task_deadline_epoch)
+                                if benchmark_time_only and task_deadline_epoch is not None else None),
+                deadline_cleanup_handoff=deadline_cleanup_handoff,
+                promotion_handoff=(promotion_handoff
+                                   if test_only_t2_promotion_handoff else None),
             )
-            if benchmark_time_only and (
-                result.get("status") in {"STEP_LIMIT", "BUDGET_EXHAUSTED"}
-                or spent >= execution_ceiling
-            ):
+            if benchmark_time_only and result.get("status") == "BUDGET_EXHAUSTED":
                 result["technical_limit_status"] = result.get("status")
-                result["status"] = "LIMIT_EXHAUSTED"
-                result["technical_call_ceiling"] = execution_ceiling
-                result["technical_step_ceiling"] = args.max_steps
+                result["status"] = "RESOURCE_GATE_BLOCKED"
             result.update({
                 "mode": "OPTIMIZATION", "profile": "FULL",
                 "role_registry_digest": role_registry.digest(),
@@ -821,26 +1351,24 @@ def run_v2_optimize(args: Namespace, *,
                 },
                 "automatic_replay": False,
             })
-            result["usage"] = _aggregate_successful_request_usage(
-                result["request_history"], spent=spent,
-            )
+            _attach_request_usage(result, spent=spent)
             result = _close_completed_child_allocation(
                 result, spec=spec, database=database, registry=registry,
             )
             return result
         except _CallAllowanceReached as exc:
             report = {
-                "status": "LIMIT_EXHAUSTED" if benchmark_time_only else "OWNER_APPROVAL_REQUIRED",
+                "status": "TIME_ONLY_UNEXPECTED_ALLOWANCE_STOP" if benchmark_time_only else "OWNER_APPROVAL_REQUIRED",
                 "mode": "OPTIMIZATION",
                 "campaign_id": args.campaign_id, "provider_call_attempts": spent,
                 "failure_type": type(exc).__name__, "usage": "UNKNOWN",
-                "technical_call_ceiling": 1000 if benchmark_time_only else None,
                 "automatic_replay": False,
                 "request_history": {
                     name: list(getattr(provider, "request_history", []))
                     for name, provider in providers.items()
                 },
             }
+            _attach_request_usage(report, spent=spent)
             report["report_path"] = _write_cli_report(
                 state_root, report, campaign_id=args.campaign_id,
             )
@@ -865,12 +1393,23 @@ def run_v2_optimize(args: Namespace, *,
                     for name, provider in providers.items()
                 },
             }
+            evaluator_stop = _evaluator_stop_evidence(
+                exc, queue=queue, campaign_id=args.campaign_id,
+            )
+            if evaluator_stop is not None:
+                report["evaluator_stop"] = evaluator_stop
+                report["termination_reason"] = evaluator_stop["stop_reason"]
             site = safe_failure_site(exc)
             if site is not None:
                 report["failure_site"] = site
             diagnostics = safe_chatgpt_failure_diagnostics(exc)
             if diagnostics:
                 report["failure_diagnostics"] = diagnostics
+            if _provider_timeout_in_chain(exc):
+                report["termination_reason"] = "PROVIDER_TIMEOUT"
+            if benchmark_time_only and spec.benchmark_integration_tier == "dev":
+                report["baseline_candidate_delta"] = _recover_failed_dev_comparison(runtime)
+            _attach_request_usage(report, spent=spent)
             report["report_path"] = _write_cli_report(
                 state_root, report, campaign_id=args.campaign_id,
             )

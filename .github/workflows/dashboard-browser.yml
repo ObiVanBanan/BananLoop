@@ -26,4 +26,18 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
-      - run: PYTHONPATH=src BANANLOOP_BROWSER_LIVE_E2E=1 pytest tests/test_rpdi13_integrated_acceptance.py -q
+      - name: Run integrated acceptance in a delegated cgroup v2 scope
+        run: |
+          systemd-run --user --scope --property=Delegate=yes -- \
+            python -c '
+          import os, sys
+          from bananloop.process_cgroup import current_cgroup_v2_path
+          root = current_cgroup_v2_path()
+          if root is None:
+              raise SystemExit("GitHub runner did not provide a writable delegated cgroup v2 scope")
+          print(f"acceptance delegated cgroup v2 root: {root}", flush=True)
+          os.environ["PYTHONPATH"] = "src"
+          os.environ["BANANLOOP_BROWSER_LIVE_E2E"] = "1"
+          os.execvp(sys.executable, [sys.executable, "-m", "pytest",
+                                     "tests/test_rpdi13_integrated_acceptance.py", "-q"])
+          '

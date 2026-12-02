@@ -158,7 +158,8 @@ def test_titanic_evaluator_runs_in_trusted_bubblewrap_on_dev_only(tmp_path):
     assert not hasattr(result, "metric")
 
 
-def test_titanic_v2_optimization_campaign_runs_to_terminal_holdout(tmp_path, monkeypatch):
+def test_titanic_v2_optimization_campaign_runs_to_terminal_holdout(
+        tmp_path, monkeypatch, offline_lease_supervision):
     import hashlib
     import sqlite3
     import subprocess

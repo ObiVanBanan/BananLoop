@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import math
+import os
 import shlex
 import tempfile
 import time
@@ -165,6 +166,19 @@ class AREBananLoopOptimizationAgent(BaseAgent):
         benchmark_time_only = raw.get("benchmark_time_only", False)
         if not isinstance(benchmark_time_only, bool):
             raise RuntimeError("benchmark_time_only must be a boolean")
+        test_only_t2_handoff = raw.get("test_only_t2_promotion_handoff", False)
+        if not isinstance(test_only_t2_handoff, bool):
+            raise RuntimeError("test-only T2 handoff flag must be a boolean")
+        if test_only_t2_handoff and (
+                not benchmark_time_only
+                or os.environ.get("BANANLOOP_ENABLE_LIVE_TRANSPORT_FAULT")
+                != "I_APPROVE_ONE_REAL_REQUEST"
+                or os.environ.get("OPENAI_API_KEY")):
+            raise RuntimeError("test-only T2 handoff requires the approved subscription Time Only arm")
+        if "deadline_cleanup_handoff" in raw and (
+                not isinstance(raw["deadline_cleanup_handoff"], bool)
+                or (raw["deadline_cleanup_handoff"] and not benchmark_time_only)):
+            raise RuntimeError("deadline cleanup handoff is only supported in Time Only")
         if local_public_dev_only and (
                 adapter_id not in _LOCAL_PUBLIC_DEV_ADAPTERS or contract_probe_only):
             raise RuntimeError("local public DEV mode requires one allowlisted task adapter")
@@ -394,12 +408,16 @@ class AREBananLoopOptimizationAgent(BaseAgent):
             raise RuntimeError("status-only probe must have a zero model-call limit")
         if any(not isinstance(path, str) for path in (*raw["visible_path"], *raw["write_path"])):
             raise RuntimeError("visible_path and write_path entries must be strings")
+        expected_visible = (
+            [".benchmark-task-instruction.md", expected_candidate]
+            if benchmark_time_only else [expected_candidate]
+        )
         if (raw.get("candidate_path", expected_candidate) != expected_candidate
                 or raw.get("public_output_path", expected_output) != expected_output
-                or raw["visible_path"] != [expected_candidate]
+                or raw["visible_path"] != expected_visible
                 or raw["write_path"] != [expected_candidate]
                 or raw.get("public_dev_cell_count", expected_cells) != expected_cells):
-            raise RuntimeError("Harbor bridge must expose and allow writes to only the pinned task output")
+            raise RuntimeError("Harbor bridge must expose the pinned instruction and allow writes only to the task output")
         # CARPS can use a rebuilt, public-only image whose identity is pinned
         # inside the approved evaluator bundle. The runner verifies that bundle
         # against the frozen protocol before executing DEV; comparing here to
@@ -550,6 +568,7 @@ class AREBananLoopOptimizationAgent(BaseAgent):
     ) -> None:
         raw = self._load_config(instruction)
         benchmark_time_only = raw.get("benchmark_time_only") is True
+        test_only_t2_handoff = raw.get("test_only_t2_promotion_handoff") is True
         output = PurePosixPath(self._public_output_path)
         check = await environment.exec(
             f"test -d {shlex.quote(output.parent.as_posix())} && "
@@ -661,6 +680,7 @@ class AREBananLoopOptimizationAgent(BaseAgent):
             max_steps=raw.get("max_steps", 20), timeout_seconds=raw["timeout_seconds"],
             task_deadline_epoch=grader.deadline_epoch,
             benchmark_time_only=benchmark_time_only,
+            approve_live_transport_fault=test_only_t2_handoff,
         )
 
         def runner_factory(protocol: Any) -> Any:
@@ -852,9 +872,24 @@ class AREBananLoopOptimizationAgent(BaseAgent):
                 evaluate_dev=evaluate_dev,
             )
 
-        report = await asyncio.to_thread(
-            run_v2_optimize, args, evaluator_runner_factory=runner_factory,
-        )
+        if test_only_t2_handoff:
+            from benchmarks.autonomous_v01.live.t2_transport_interruption import (
+                run_t2_campaign_handoff,
+            )
+
+            report = await asyncio.to_thread(
+                run_t2_campaign_handoff, args,
+                run_root=state_dir / "t2-transport-evidence",
+                optimizer_kwargs={
+                    "evaluator_runner_factory": runner_factory,
+                    "deadline_cleanup_handoff": raw.get("deadline_cleanup_handoff", False),
+                },
+            )
+        else:
+            report = await asyncio.to_thread(
+                run_v2_optimize, args, evaluator_runner_factory=runner_factory,
+                deadline_cleanup_handoff=raw.get("deadline_cleanup_handoff", False),
+            )
         context.metadata = {
             **(context.metadata or {}),
             "bananloop_are": {
@@ -865,11 +900,23 @@ class AREBananLoopOptimizationAgent(BaseAgent):
                 "live_model_called": report.get("live_model_called", "UNKNOWN"),
                 "provider_call_attempts": report.get("provider_call_attempts", "UNKNOWN"),
                 "usage": report.get("usage", "UNKNOWN"),
+                "usage_summary": report.get("usage_summary"),
+                "evaluator_stop": report.get("evaluator_stop"),
+                "termination_reason": report.get("termination_reason"),
                 "task_started_epoch": grader.started_epoch,
                 "task_deadline_epoch": grader.deadline_epoch,
                 "candidate_iterations_used": grader.candidate_iterations_used,
                 "public_submissions": grader.submission_summary(),
                 "public_mcp_failure_category": getattr(grader, "last_transport_failure_category", None),
                 "report_path": report.get("report_path"),
+                "t2_promotion_handoff": report.get("promotion_handoff"),
+                "t2_transport_status": (
+                    (report.get("transport_report") or {}).get("status")
+                    if isinstance(report.get("transport_report"), dict) else None
+                ),
+                "t2_report_path": (
+                    (report.get("transport_report") or {}).get("report_path")
+                    if isinstance(report.get("transport_report"), dict) else None
+                ) or report.get("transport_report_path"),
             },
         }

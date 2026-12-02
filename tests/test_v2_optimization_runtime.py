@@ -11,10 +11,101 @@ from bananloop.v2_optimization_runtime import (
     OptimizationCandidateProposalV1,
     V2OptimizationCandidateAdapter,
     V2OptimizationError,
+    V2OptimizationRuntime,
     _candidate_iteration_limit_reached,
+    _optimizer_role_allocation,
     _safe_path,
     make_optimizer_invoke,
 )
+
+
+def test_t2_promotion_handoff_stops_before_followup_runtime_step():
+    from types import SimpleNamespace
+    import time
+
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.campaign_id = "t2-campaign"
+    runtime.graph = SimpleNamespace(
+        set_admission_deadline=lambda *_args: None,
+        graph_revision=lambda: 7,
+    )
+    runtime.queue = SimpleNamespace(set_campaign_admission_deadline=lambda *_args: None)
+    plan = SimpleNamespace(reason="READY", graph_revision=7, candidates=[object()])
+    runtime.plan = lambda: plan
+    runtime._repair_completed_invalid_optimizer_followups = lambda **_kwargs: None
+    runtime._repair_unknown_candidate_followups = lambda **_kwargs: None
+    runtime._finish_campaign_run = lambda result: result
+    calls = {"run_one": 0, "checkpoint": 0}
+
+    def run_one(**_kwargs):
+        calls["run_one"] += 1
+        return {"status": "INDEPENDENT_VERIFICATION_PASS",
+                "champion": {"promoted": True}}
+
+    runtime.run_one = run_one
+    checkpoint = {
+        "campaign_id": "t2-campaign", "revision": 1,
+        "snapshot_id": "a" * 40, "integration_receipt_digest": "b" * 64,
+    }
+
+    def promotion_handoff():
+        calls["checkpoint"] += 1
+        return None if calls["checkpoint"] == 1 else checkpoint
+
+    result = runtime.run_campaign(
+        visible_paths=["src/model.py"], write_paths=["src/model.py"],
+        max_steps=None, benchmark_time_only=True,
+        deadline_epoch=time.time() + 60, promotion_handoff=promotion_handoff,
+    )
+    assert result["status"] == "T2_PROMOTION_HANDOFF"
+    assert result["t2_promotion_handoff"] == checkpoint
+    assert calls == {"run_one": 1, "checkpoint": 2}
+
+
+def test_t2_promotion_handoff_deadline_and_failure_fail_closed_before_next_step():
+    from types import SimpleNamespace
+    import time
+
+    def fake_runtime():
+        runtime = object.__new__(V2OptimizationRuntime)
+        runtime.campaign_id = "t2-campaign"
+        runtime.graph = SimpleNamespace(
+            set_admission_deadline=lambda *_args: None,
+            graph_revision=lambda: 3,
+        )
+        runtime.queue = SimpleNamespace(set_campaign_admission_deadline=lambda *_args: None)
+        runtime.plan = lambda: SimpleNamespace(reason="READY", graph_revision=3,
+                                               candidates=[object()])
+        runtime._repair_completed_invalid_optimizer_followups = lambda **_kwargs: None
+        runtime._repair_unknown_candidate_followups = lambda **_kwargs: None
+        runtime.stop = lambda **_kwargs: {"status": "STOP_REQUESTED"}
+        runtime._finish_campaign_run = lambda result: result
+        calls = []
+        runtime.run_one = lambda **_kwargs: calls.append("run_one")
+        return runtime, calls
+
+    runtime, calls = fake_runtime()
+    handoff_calls = []
+    deadline_result = runtime.run_campaign(
+        visible_paths=["src/model.py"], write_paths=["src/model.py"],
+        max_steps=None, benchmark_time_only=True,
+        deadline_epoch=time.time() + 60,
+        deadline_stop_requested=lambda: True,
+        promotion_handoff=lambda: handoff_calls.append("checkpoint"),
+    )
+    assert deadline_result["status"] == "DEADLINE_REACHED"
+    assert calls == handoff_calls == []
+
+    runtime, calls = fake_runtime()
+    with pytest.raises(RuntimeError, match="checkpoint read failed"):
+        runtime.run_campaign(
+            visible_paths=["src/model.py"], write_paths=["src/model.py"],
+            max_steps=None, benchmark_time_only=True,
+            deadline_epoch=time.time() + 60,
+            promotion_handoff=lambda: (_ for _ in ()).throw(
+                RuntimeError("checkpoint read failed")),
+        )
+    assert calls == []
 
 
 @pytest.mark.parametrize(("limit", "iteration", "reached"), [
@@ -23,6 +114,106 @@ from bananloop.v2_optimization_runtime import (
 ])
 def test_candidate_iteration_limit_none_means_no_iteration_cap(limit, iteration, reached):
     assert _candidate_iteration_limit_reached(limit, iteration) is reached
+
+
+@pytest.mark.parametrize(("calls", "tokens", "expected_calls", "expected_tokens"), [
+    (None, None, 0, 0), (1, None, 1, 0), (None, 100, 0, 100), (4, 12, 4, 12),
+])
+def test_optimizer_role_allocation_encodes_unlimited_quotas(calls, tokens,
+                                                             expected_calls, expected_tokens):
+    from types import SimpleNamespace
+
+    allocation = _optimizer_role_allocation(
+        SimpleNamespace(manifest_digest="a" * 64),
+        SimpleNamespace(instance_id="optimizer-instance", role=SimpleNamespace(
+            calls_per_instance=calls, tokens_per_instance=tokens,
+        )),
+    )
+    assert allocation["calls_limit"] == expected_calls
+    assert allocation["tokens_limit"] == expected_tokens
+    assert allocation["token_upper_bound"] == (max(1, tokens // calls)
+                                                 if tokens is not None and calls is not None else 1)
+
+
+@pytest.mark.parametrize(("calls", "tokens", "campaign_token_cap"), [
+    (None, None, None), (2, 200, 200),
+])
+def test_optimization_enqueue_and_claim_support_time_only_and_supervised_roles(
+        tmp_path, calls, tokens, campaign_token_cap):
+    import hashlib
+    from types import SimpleNamespace
+
+    from bananloop.budget_ledger import BudgetLedger
+    from bananloop.contracts import CapabilityPolicyV2
+    from bananloop.roles import (
+        RoleDefinitionV1, RoleRegistryV1, TeamFactoryV1, TeamManifestAuthority, TeamRequestV1,
+    )
+    from bananloop.v2_optimization_runtime import V2OptimizationCandidateAdapter
+    from bananloop.worker_queue import DurableWorkerQueue
+
+    campaign_id = "time-campaign" if calls is None else "supervised-campaign"
+    spec_hash = "b" * 64
+    policy = CapabilityPolicyV2(
+        tools=("read_file", "write_artifact"), read_paths=("src/**",),
+        write_paths=("src/**",), backend="ISOLATED", network_access=False,
+    )
+    optimizer = RoleDefinitionV1(
+        role_id="optimizer", adapter="codex", provider="openai", model="gpt-6-luna",
+        model_version="pin-2026-11-03", prompt_digest="a" * 64,
+        capability_policy=policy, context_fields=("campaign_goal",),
+        min_instances=1, max_instances=1, calls_per_instance=calls, tokens_per_instance=tokens,
+    )
+    registry = RoleRegistryV1(registry_id="optimizer-test", version=1, roles=(optimizer,))
+    team_request = TeamRequestV1(
+        campaign_id=campaign_id, spec_hash=spec_hash, requested_instances={"optimizer": 1},
+        available_agent_calls=calls, available_model_tokens=tokens,
+    )
+    manifest = TeamFactoryV1.build(registry, team_request,
+                                   expected_registry_digest=registry.digest())
+    db_path = tmp_path / f"{campaign_id}.sqlite3"
+    caps = {"agent_calls": 10, "experiments": 10, "attempts": 10}
+    if campaign_token_cap is not None:
+        caps["model_tokens"] = campaign_token_cap
+    ledger = BudgetLedger(db_path)
+    ledger.create_root(campaign_id, caps)
+    ledger.close()
+    authority = TeamManifestAuthority(db_path)
+    authority.pin(manifest)
+    authority.close()
+    queue = DurableWorkerQueue(db_path)
+    member = manifest.members[0]
+    context_digest = hashlib.sha256(b"ctx").hexdigest()
+    binding = manifest.job_binding(
+        member.instance_id, action_id="optimization:test", context_digest=context_digest,
+    )
+    request = {
+        "campaign_id": campaign_id, "node_id": "optimization-node", "hypothesis_id": "h1",
+        "source_snapshot_id": "c" * 40, "spec_hash": spec_hash, "node_revision": 1,
+        "capability_manifest": {"visible_paths": ["src/model.py"],
+                                 "write_paths": ["src/model.py"]},
+        "team_manifest_digest": manifest.manifest_digest, "role_binding": binding,
+    }
+    adapter = object.__new__(V2OptimizationCandidateAdapter)
+    adapter.queue = queue
+    adapter.campaign_id = campaign_id
+    pinned = {"manifest": manifest, "member": member,
+              "spec": SimpleNamespace(budget=SimpleNamespace(max_model_tokens=campaign_token_cap)),
+              "role": member.role}
+    adapter._pinned = lambda *_args, **_kwargs: (request, pinned)
+    try:
+        enqueued = adapter.enqueue(node_id="optimization-node", visible_paths=["src/model.py"],
+                                   hypothesis_id="h1")
+        assert enqueued["state"] == "READY"
+        claim = queue.claim(enqueued["job_id"], "optimization-worker", lease_seconds=30)
+        assert claim["fence"]
+        assert queue.get_job(enqueued["job_id"])["state"] == "LEASED"
+        allocation = queue.conn.execute(
+            "SELECT calls_limit FROM team_role_call_allocations WHERE campaign_id=?",
+            (campaign_id,),
+        ).fetchone()[0]
+        assert allocation == (0 if calls is None else calls)
+    finally:
+        queue.close()
 
 
 @pytest.mark.parametrize("path", [
@@ -251,6 +442,90 @@ def test_final_optimization_report_resolves_parent_from_custom_registry_root(tmp
         queue.close()
 
 
+def test_deadline_finalization_stops_before_dispatching_another_step():
+    from types import SimpleNamespace
+
+    from bananloop.v2_optimization_runtime import V2OptimizationRuntime
+
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.campaign_id = "campaign-deadline"
+    runtime.plan = lambda: SimpleNamespace(
+        candidates=[{"node_id": "next-optimization"}],
+        reason="READY",
+        graph_revision=7,
+    )
+    runtime.graph = SimpleNamespace(
+        campaign_spec=lambda: SimpleNamespace(benchmark_integration_tier="dev"),
+        set_admission_deadline=lambda *_args: None,
+    )
+    runtime.queue = SimpleNamespace(set_campaign_admission_deadline=lambda *_args: None)
+    stopped = []
+    runtime.stop = lambda *, reason: stopped.append(reason)
+    runtime.run_one = lambda **_kwargs: (_ for _ in ()).throw(
+        AssertionError("deadline reserve must prevent another dispatched step")
+    )
+    runtime._finish_campaign_run = lambda result: result
+
+    result = runtime.run_campaign(
+        visible_paths=["src"],
+        benchmark_time_only=True,
+        deadline_stop_requested=lambda: True,
+        deadline_epoch=150,
+    )
+
+    assert result["status"] == "DEADLINE_REACHED"
+    assert result["campaign_id"] == "campaign-deadline"
+    assert result["steps_this_call"] == 0
+    assert result["steps"] == []
+    assert result["graph_revision"] == 7
+    assert stopped == ["campaign deadline reached"]
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+def test_time_only_drains_after_dev_refusal(monkeypatch, handoff):
+    from types import SimpleNamespace
+
+    from bananloop import v2_optimization_runtime as module
+    from bananloop.trusted_evaluator import EvaluatorDeadlineAdmissionClosed
+
+    runtime = object.__new__(module.V2OptimizationRuntime)
+    runtime.campaign_id = "campaign"
+    runtime.graph = SimpleNamespace(
+        set_admission_deadline=lambda *_: None,
+        graph_revision=lambda: 7,
+    )
+    runtime.queue = SimpleNamespace(set_campaign_admission_deadline=lambda *_: None)
+    runtime.plan = lambda: SimpleNamespace(candidates=[object()], graph_revision=7)
+    runtime._repair_completed_invalid_optimizer_followups = lambda **_: None
+    runtime._repair_unknown_candidate_followups = lambda **_: None
+    now = 100.0
+    attempts = []
+    stops = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def refuse(**_):
+        attempts.append(now)
+        raise EvaluatorDeadlineAdmissionClosed("not enough time")
+
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: now, sleep=sleep))
+    runtime.run_one = refuse
+    runtime.stop = lambda **_: stops.append(now)
+    runtime._finish_campaign_run = lambda result: result
+
+    result = runtime.run_campaign(
+        visible_paths=["src"], benchmark_time_only=True, deadline_epoch=131.0,
+        deadline_cleanup_handoff=handoff,
+    )
+
+    assert attempts == [100.0]
+    assert stops == ([100.0] if handoff else [131.0])
+    assert result["status"] == ("DEADLINE_DRAINING" if handoff else "DEADLINE_REACHED")
+    assert result["steps"][0]["status"] == "EVALUATOR_REFUSED_BEFORE_DISPATCH"
+
+
 def test_optimizer_model_bridge_exposes_only_allowlisted_text_and_gateway_writes():
     class Gateway:
         def __init__(self):
@@ -296,7 +571,263 @@ def test_optimizer_model_bridge_exposes_only_allowlisted_text_and_gateway_writes
     assert seen["input"]["visible_documents"] == {"src/app.py": "base\n"}
     assert "private_path" not in seen["input"] and "evaluator_secret" not in seen["input"]
     assert gateway.writes == {"src/app.py": "candidate\n"}
-    assert result["model_tokens"] == 12
+
+
+def test_invalid_completed_optimizer_response_never_reaches_gateway_write():
+    from bananloop.chatgpt_responses import CompletedInvalidModelResponse
+
+    class Gateway:
+        writes = []
+
+        def read_file(self, _path):
+            return "baseline\n"
+
+        def write_file(self, path, content):
+            self.writes.append((path, content))
+
+    def malformed_reply(_public_input, **_pinned):
+        raise CompletedInvalidModelResponse(
+            "model did not produce strict JSON", request_id="resp-completed-invalid",
+            usage={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7},
+            response_sha256="a" * 64,
+        )
+
+    malformed_reply.last_usage = {
+        "input_tokens": 5, "output_tokens": 2, "total_tokens": 7,
+    }
+    invoke = make_optimizer_invoke(malformed_reply)
+    request = {
+        "hypothesis_id": "h1", "role_binding": {
+            "role_id": "optimizer", "adapter": "codex", "provider": "openai",
+            "model": "gpt-6-luna", "model_version": "pin",
+            "prompt_digest": "b" * 64,
+        },
+        "capability_manifest": {"visible_paths": ["src/app.py"],
+                                "write_paths": ["src/app.py"]},
+        "role_context": {},
+    }
+    gateway = Gateway()
+    with pytest.raises(CompletedInvalidModelResponse):
+        invoke(request, gateway, adapter="codex", provider="openai", model="gpt-6-luna",
+               model_version="pin", prompt_digest="b" * 64, max_model_tokens=100)
+    assert gateway.writes == []
+
+
+def test_completed_invalid_optimizer_restart_repair_and_deadline_fence(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from bananloop.budget_ledger import BudgetLedger
+    from bananloop.v2_optimization_runtime import V2OptimizationRuntime
+    from bananloop.worker_queue import DurableWorkerQueue
+    from bananloop.graph_store import GraphStoreError
+
+    db = tmp_path / "registry.sqlite3"
+    ledger = BudgetLedger(db)
+    ledger.create_root("campaign-root", {"agent_calls": 3, "experiments": 3, "attempts": 3})
+    ledger.close()
+    queue = DurableWorkerQueue(db)
+    queue.enqueue(
+        job_id="opt-terminal-invalid", enqueue_key="enqueue-terminal-invalid",
+        campaign_id="campaign-root", action_id="optimization:terminal-invalid",
+        resource="agent_calls", upper_bound=1,
+        resource_bounds={"agent_calls": 1, "experiments": 1, "attempts": 1},
+        request={"node_id": "task-root", "source_snapshot_id": "a" * 40},
+    )
+    import time
+    now = time.time()
+    lease = queue.claim("opt-terminal-invalid", "worker", lease_seconds=300, now=now)
+    queue.mark_dispatched("opt-terminal-invalid", "worker", lease["fence"], now=now + 1)
+    from bananloop.chatgpt_responses import CompletedInvalidModelResponse
+    from bananloop.v2_optimization_runtime import _settle_completed_invalid_optimizer_response
+    _settle_completed_invalid_optimizer_response(
+        queue, job_id="opt-terminal-invalid", worker_id="worker", lease=lease,
+        node_id="task-root", error=CompletedInvalidModelResponse(
+            "model did not produce strict JSON", request_id="resp-invalid",
+            usage={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7},
+            response_sha256="c" * 64,
+        ),
+    )
+
+    class Graph:
+        def __init__(self, *, mutation_fails=False):
+            class Connection:
+                def execute(self, _sql):
+                    return self
+
+                @staticmethod
+                def fetchone():
+                    return (0,)
+
+            self.conn = Connection()
+            self.evaluator_protocols = object()
+            self.responses = {}
+            self.mutations = []
+            self.mutation_fails = mutation_fails
+
+        def campaign_spec(self):
+            return SimpleNamespace(max_candidate_iterations=None)
+
+        def scheduling_snapshot(self):
+            return {"nodes": [{
+                "node_id": "task-root", "phase": "OPTIMIZATION", "status": "READY",
+                "payload": {"source_snapshot_id": "a" * 40,
+                            "hypothesis_id": "h1", "hypothesis": "improve",
+                            "candidate_iteration": 1},
+            }]}
+
+        def command_response(self, command):
+            return self.responses.get(command)
+
+        def graph_revision(self):
+            return 0
+
+        def mutate(self, request):
+            if self.mutation_fails:
+                raise GraphStoreError("graph node admission is closed at the campaign deadline")
+            self.mutations.append(request)
+            self.responses[request.idempotency_key] = {"status": "COMMITTED"}
+
+    champion = {"campaign_id": "campaign-root", "snapshot_id": "a" * 40, "revision": 0}
+    champion_state = {"value": None}
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.EvaluatorProtocolAuthority", lambda _conn: object())
+    class Champion:
+        def __init__(self, *_args):
+            pass
+
+        def current(self):
+            if champion_state["value"] is None:
+                from bananloop.champion_promotion import ChampionPromotionError
+                raise ChampionPromotionError("champion has not been initialized")
+            return champion_state["value"]
+
+        def initialize(self, *, campaign_id, source_snapshot_id):
+            assert campaign_id == "campaign-root"
+            assert source_snapshot_id == "a" * 40
+            champion_state["value"] = champion
+            return champion
+    monkeypatch.setattr("bananloop.champion_promotion.ChampionPromotionService", Champion)
+    monkeypatch.setattr("bananloop.v2_optimization_runtime._run_git", lambda *_args: champion["snapshot_id"])
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 10)
+    monkeypatch.setattr("bananloop.worker_queue.time.time", lambda: 10)
+
+    graph = Graph()
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.graph, runtime.queue = graph, queue
+    runtime.campaign_id, runtime.state_root = "campaign-root", tmp_path
+    runtime._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    assert len(graph.mutations) == 1
+    intent = queue.completed_invalid_optimizer_followup_intents("campaign-root")[0]
+    assert intent["followup_payload"]["source_snapshot_id"] == champion["snapshot_id"]
+    assert intent["champion_revision"] == 0
+    non_scoring_summary = json.loads(intent["followup_payload"]["dev_summary"])
+    assert non_scoring_summary["prior_outcome"] == "COMPLETED_INVALID_MODEL_RESPONSE"
+    assert non_scoring_summary["scoring"] is False
+    assert queue.get_job("opt-terminal-invalid")["state"] == "COMPLETED"
+    runtime._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    assert len(graph.mutations) == 1
+
+    restarted_graph = Graph()
+    restarted_graph.responses = dict(graph.responses)
+    restarted = object.__new__(V2OptimizationRuntime)
+    restarted.graph, restarted.queue = restarted_graph, queue
+    restarted.campaign_id, restarted.state_root = "campaign-root", tmp_path
+    restarted._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    assert restarted_graph.mutations == []
+    assert restarted_graph.command_response(intent["graph_command_id"]) is not None
+
+    late_graph = Graph(mutation_fails=True)
+    late = object.__new__(V2OptimizationRuntime)
+    late.graph, late.queue = late_graph, queue
+    late.campaign_id, late.state_root = "campaign-root", tmp_path
+    # This intent already exists; the graph authority remains the last fence
+    # if its deadline crosses after the durable intent but before mutation.
+    try:
+        late._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    except GraphStoreError:
+        pass
+    else:
+        raise AssertionError("graph deadline fence must reject the crossed admission")
+    assert late_graph.mutations == []
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 100)
+    late._repair_completed_invalid_optimizer_followups(deadline_epoch=100)
+    assert late_graph.mutations == []
+    queue.close()
+
+
+def test_time_only_run_continues_after_settled_invalid_job_without_retry(monkeypatch):
+    from types import SimpleNamespace
+
+    from bananloop.v2_optimization_runtime import (
+        CompletedInvalidOptimizerResponse, V2OptimizationRuntime,
+    )
+
+    runtime = object.__new__(V2OptimizationRuntime)
+    runtime.campaign_id = "campaign"
+    plans = [
+        SimpleNamespace(candidates=[SimpleNamespace(node_id="task-root")],
+                        reason="READY", graph_revision=1),
+        SimpleNamespace(candidates=[SimpleNamespace(node_id="task-root")],
+                        reason="READY", graph_revision=1),
+        SimpleNamespace(candidates=[], reason="ALL_NODES_COMPLETE", graph_revision=2),
+        SimpleNamespace(candidates=[], reason="ALL_NODES_COMPLETE", graph_revision=2),
+    ]
+    runtime.plan = lambda: plans.pop(0)
+    runtime.graph = SimpleNamespace(
+        campaign_spec=lambda: SimpleNamespace(benchmark_integration_tier="dev"),
+        set_admission_deadline=lambda *_args: None,
+        graph_revision=lambda: 2,
+        command_response=lambda _command: {"status": "COMMITTED"},
+    )
+    intent = {"job_id": "opt-invalid", "graph_command_id": "followup-command",
+              "followup_node_id": "task-followup"}
+    runtime.queue = SimpleNamespace(
+        set_campaign_admission_deadline=lambda *_args: None,
+        completed_invalid_optimizer_followup_intents=lambda _campaign: [intent],
+    )
+    runtime._repair_completed_invalid_optimizer_followups = lambda **_kwargs: None
+    runtime._repair_unknown_candidate_followups = lambda **_kwargs: None
+    runtime._finalize_holdout = lambda **_kwargs: {"status": "NOT_CONFIGURED"}
+    runtime._finish_campaign_run = lambda result: result
+    calls = []
+
+    def failed_once(**_kwargs):
+        calls.append("dispatch")
+        raise CompletedInvalidOptimizerResponse("opt-invalid", "task-root")
+
+    runtime.run_one = failed_once
+    monkeypatch.setattr("bananloop.v2_optimization_runtime.time.time", lambda: 100)
+    result = runtime.run_campaign(
+        visible_paths=["src"], benchmark_time_only=True, deadline_epoch=150,
+    )
+    assert calls == ["dispatch"]
+    assert result["status"] == "ALL_NODES_COMPLETE"
+    assert result["steps"] == [{
+        "status": "OPTIMIZER_INVALID_OUTPUT_CONTINUED", "scoring": False,
+        "job_id": "opt-invalid", "node_id": "task-root",
+        "followup": {"status": "SCHEDULED", "node_id": "task-followup"},
+    }]
+
+
+def test_optimizer_receives_pinned_task_contract_read_only_outside_candidate_write_scope():
+    from types import SimpleNamespace
+
+    from bananloop.contracts import CapabilityPolicyV2
+    from bananloop.v2_optimization_runtime import _validate_optimizer_paths
+
+    instruction_path = ".benchmark-task-instruction.md"
+    candidate_path = "benchmarks/autoresearchexam/solutions/sketched_newton/estimator.py"
+    spec = SimpleNamespace(autonomy=SimpleNamespace(
+        capability_policy=CapabilityPolicyV2(
+            tools=("read_file", "write_file"),
+            read_paths=(instruction_path, candidate_path),
+            write_paths=(candidate_path,), backend="LOCAL", network_access=False,
+        ),
+        scope=SimpleNamespace(allowed_paths=(candidate_path,)),
+    ))
+
+    _validate_optimizer_paths(spec, (instruction_path, candidate_path), (candidate_path,))
+    with pytest.raises(V2OptimizationError, match="write policy"):
+        _validate_optimizer_paths(spec, (instruction_path, candidate_path), (instruction_path,))
 
 
 def test_optimizer_can_read_training_data_without_write_capability():
@@ -306,7 +837,8 @@ def test_optimizer_can_read_training_data_without_write_capability():
 
         def read_file(self, path):
             return {"data/train.csv": "sex,survived\nfemale,1\n",
-                    "src/model.json": '{"schema":"titanic-linear-v1"}'}[path]
+                    "src/model.json": '{"schema":"titanic-linear-v1"}',
+                    ".benchmark-task-instruction.md": "records use g and H"}[path]
 
         def write_file(self, path, content):
             self.writes[path] = content
@@ -329,7 +861,7 @@ def test_optimizer_can_read_training_data_without_write_capability():
             "prompt_digest": "a" * 64,
         },
         "capability_manifest": {
-            "visible_paths": ["data/train.csv", "src/model.json"],
+            "visible_paths": [".benchmark-task-instruction.md", "data/train.csv", "src/model.json"],
             "write_paths": ["src/model.json"],
         },
         "role_context": {"public_task": "improve Titanic accuracy"},
@@ -339,6 +871,7 @@ def test_optimizer_can_read_training_data_without_write_capability():
            model_version="pin-1", prompt_digest="a" * 64, max_model_tokens=500)
 
     assert "female,1" in seen["input"]["visible_documents"]["data/train.csv"]
+    assert seen["input"]["visible_documents"][".benchmark-task-instruction.md"] == "records use g and H"
     assert seen["input"]["writable_paths"] == ["src/model.json"]
     assert gateway.writes == {
         "src/model.json": '{"schema":"titanic-linear-v1","weights":{}}',

@@ -55,8 +55,8 @@ class RoleDefinitionV1(BaseModel):
     priority: int = Field(default=100, ge=0, le=10000)
     min_instances: int = Field(default=1, ge=0, le=64)
     max_instances: int = Field(default=1, ge=1, le=64)
-    calls_per_instance: int = Field(default=1, ge=1, le=10000)
-    tokens_per_instance: int = Field(default=1, ge=1, le=100_000_000)
+    calls_per_instance: int | None = Field(default=1, ge=1, le=10000)
+    tokens_per_instance: int | None = Field(default=1, ge=1, le=100_000_000)
 
     @field_validator("context_fields")
     @classmethod
@@ -69,7 +69,8 @@ class RoleDefinitionV1(BaseModel):
     def valid_instance_range(self) -> "RoleDefinitionV1":
         if self.min_instances > self.max_instances:
             raise ValueError("min_instances cannot exceed max_instances")
-        if self.tokens_per_instance < self.calls_per_instance:
+        if (self.tokens_per_instance is not None and self.calls_per_instance is not None
+                and self.tokens_per_instance < self.calls_per_instance):
             raise ValueError("tokens_per_instance must cover at least one token per allocated call")
         return self
 
@@ -165,7 +166,7 @@ class TeamRequestV1(BaseModel):
     spec_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     requested_instances: dict[str, int] = Field(default_factory=dict)
     specializations: tuple[RoleSpecializationV1, ...] = ()
-    available_agent_calls: int = Field(ge=1)
+    available_agent_calls: int | None = Field(default=None, ge=1)
     available_model_tokens: int | None = Field(default=None, ge=1)
 
     @field_validator("requested_instances")
@@ -194,8 +195,8 @@ class EffectiveRoleV1(BaseModel):
     prompt_digest: str
     capability_policy: CapabilityPolicyV2
     context_fields: tuple[str, ...]
-    calls_per_instance: int
-    tokens_per_instance: int
+    calls_per_instance: int | None
+    tokens_per_instance: int | None
     context_policy_digest: str
 
 
@@ -216,8 +217,8 @@ class TeamManifestV1(BaseModel):
     registry_id: str
     registry_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     members: tuple[TeamMemberV1, ...] = Field(min_length=1)
-    allocated_agent_calls: int = Field(ge=1)
-    allocated_model_tokens: int = Field(ge=1)
+    allocated_agent_calls: int | None = Field(default=None, ge=1)
+    allocated_model_tokens: int | None = Field(default=None, ge=1)
     manifest_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
     @classmethod
@@ -229,8 +230,14 @@ class TeamManifestV1(BaseModel):
             "registry_id": registry.registry_id,
             "registry_digest": registry.digest(),
             "members": [member.model_dump(mode="json") for member in members],
-            "allocated_agent_calls": sum(m.role.calls_per_instance for m in members),
-            "allocated_model_tokens": sum(m.role.tokens_per_instance for m in members),
+            "allocated_agent_calls": (
+                None if any(m.role.calls_per_instance is None for m in members)
+                else sum(m.role.calls_per_instance for m in members)
+            ),
+            "allocated_model_tokens": (
+                None if any(m.role.tokens_per_instance is None for m in members)
+                else sum(m.role.tokens_per_instance for m in members)
+            ),
         }
         digest = _digest(payload)
         return cls.model_validate({**payload, "manifest_digest": digest})
@@ -271,7 +278,11 @@ class TeamManifestV1(BaseModel):
             "adapter": member.role.adapter,
             "allocated_agent_calls": member.role.calls_per_instance,
             "allocated_model_tokens": member.role.tokens_per_instance,
-            "per_call_model_token_limit": member.role.tokens_per_instance // member.role.calls_per_instance,
+            "per_call_model_token_limit": (
+                member.role.tokens_per_instance // member.role.calls_per_instance
+                if member.role.tokens_per_instance is not None
+                and member.role.calls_per_instance is not None else None
+            ),
             "action_id": action_id,
             "context_digest": context_digest,
             "capability_policy_digest": _digest(member.role.capability_policy.model_dump(mode="json")),
@@ -306,9 +317,11 @@ class TeamFactoryV1:
                 raise RoleContractError("specialization cannot add role context fields")
             if spec.max_instances is not None and spec.max_instances > base.max_instances:
                 raise RoleContractError("specialization cannot exceed its base role instance ceiling")
-            if spec.calls_per_instance is not None and spec.calls_per_instance > base.calls_per_instance:
+            if (spec.calls_per_instance is not None and base.calls_per_instance is not None
+                    and spec.calls_per_instance > base.calls_per_instance):
                 raise RoleContractError("specialization cannot increase its agent-call allocation")
-            if spec.tokens_per_instance is not None and spec.tokens_per_instance > base.tokens_per_instance:
+            if (spec.tokens_per_instance is not None and base.tokens_per_instance is not None
+                    and spec.tokens_per_instance > base.tokens_per_instance):
                 raise RoleContractError("specialization cannot increase its model-token allocation")
 
         candidates: dict[str, list[tuple[RoleDefinitionV1, RoleSpecializationV1 | None]]] = {}
@@ -337,9 +350,9 @@ class TeamFactoryV1:
         # First honor each base role's minimum membership, then fill remaining requested capacity
         # in stable registry priority / role ID order.
         selected = list(mandatory)
-        used_calls = sum(role.calls_per_instance for role, _ in selected)
-        used_tokens = sum(role.tokens_per_instance for role, _ in selected)
-        if used_calls > request.available_agent_calls or (
+        used_calls = sum((role.calls_per_instance or 0) for role, _ in selected)
+        used_tokens = sum((role.tokens_per_instance or 0) for role, _ in selected)
+        if (request.available_agent_calls is not None and used_calls > request.available_agent_calls) or (
                 request.available_model_tokens is not None and used_tokens > request.available_model_tokens):
             raise RoleContractError("minimum team exceeds available agent-call/model-token budget")
         for role in registry.roles:
@@ -348,11 +361,15 @@ class TeamFactoryV1:
                 candidate_calls = candidate[0].calls_per_instance
                 candidate_tokens = candidate[0].tokens_per_instance
                 token_fits = (request.available_model_tokens is None
-                              or used_tokens + candidate_tokens <= request.available_model_tokens)
-                if used_calls + candidate_calls <= request.available_agent_calls and token_fits:
+                              or (candidate_tokens is not None
+                                  and used_tokens + candidate_tokens <= request.available_model_tokens))
+                call_fits = (request.available_agent_calls is None
+                             or (candidate_calls is not None
+                                 and used_calls + candidate_calls <= request.available_agent_calls))
+                if call_fits and token_fits:
                     selected.append(candidate)
-                    used_calls += candidate_calls
-                    used_tokens += candidate_tokens
+                    used_calls += candidate_calls or 0
+                    used_tokens += candidate_tokens or 0
 
         def effective(role: RoleDefinitionV1, specialization: RoleSpecializationV1 | None) -> EffectiveRoleV1:
             policy = role.capability_policy
@@ -381,8 +398,12 @@ class TeamFactoryV1:
                     "backend": "ISOLATED" if specialization.require_isolation else policy.backend,
                 })
                 context_fields = tuple(sorted(narrowed_context))
-                calls = min(calls, specialization.calls_per_instance or calls)
-                tokens = min(tokens, specialization.tokens_per_instance or tokens)
+                if specialization.calls_per_instance is not None:
+                    calls = (specialization.calls_per_instance if calls is None else
+                             min(calls, specialization.calls_per_instance))
+                if specialization.tokens_per_instance is not None:
+                    tokens = (specialization.tokens_per_instance if tokens is None else
+                              min(tokens, specialization.tokens_per_instance))
             return EffectiveRoleV1(
                 role_id=role.role_id,
                 specialization_id=specialization.specialization_id if specialization else None,
@@ -406,9 +427,17 @@ class TeamFactoryV1:
             members.append(TeamMemberV1(instance_id=f"agent-{identity[:24]}", role=effective_role))
         members.sort(key=lambda item: (registry.role(item.role.role_id).priority, item.role.role_id,
                                        item.role.specialization_id or "", item.instance_id))
-        total_calls = sum(member.role.calls_per_instance for member in members)
-        total_tokens = sum(member.role.tokens_per_instance for member in members)
-        if total_calls > request.available_agent_calls:
+        if request.available_agent_calls is not None and any(
+            member.role.calls_per_instance is None for member in members
+        ):
+            raise RoleContractError("unbounded role allocation cannot be placed in a finite call envelope")
+        if request.available_model_tokens is not None and any(
+            member.role.tokens_per_instance is None for member in members
+        ):
+            raise RoleContractError("unbounded role allocation cannot be placed in a finite token envelope")
+        total_calls = sum((member.role.calls_per_instance or 0) for member in members)
+        total_tokens = sum((member.role.tokens_per_instance or 0) for member in members)
+        if request.available_agent_calls is not None and total_calls > request.available_agent_calls:
             raise RoleContractError("requested team exceeds available agent-call budget")
         if request.available_model_tokens is not None and total_tokens > request.available_model_tokens:
             raise RoleContractError("requested team exceeds available model-token budget")
@@ -429,7 +458,11 @@ class RoleContextV1(BaseModel):
     evidence_refs: tuple[str, ...] = Field(default=(), max_length=256)
     dev_summary: str | None = Field(default=None, max_length=12000)
     constraints: tuple[str, ...] = Field(default=(), max_length=128)
-    budget_remaining: dict[str, int] = Field(default_factory=dict)
+    budget_remaining: dict[str, int | None] = Field(
+        default_factory=dict,
+        description=("Remaining finite budget by resource; null explicitly means unlimited, "
+                     "not zero or missing authorization."),
+    )
     specialization_notes: str | None = Field(default=None, max_length=500)
 
     @field_validator("evidence_refs", "constraints")
@@ -439,13 +472,17 @@ class RoleContextV1(BaseModel):
             raise ValueError("context items must be nonempty and bounded")
         return tuple(sorted(set(values)))
 
-    @field_validator("budget_remaining")
+    @field_validator("budget_remaining", mode="before")
     @classmethod
-    def safe_budget_values(cls, values: dict[str, int]) -> dict[str, int]:
+    def safe_budget_values(cls, values: dict[str, int | None]) -> dict[str, int | None]:
         if any(not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key)
-               or isinstance(value, bool) or not isinstance(value, int) or value < 0
+               or (value is not None and (
+                   isinstance(value, bool) or not isinstance(value, int) or value < 0
+               ))
                for key, value in values.items()):
-            raise ValueError("budget_remaining values must be nonnegative integers keyed by safe resource IDs")
+            raise ValueError(
+                "budget_remaining values must be null for unlimited or nonnegative integers keyed by safe resource IDs"
+            )
         return dict(sorted(values.items()))
 
     def digest(self) -> str:
@@ -559,7 +596,11 @@ class PinnedRoleExecutorV1:
             request, gateway,
             adapter=role.adapter, provider=role.provider, model=role.model,
             model_version=role.model_version, prompt_digest=role.prompt_digest,
-            max_model_tokens=role.tokens_per_instance // role.calls_per_instance,
+            max_model_tokens=(
+                role.tokens_per_instance // role.calls_per_instance
+                if role.tokens_per_instance is not None
+                and role.calls_per_instance is not None else None
+            ),
         )
 
 
@@ -601,6 +642,7 @@ class TeamManifestAuthority:
           PRIMARY KEY(campaign_id,manifest_digest,role_instance_id)
         )
         """)
+        self._ensure_unlimited_allocation_schema()
         self.conn.executescript("""
         CREATE TRIGGER IF NOT EXISTS team_manifest_pins_no_update
         BEFORE UPDATE ON team_manifest_pins BEGIN SELECT RAISE(ABORT,'team manifest pins are immutable'); END;
@@ -615,6 +657,36 @@ class TeamManifestAuthority:
         CREATE TRIGGER IF NOT EXISTS team_role_token_allocations_no_delete
         BEFORE DELETE ON team_role_token_allocations BEGIN SELECT RAISE(ABORT,'team role token allocations are immutable'); END;
         """)
+
+    def _ensure_unlimited_allocation_schema(self) -> None:
+        """Permit zero as the durable sentinel for an unbounded role allocation."""
+        for table, column, legacy_name in (
+            ("team_role_call_allocations", "calls_limit", "team_role_call_allocations_legacy"),
+            ("team_role_token_allocations", "tokens_limit", "team_role_token_allocations_legacy"),
+        ):
+            sql = self.conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (table,),
+            ).fetchone()[0]
+            if f"CHECK({column}>0)" not in sql.replace(" ", ""):
+                continue
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.conn.execute(f"DROP TRIGGER IF EXISTS team_role_allocations_no_update")
+                self.conn.execute(f"DROP TRIGGER IF EXISTS team_role_allocations_no_delete")
+                self.conn.execute(f"DROP TRIGGER IF EXISTS team_role_token_allocations_no_update")
+                self.conn.execute(f"DROP TRIGGER IF EXISTS team_role_token_allocations_no_delete")
+                self.conn.execute(f"ALTER TABLE {table} RENAME TO {legacy_name}")
+                self.conn.execute(
+                    f"CREATE TABLE {table} (campaign_id TEXT NOT NULL, manifest_digest TEXT NOT NULL, "
+                    f"role_instance_id TEXT NOT NULL, role_id TEXT NOT NULL, {column} INTEGER NOT NULL "
+                    f"CHECK({column}>=0), PRIMARY KEY(campaign_id,manifest_digest,role_instance_id))"
+                )
+                self.conn.execute(f"INSERT INTO {table} SELECT * FROM {legacy_name}")
+                self.conn.execute(f"DROP TABLE {legacy_name}")
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
 
     def close(self) -> None:
         self.conn.close()
@@ -634,12 +706,12 @@ class TeamManifestAuthority:
                 self.conn.executemany(
                     "INSERT INTO team_role_call_allocations(campaign_id,manifest_digest,role_instance_id,role_id,calls_limit) VALUES(?,?,?,?,?)",
                     [(manifest.campaign_id, manifest.manifest_digest, member.instance_id,
-                      member.role.role_id, member.role.calls_per_instance) for member in manifest.members],
+                      member.role.role_id, member.role.calls_per_instance or 0) for member in manifest.members],
                 )
                 self.conn.executemany(
                     "INSERT INTO team_role_token_allocations(campaign_id,manifest_digest,role_instance_id,role_id,tokens_limit) VALUES(?,?,?,?,?)",
                     [(manifest.campaign_id, manifest.manifest_digest, member.instance_id,
-                      member.role.role_id, member.role.tokens_per_instance) for member in manifest.members],
+                      member.role.role_id, member.role.tokens_per_instance or 0) for member in manifest.members],
                 )
             elif (row["spec_hash"], row["registry_digest"], row["manifest_digest"], row["manifest_json"]) != (
                     manifest.spec_hash, manifest.registry_digest, manifest.manifest_digest, encoded):
@@ -670,7 +742,7 @@ class TeamManifestAuthority:
             (manifest.campaign_id, manifest.manifest_digest),
         ).fetchall()
         actual = [(row["role_instance_id"], row["role_id"], int(row["calls_limit"])) for row in rows]
-        expected = sorted((member.instance_id, member.role.role_id, member.role.calls_per_instance)
+        expected = sorted((member.instance_id, member.role.role_id, member.role.calls_per_instance or 0)
                           for member in manifest.members)
         if actual != expected:
             raise RoleContractError("durable role call allocations do not match the pinned manifest")
@@ -680,7 +752,7 @@ class TeamManifestAuthority:
         ).fetchall()
         actual_tokens = [(row["role_instance_id"], row["role_id"], int(row["tokens_limit"]))
                          for row in token_rows]
-        expected_tokens = sorted((member.instance_id, member.role.role_id, member.role.tokens_per_instance)
+        expected_tokens = sorted((member.instance_id, member.role.role_id, member.role.tokens_per_instance or 0)
                                  for member in manifest.members)
         if actual_tokens != expected_tokens:
             raise RoleContractError("durable role token allocations do not match the pinned manifest")

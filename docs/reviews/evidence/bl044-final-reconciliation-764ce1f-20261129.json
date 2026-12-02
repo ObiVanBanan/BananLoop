@@ -1,0 +1,210 @@
+{
+  "schema": "bl044-final-reconciliation-v1",
+  "card": "BL-044",
+  "observed_at": "2026-11-29",
+  "source": {
+    "head": "764ce1ffb804f8212a670cbca080a83201b77476",
+    "branch": "ObiVanBanan/finish-bl044",
+    "task_base": "ObiVanBanan/bl044-sopcc-recovery-diagn",
+    "reserve_branch": "ObiVanBanan/bl044-sopcc-reserve",
+    "reserve_tip": "a9436c227ac88c7839dcc0d049f887cc2ebcdecd",
+    "reserve_is_ancestor": true,
+    "branch_changes": {
+      "reserve_ancestors": [
+        "a2c88c49e78301994231909458cf41e70726feae",
+        "c9166e83cc89b2629d22d73c54cca7e95656caa",
+        "b420891c713c0b5ba386b07f603396b7815a1d50"
+      ],
+      "reserve_tip": "a9436c227ac88c7839dcc0d049f887cc2ebcdecd",
+      "recovery_tip_only_delta": "764ce1ffb804f8212a670cbca080a83201b77476",
+      "recovery_tip_delta": [
+        "validated Champion recovery from parent handoff",
+        "recovery regression tests",
+        "terminal reconciliation report"
+      ],
+      "no_cherry_picks_or_other_worktree_edits": true
+    },
+    "other_branches_modified": false,
+    "reserve_ancestor_fixes": {
+      "single_cleanup_reserve": "a2c88c49e78301994231909458cf41e70726feae",
+      "shared_reserve_owner": "c9166e83cc89b2629d22d73c54cca7e95656caa",
+      "absolute_dev_deadline": "b420891c713c0b5ba386b07f603396b7815a1d50",
+      "already_in_recovery_base": true,
+      "integrated_or_replayed": false,
+      "semantics": "shared DEV runner owns 25s cleanup reserve; SOPCC adapter passes cleanup_reserve_seconds=0; public_devkit checks absolute monotonic deadline immediately before Popen; VALIDATION path remains separate"
+    }
+  },
+  "current_checks": {
+    "pytest": {
+      "command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q tests/test_champion_recovery.py tests/test_autonomous_v01_runner.py tests/test_are_carps_metric_contract.py tests/test_evaluator_verification.py tests/test_v2_campaign_cli.py",
+      "result": "149 passed",
+      "source_head": "764ce1ffb804f8212a670cbca080a83201b77476"
+    },
+    "reserve_deadline_profile": {
+      "command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q tests/test_are_optimization_runner.py tests/test_are_public_devkit.py tests/test_are_public_sopcc.py tests/test_are_sopcc_runner.py",
+      "result": "36 passed",
+      "source_head": "764ce1ffb804f8212a670cbca080a83201b77476"
+    },
+    "current_card_profile": {
+      "command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q tests/test_autonomous_v01_harbor_trial_projects.py tests/test_protocol_review_binary_assets.py tests/test_are_carps_metric_contract.py tests/test_shortest_ci_runner.py tests/test_are_public_task_evaluator.py tests/test_are_public_fixture_builder.py tests/test_newton_paired_dev_contract.py tests/test_are_sopcc_runner.py tests/test_are_sopcc_fixture.py tests/test_are_safe_harbor_overlay.py tests/test_prepare_sketched_newton_job.py tests/test_pivot.py tests/test_v2_pivot_saga.py tests/test_v2_campaign_cli.py tests/test_autonomous_v01_runner.py tests/test_autonomous_v01_task_catalogue.py tests/test_autonomous_v01_public_task_runner.py tests/test_autonomous_v01_full_arm_series.py",
+      "result": "255 passed",
+      "source_head": "764ce1ffb804f8212a670cbca080a83201b77476",
+      "covers": "candidate entrypoints and binary ZIP handoff among the broader BL-044 regression profile"
+    }
+  },
+  "carps_current_public_path": {
+    "setup_command": "env -u OPENAI_API_KEY PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m bananloop.cli v2 explore --repo /home/sonik/orca/workspaces/BananLoop/finish-bl044 --state-dir /home/sonik/bananloop-benchmark-env/runs/bl044-carps-current-764ce1f-20261129/state --request-id bl044-carps-current-764ce1f-20261129 --goal 'Reproduce the current public CARPS setup with zero dispatch; stop at the ordinary owner-approval gate without a provider call.' --read-path benchmarks/autoresearchexam/solutions/carps/select_subset.py --optimization-write-path benchmarks/autoresearchexam/solutions/carps/select_subset.py --benchmark-auto-pivot --benchmark-time-only --evaluator-fixture /home/sonik/bananloop-benchmark-env/runs/autonomous-v01-p2-prepared-i4fjpx2i/carps-star-discrepancy-subset-select--bananloop_full/benchmark-public-dev-fixture.json --model gpt-6-luna --deadline-seconds 300 --approve-up-to-calls 0 --timeout-seconds 120",
+    "setup_result": {
+      "campaign_id": "c-32ae9bdd3bda7d47d642aebf3ca1cad4",
+      "status": "READY_FOR_OWNER_APPROVAL",
+      "live_model_called": false,
+      "event_count": 1,
+      "event_types": [
+        "GRAPH_MUTATED"
+      ],
+      "campaign_database_sha256": "e126adcaada7f9ca4a1f4c37a5dbbb024bc4f6715f555b23149fae1051244fca",
+      "role_registry_sha256": "9322b6d6b623c43f94f1fc320781a9700205566efb64e081cc19b2cb6d59f232"
+    },
+    "public_dev_score_command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m benchmarks.autoresearchexam.public_dev_cli score --task-id carps-star-discrepancy-subset-select --candidate benchmarks/autoresearchexam/solutions/carps/select_subset.py --source-task /home/sonik/bananloop-benchmark-env/sources/AutoResearchExam/carps-star-discrepancy-subset-select --image bananloop-are-carps-public-dev:1.1.0 --image-id sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2 --timeout-seconds 3600",
+    "score_result": {
+      "status": "GRADED",
+      "task_id": "carps-star-discrepancy-subset-select",
+      "dev_cells": 8,
+      "dev_score": -0.3746940097424377,
+      "candidate_sha256": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+      "dev_image_id": "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2",
+      "public_panel_sha256": "43c26fca97e46f5a715922a9f65744d24bbe8db18851fe65145380183f9ab82e",
+      "output": "{\"dev_cells\": 8, \"dev_score\": -0.3746940097424377, \"status\": \"GRADED\", \"task_id\": \"carps-star-discrepancy-subset-select\"}"
+    },
+    "historical_zero_dispatch_cause": "BLOCKED: original audit has no initiating exception; current public path does not reconstruct it",
+    "score_output_artifact_sha256": "7b69a166f85485c63fbc2f211e487233ba5486cc447a9f4b0afb89c8e2ac97f1"
+  },
+  "controlled_cycle_receipts": {
+    "newton": {
+      "source_sha": "bd1955580a29e8e7bd548bda6e7f3f69d0bcea8e",
+      "campaign_id": "c-017f5eab364c8223d8993a8618d2af89",
+      "verified_candidates": 2,
+      "integration_decisions": [
+        "PASS",
+        "PASS"
+      ],
+      "third_candidate_status": "UNKNOWN",
+      "third_candidate_retried": false,
+      "promotion": "NO_IMPROVEMENT"
+    },
+    "sopcc_historical_smoke": {
+      "source_sha": "d0649a2dd845a0c77f0d28c75ee74af3493bb2ca",
+      "campaign_id": "c-000d2290286f95416737335fd15bcd70",
+      "candidate_scores": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "baseline_score": 3.3136,
+      "integration_decisions": [
+        "FAIL",
+        "FAIL",
+        "FAIL"
+      ],
+      "campaign_db_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-public-cycle-d0649a2-20261129/state/are-09-bananloop_full/campaigns/c-000d2290286f95416737335fd15bcd70/campaign.sqlite3",
+      "campaign_db_sha256": "707832e2697396008cedb435f28ec73a817c078830d0096e261266f78578f92f",
+      "read_only_receipt_audit_log_sha256": "9f1b1919cb36a73448e9ec0a298f90594ccf4c71285a0de0fa2e5654dee6ab27",
+      "receipt_bindings": [
+        {
+          "baseline_run_receipt": "9df9753bab30a45c5b19fa9bd5db3514d3b5fbc8b6e520c1598fef35e579e4ad",
+          "baseline_score": 3.3136,
+          "candidate_score": 0.0,
+          "candidate_snapshot_id": "183ac84f5075f85d3813ffeb8d9f927c1e3ff702",
+          "core_evidence_digest": "00972447e3fa7a22c3a4dba9cffd149189b0cd5cfa71d7a0384a73404d4c8373",
+          "decision": "FAIL",
+          "evaluator_bundle_sha256": "2c341be73c518fb3f8333ce9c868036a14df928a957c9044209083803e926d2e",
+          "evidence_decision": "FAIL",
+          "integration_receipt": "59d1df456edb03e2b2c96da29883cffffeb3748cb085acc2ef371f4887db6fd1",
+          "protocol_digest": "1719b0e102f9b15afe34fa6bc8a570599880356c27a576348196ff7563d9040a",
+          "run_receipt": "cfbb8389f8d6a8020a1245a1a928efd2760da05bfe5c087bcd63538d636a5b02",
+          "same_campaign_spec_approval_protocol_snapshot": true,
+          "tier": "dev"
+        },
+        {
+          "baseline_run_receipt": "9df9753bab30a45c5b19fa9bd5db3514d3b5fbc8b6e520c1598fef35e579e4ad",
+          "baseline_score": 3.3136,
+          "candidate_score": 0.0,
+          "candidate_snapshot_id": "cd97508b37af2103d0c5aef2bb09401131af4c2c",
+          "core_evidence_digest": "2182cd3dded002cdaf2a9d81ef4188d6f3116ed2de37eb83ac8eb2055a20a6f1",
+          "decision": "FAIL",
+          "evaluator_bundle_sha256": "2c341be73c518fb3f8333ce9c868036a14df928a957c9044209083803e926d2e",
+          "evidence_decision": "FAIL",
+          "integration_receipt": "69f90520d8ae7ba97a8549cadb55951bba54e1ea9a26dc8dd884f8b72d14cc13",
+          "protocol_digest": "1719b0e102f9b15afe34fa6bc8a570599880356c27a576348196ff7563d9040a",
+          "run_receipt": "96c0543d442f47013997df089ec8ccad2445251c8e3b5e33dcc25e33f070bd55",
+          "same_campaign_spec_approval_protocol_snapshot": true,
+          "tier": "dev"
+        },
+        {
+          "baseline_run_receipt": "9df9753bab30a45c5b19fa9bd5db3514d3b5fbc8b6e520c1598fef35e579e4ad",
+          "baseline_score": 3.3136,
+          "candidate_score": 0.0,
+          "candidate_snapshot_id": "eec8a362e5eefb2cb6f5f3303913c5f797b643a0",
+          "core_evidence_digest": "73c7e91066a0e2d45d845252b85f28cdb207cb3ffe697974ee63c17e10a76444",
+          "decision": "FAIL",
+          "evaluator_bundle_sha256": "2c341be73c518fb3f8333ce9c868036a14df928a957c9044209083803e926d2e",
+          "evidence_decision": "FAIL",
+          "integration_receipt": "9ec30bdf3f218dc41866ca8217b64268b56cbd1993470750b5a0f0e919670568",
+          "protocol_digest": "1719b0e102f9b15afe34fa6bc8a570599880356c27a576348196ff7563d9040a",
+          "run_receipt": "a3e35b32e7bd3a6aa568a32605eb07c21bd9f2df52a5bf58cf437ed589ec471e",
+          "same_campaign_spec_approval_protocol_snapshot": true,
+          "tier": "dev"
+        }
+      ]
+    },
+    "sopcc_reserve_arm": {
+      "source_sha": "b420891c713c0b5ba386b07f603396b7815a1d50",
+      "candidate_score_receipt": "ABSENT",
+      "failure": "COMPLETED_INVALID_OUTPUT",
+      "cause": "UNKNOWN; malformed response details do not classify upstream source",
+      "replayed": false
+    },
+    "sopcc_latest_arm": {
+      "source_sha": "b420891c713c0b5ba386b07f603396b7815a1d50",
+      "campaign_id": "c-93ef9c45563ed201f64bc8563b397e8f",
+      "arm_started_utc": "2026-11-29T10:46:17.268552+00:00",
+      "outcome": "CHAMPION_RECOVERY_FAILED after COMPLETED_INVALID_OUTPUT",
+      "integration_summary_fail_count": 2,
+      "comparison_status": "INCOMPLETE",
+      "candidate_score_receipt": "ABSENT",
+      "public_submission_count": 0,
+      "public_dev_evaluator_dispatched": false,
+      "unknown_usage_events": 1,
+      "malformed_output_cause": "UNKNOWN / unclassified",
+      "replayed": false
+    },
+    "sopcc_earlier_protocol_rejection": {
+      "source_sha": "3691aed301025745baf2ed43a02f654b9afb5047",
+      "campaign_id": "c-88a5e810b32b924b86a46de0c8d1ba7c",
+      "outcome": "PROTOCOL_REJECTED",
+      "receipt": "c81443617e4db6d005dd3adf3065c172931c1794882ffcbf7126a9d727e9497e",
+      "occurred_before_b420891": true,
+      "evaluator_receipt": "ABSENT"
+    }
+  },
+  "review_disposition": {
+    "carps_historical_cause": "BLOCKED",
+    "newton_public_dev_cycle": "PASS scoped to two completed candidates; third remains UNKNOWN",
+    "sopcc_public_dev_evaluation_and_integration_receipts": "PASS scoped historical d0649a2 diagnostic; all three score-bound Integration decisions remain FAIL",
+    "sopcc_post_fix_terminal_completion": "BLOCKED",
+    "private_grader_or_holdout_used": false,
+    "llm_as_judge_used": false,
+    "additional_sopcc_run": false,
+    "sopcc_latest_arm": "BLOCKED terminal completion; two Integration FAIL summaries are unscored because comparison is INCOMPLETE and public candidate receipt is absent; invalid output cause remains UNKNOWN",
+    "sopcc_latest_protocol_status": "No later protocol rejection is recorded: the b420891 arm reached Optimization; its evidence has no verifier receipt digest. The distinct 3691aed PROTOCOL_REJECTED campaign is earlier and remains REJECT."
+  },
+  "prior_review_record": {
+    "source": "Obsidian BL-044 card",
+    "two_independent_reviews": "reported with no findings",
+    "formal_ai_review": "INCONCLUSIVE",
+    "record_id": "b43090adf98c4907b3b1bd84dcf4c55c",
+    "reason": "auto-approval disabled",
+    "approval": "not granted"
+  },
+  "matrix_artifact_sha256": "5f66bd863a2d374f9724a896decdaa03afe371570d5a3a0a95cfc7f13d27caef"
+}

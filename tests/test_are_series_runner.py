@@ -15,6 +15,7 @@ from benchmarks.autoresearchexam.series_runner import (
     MAX_ITERATIONS,
     MAX_SECONDS,
     build_command,
+    inspect_harbor_result,
     load_selection,
     validate_prepared_job,
 )
@@ -173,7 +174,22 @@ def test_frozen_child_binding_checks_mode_cap_and_budget(tmp_path):
         conn.execute("UPDATE campaigns SET spec_json=?", (json.dumps(spec),))
     config.pop("max_candidate_iterations")
     config.update(benchmark_time_only=True, deadline_epoch=time.time() + 60)
+    spec["budget"].update({
+        "max_agent_calls": None, "max_evaluator_calls": None,
+        "max_experiments": None, "max_attempts": None,
+        "max_model_tokens": None, "max_evaluation_units": None,
+    })
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE campaigns SET spec_json=?", (json.dumps(spec),))
     assert require_frozen_optimization_child(config).max_candidate_iterations is None
+    spec["budget"]["max_agent_calls"] = 1001
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE campaigns SET spec_json=?", (json.dumps(spec),))
+    with pytest.raises(ValueError, match="technical ceilings"):
+        require_frozen_optimization_child(config)
+    spec["budget"]["max_agent_calls"] = None
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE campaigns SET spec_json=?", (json.dumps(spec),))
     config["max_candidate_iterations"] = 5
     with pytest.raises(ValueError, match="must not impose a candidate iteration cap"):
         require_frozen_optimization_child(config)
@@ -313,3 +329,65 @@ def test_unknown_public_submission_is_terminal_and_never_replayed(tmp_path):
     assert first["tasks"][1]["status"] == "COMPLETED"
     runner.run()
     assert len(calls) == 2
+
+
+def test_readonly_optimizer_timeout_reason_survives_harbor_receipt(tmp_path):
+    job_dir = tmp_path / "job"
+    trial_dir = job_dir / "trial"
+    trial_dir.mkdir(parents=True)
+    (job_dir / "result.json").write_text(json.dumps({
+        "id": "job", "finished_at": "2026-11-30T00:00:00Z",
+        "n_total_trials": 1,
+        "stats": {"n_completed_trials": 1, "n_errored_trials": 0,
+                  "n_running_trials": 0, "n_pending_trials": 0,
+                  "n_cancelled_trials": 0, "n_retries": 0},
+    }))
+    (trial_dir / "result.json").write_text(json.dumps({
+        "id": "trial", "task_id": {"path": "/overlay/task"},
+        "finished_at": "2026-11-30T00:00:00Z", "exception_info": None,
+        "agent_result": {"metadata": {"bananloop_are": {
+            "task_id": "task", "status": "RUN_FAILED",
+            "evaluator_stop": {"dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+                               "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH"},
+            "termination_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+        }}},
+    }))
+    receipt = inspect_harbor_result(
+        job_dir, task_id="task", overlay_path="/overlay/task", record_failed_run=True,
+    )
+    assert receipt["bananloop_status"] == "RUN_FAILED"
+    assert receipt["evaluator_stop"] == {
+        "dispatch_state": "DISPATCHED", "outcome": "UNKNOWN",
+        "stop_reason": "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+    }
+    assert receipt["termination_reason"] == "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH"
+
+
+def test_t2_transport_report_survives_harbor_bridge_receipt(tmp_path):
+    job_dir = tmp_path / "job"
+    trial_dir = job_dir / "trial"
+    trial_dir.mkdir(parents=True)
+    (job_dir / "result.json").write_text(json.dumps({
+        "id": "job", "finished_at": "2026-12-01T00:00:00Z",
+        "n_total_trials": 1,
+        "stats": {"n_completed_trials": 1, "n_errored_trials": 0,
+                  "n_running_trials": 0, "n_pending_trials": 0,
+                  "n_cancelled_trials": 0, "n_retries": 0},
+    }))
+    (trial_dir / "result.json").write_text(json.dumps({
+        "id": "trial", "task_id": {"path": "/overlay/task"},
+        "finished_at": "2026-12-01T00:00:00Z", "exception_info": None,
+        "agent_result": {"metadata": {"bananloop_are": {
+            "task_id": "task", "status": "T2_TRANSPORT_INTERRUPTED",
+            "provider_call_attempts": 4, "usage": "UNKNOWN",
+            "t2_promotion_handoff": {"campaign_id": "campaign", "revision": 1},
+            "t2_transport_status": "PASS", "t2_report_path": "/state/t2-report.json",
+        }}},
+    }))
+    receipt = inspect_harbor_result(
+        job_dir, task_id="task", overlay_path="/overlay/task",
+    )
+    assert receipt["bananloop_status"] == "T2_TRANSPORT_INTERRUPTED"
+    assert receipt["model_calls"] == 4
+    assert receipt["t2_transport_status"] == "PASS"
+    assert receipt["t2_report_path"] == "/state/t2-report.json"

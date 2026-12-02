@@ -8,6 +8,61 @@ import pytest
 from bananloop.budget_ledger import BudgetExceeded, BudgetLedger, BudgetLedgerError
 
 
+def test_unlimited_resource_cap_tracks_usage_without_stopping(tmp_path):
+    ledger = BudgetLedger(tmp_path / "registry.sqlite3")
+    ledger.create_root("time-only", {"agent_calls": None})
+    for index in range(3):
+        reservation = ledger.reserve_action(
+            reservation_id=f"res-{index}", campaign_id="time-only",
+            action_id=f"agent-{index}", resource="agent_calls", amount=1,
+            idempotency_key=f"idem-{index}",
+        )
+        assert reservation["state"] == "RESERVED"
+        ledger.settle_action(
+            f"res-{index}", actual=1, quality="actual",
+            receipt_digest=("a" if index == 0 else "b" if index == 1 else "c") * 64,
+            fence=0,
+        )
+    snapshot = ledger.snapshot("time-only")["agent_calls"]
+    assert snapshot["cap"] is None
+    assert snapshot["spent"] == 3
+    assert snapshot["reserved"] == snapshot["unknown"] == 0
+    ledger.close()
+
+
+def test_existing_root_can_materialize_new_unbounded_resource_without_history(tmp_path):
+    path = tmp_path / "root-dimension-migration.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("root", {"agent_calls": None, "model_tokens": None})
+
+    ledger.create_root("root", {
+        "agent_calls": None, "model_tokens": None, "evaluation_units": None,
+    })
+
+    assert ledger.snapshot("root")["evaluation_units"] == {
+        "cap": None, "spent": 0, "reserved": 0, "unknown": 0, "revision": 0,
+    }
+    ledger.close()
+
+
+def test_existing_root_cannot_expand_to_finite_or_reinterpret_unbounded_history(tmp_path):
+    path = tmp_path / "root-dimension-migration-guard.sqlite3"
+    ledger = BudgetLedger(path)
+    ledger.create_root("root", {"agent_calls": None})
+    with pytest.raises(BudgetLedgerError, match="different immutable cap"):
+        ledger.create_root("root", {"agent_calls": None, "evaluation_units": 5})
+
+    # Existing use proves a previously absent resource dimension cannot be
+    # silently materialized, even as unlimited.
+    ledger.conn.execute(
+        "INSERT INTO budget_reservations(reservation_id,campaign_id,action_id,resource,upper_bound,state,quality,idempotency_key,created_at) "
+        "VALUES('r1','root','old-action','evaluation_units',1,'UNKNOWN','unknown','k1','2026-01-01T00:00:00Z')"
+    )
+    with pytest.raises(BudgetLedgerError, match="existing evaluation_units history"):
+        ledger.create_root("root", {"agent_calls": None, "evaluation_units": None})
+    ledger.close()
+
+
 def _bind_child(ledger: BudgetLedger, *, allocation: str, parent: str, child: str,
                 caps: dict[str, int], spec_hash: str = "a" * 64) -> None:
     ledger.reserve_child(

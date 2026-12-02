@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import hashlib
+import sqlite3
 import subprocess
 import sys
+import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,8 +32,10 @@ from bananloop.v2_campaign_cli import (
     run_v2_explore,
 )
 from bananloop.v2_optimization_cli import (
-    V2OptimizationCLIError, _safe_paths, _saved_completed_run_report,
+    V2OptimizationCLIError, _record_provider_dispatch, _safe_paths,
+    _saved_completed_run_report,
 )
+from bananloop.provider_observability import ProviderDispatchDeadlineExpired
 from bananloop.v2_optimization_cli import run_v2_optimize
 
 
@@ -50,6 +54,35 @@ def test_model_token_budget_reports_per_call_and_campaign_overruns():
         "campaign_model_token_limit_breached": True,
         "budget_breached": True,
     }
+
+
+def test_provider_dispatch_event_is_durable_and_deadline_fenced(tmp_path):
+    database = tmp_path / "campaign.sqlite3"
+    with sqlite3.connect(database) as conn:
+        conn.execute("CREATE TABLE events(event_type TEXT,payload_json TEXT,created_at TEXT)")
+    _record_provider_dispatch(
+        database,
+        {"dispatch_id": "dispatch-1", "role_id": "optimizer", "model": "gpt-6-luna",
+         "request_timeout_seconds": 12},
+        deadline_epoch=time.time() + 60,
+    )
+    with sqlite3.connect(database) as conn:
+        row = conn.execute(
+            "SELECT event_type,payload_json,created_at FROM events"
+        ).fetchone()
+    assert row is not None and row[0] == "V2_PROVIDER_DISPATCH_ADMITTED"
+    payload = json.loads(row[1])
+    assert payload["dispatch_id"] == "dispatch-1"
+    assert payload["role_id"] == "optimizer"
+    assert payload["task_deadline_epoch"] > payload["admitted_at_epoch"]
+    assert payload["admitted_at_utc"] == row[2]
+
+    with pytest.raises(ProviderDispatchDeadlineExpired, match="deadline expired"):
+        _record_provider_dispatch(
+            database, {"dispatch_id": "late"}, deadline_epoch=time.time() - 1,
+        )
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
 
 
 def test_model_token_budget_keeps_missing_provider_usage_unknown():
@@ -166,6 +199,20 @@ def test_failure_diagnostics_include_fixed_core_runtime_contract_message():
     assert "model response" not in json.dumps(diagnostics)
 
 
+def test_failure_diagnostics_capture_code_location_without_exception_payload():
+    def fail_with_untrusted_message():
+        raise TypeError("private provider payload must not be copied")
+
+    try:
+        fail_with_untrusted_message()
+    except TypeError as exc:
+        diagnostics = _safe_failure_diagnostics(exc)
+    assert diagnostics[0]["type"] == "python_exception"
+    assert diagnostics[0]["message"] == "exception message omitted"
+    assert "fail_with_untrusted_message" in json.dumps(diagnostics)
+    assert "private provider payload" not in json.dumps(diagnostics)
+
+
 def _args(repo, state_dir, **overrides):
     values = {
         "repo": str(repo), "state_dir": str(state_dir), "request_id": "owner-request-1",
@@ -189,6 +236,7 @@ def test_cli_explore_is_a_separate_v2_route():
     assert args.max_agent_calls == 8
     assert args.max_evaluator_calls == 16
     assert args.evaluator_fixture is None
+    assert args.approve_time_only_unlimited_calls is False
     assert args.protocol_review_attestation is None
     assert _researcher_input_fields(allow_registered_experiments=False) == frozenset({
         "protocol", "role_context", "visible_documents", "instruction",
@@ -489,7 +537,7 @@ def test_benchmark_auto_pivot_rejects_missing_or_protected_write_scope(tmp_path)
                     optimization_write_paths=("validation/data.py",), **args)
 
 
-def test_benchmark_time_only_spec_has_no_candidate_cap_and_uses_only_disclosed_ceiling(tmp_path):
+def test_benchmark_time_only_spec_has_no_resource_or_iteration_caps(tmp_path):
     from bananloop.v2_campaign_cli import _build_spec
 
     repo = _repo(tmp_path)
@@ -505,11 +553,16 @@ def test_benchmark_time_only_spec_has_no_candidate_cap_and_uses_only_disclosed_c
 
     assert spec.max_candidate_iterations is None
     assert spec.budget.deadline_seconds == 3600
-    assert spec.budget.max_experiments == spec.budget.max_attempts == 1000
-    assert spec.budget.max_agent_calls == spec.budget.max_evaluator_calls == 1000
-    assert roles.role("researcher").calls_per_instance > 1
-    assert roles.role("optimizer").calls_per_instance > 1
-    assert roles.role("integration_verifier").calls_per_instance > 1
+    assert spec.time_only is True
+    assert spec.budget.max_experiments is None
+    assert spec.budget.max_attempts is None
+    assert spec.budget.max_agent_calls is None
+    assert spec.budget.max_evaluator_calls is None
+    assert spec.budget.max_model_tokens is None
+    assert roles.role("researcher").calls_per_instance is None
+    assert roles.role("researcher").tokens_per_instance is None
+    assert roles.role("optimizer").calls_per_instance is None
+    assert roles.role("integration_verifier").calls_per_instance is None
 
 
 def test_time_only_mode_rejects_supervised_or_capped_campaign(tmp_path):
@@ -824,6 +877,35 @@ def test_v2_optimization_cli_preflight_uses_frozen_spec_without_provider_auth(tm
     assert approved["automatic_replay"] is False
     assert Path(approved["report_path"]).is_file()
     assert approved["request_history"]["optimizer"][0]["request_id"] == "resp_offline_cli_optimizer"
+    transport_marker = object()
+    forwarded_transport = []
+
+    class ProductionAdapterWithInjectedTransport(MockOptimizer):
+        def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer,
+                     transport_factory, dispatch_observer, dispatch_guard,
+                     http_invocation_observer):
+            assert transport_factory is transport_marker
+            assert callable(dispatch_observer) and callable(dispatch_guard)
+            assert callable(http_invocation_observer)
+            forwarded_transport.append(transport_factory)
+            super().__init__(
+                _auth, approved_model=approved_model, timeout_seconds=timeout_seconds,
+                call_observer=call_observer,
+            )
+
+    monkeypatch.setattr(
+        "bananloop.v2_optimization_cli.ChatGPTPlanOptimizer",
+        ProductionAdapterWithInjectedTransport,
+    )
+    injected = run_v2_optimize(Namespace(
+        repo=str(repo), state_dir=str(state_dir), campaign_id=entry.campaign_id,
+        role_registry=str(role_path), visible_path=["data/train.csv", "src/model.json"],
+        write_path=["src/model.json"], approve_up_to_calls=1, max_steps=1,
+        timeout_seconds=60,
+    ), verifier_factory=MockVerifier, optimizer_transport_factory=transport_marker)
+    assert forwarded_transport == [transport_marker]
+    assert injected["provider_call_attempts"] == 1
+    assert injected["automatic_replay"] is False
     conn = __import__("sqlite3").connect(state_root / "campaign.sqlite3")
     try:
         receipt = json.loads(conn.execute(
@@ -833,7 +915,7 @@ def test_v2_optimization_cli_preflight_uses_frozen_spec_without_provider_auth(tm
         assert receipt["request_id"] == "resp_offline_cli_optimizer"
         assert conn.execute(
             "SELECT COUNT(*) FROM events WHERE event_type='V2_PROVIDER_CALL'",
-        ).fetchone()[0] == 1
+        ).fetchone()[0] == 2
     finally:
         conn.close()
 
@@ -1135,7 +1217,81 @@ def test_v2_cli_requires_exact_owner_call_approval_before_auth_or_inference(tmp_
     assert result["status"] == "READY_FOR_OWNER_APPROVAL"
 
 
-def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(tmp_path, monkeypatch, capsys):
+def test_time_only_requires_explicit_unlimited_call_authorization_and_keeps_supervised_gate(
+        tmp_path, monkeypatch):
+    from bananloop.evaluator_fixture import EvaluatorFixtureV1
+
+    repo = _repo(tmp_path)
+    fixture_path = tmp_path / "fixture.json"
+    fixture = EvaluatorFixtureV1.model_validate({
+        "schema_version": 1, "evaluator_bundle_base64": "eyJmYWtlIjoxfQ==",
+        "execution_backend_id": "autoresearchexam-public-v1",
+        "entrypoint": ["python3", "{evaluator}/evaluate.py"],
+        "tiers": [
+            {"tier": tier, "cases": [{"case_id": tier, "input_base64": "eA=="}]}
+            for tier in ("dev", "validation")
+        ],
+    })
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    scoped = {
+        "benchmark_auto_pivot": True, "benchmark_time_only": True,
+        "optimization_write_path": ["README.md"],
+        "evaluator_fixture": str(fixture_path), "deadline_seconds": 300,
+        "task_deadline_epoch": time.time() + 300,
+    }
+
+    class UnexpectedAuth:
+        def __init__(self):
+            raise AssertionError("unapproved Time Only campaign must not access model auth")
+
+    monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", UnexpectedAuth)
+    waiting = run_v2_explore(_args(repo, tmp_path / "state-waiting", **scoped))
+    assert waiting["status"] == "READY_FOR_OWNER_APPROVAL"
+    assert waiting["live_model_called"] is False
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    try:
+        snapshot = root_ledger.snapshot(waiting["campaign_id"])
+        assert set(snapshot) == {
+            "agent_calls", "evaluator_calls", "evaluation_units",
+            "experiments", "attempts", "model_tokens",
+        }
+        assert all(item["cap"] is None for item in snapshot.values())
+    finally:
+        root_ledger.close()
+    # Emulate the registry created by the pre-fix CLI, which omitted this
+    # resource dimension. A same-request replay safely materializes the
+    # authorized unlimited dimension before pivot escrow.
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    root_ledger.conn.execute(
+        "DELETE FROM budget_accounts WHERE campaign_id=? AND resource='evaluation_units'",
+        (waiting["campaign_id"],),
+    )
+    root_ledger.close()
+    replayed = run_v2_explore(_args(repo, tmp_path / "state-waiting", **scoped))
+    assert replayed["campaign_id"] == waiting["campaign_id"]
+    assert replayed["live_model_called"] is False
+    root_ledger = BudgetLedger(tmp_path / "state-waiting" / "campaign-registry.sqlite3")
+    try:
+        assert root_ledger.snapshot(waiting["campaign_id"])["evaluation_units"]["cap"] is None
+    finally:
+        root_ledger.close()
+
+    class AuthReached(RuntimeError):
+        pass
+
+    def authorized_auth():
+        raise AuthReached("explicit Time Only authorization reached provider auth boundary")
+
+    monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", authorized_auth)
+    with pytest.raises(AuthReached, match="explicit Time Only authorization"):
+        run_v2_explore(_args(
+            repo, tmp_path / "state-approved", **scoped,
+            approve_time_only_unlimited_calls=True,
+        ))
+
+
+def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(
+        tmp_path, monkeypatch, capsys, offline_lease_supervision):
     repo = _repo(tmp_path)
     state_dir = tmp_path / "state"
     calls = []
@@ -1419,13 +1575,15 @@ def test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection(t
     binding = dict(deadline_seconds=3600, evaluator_fixture_sha256=fixture.content_digest(),
                    evaluator_bundle_sha256=hashlib.sha256(bundle).hexdigest(),
                    execution_backend_id=fixture.execution_backend_id,
-                   permissions={'read': ['candidate.py'], 'write': ['candidate.py']},
+                   permissions={'read': ['.benchmark-task-instruction.md', 'candidate.py'],
+                                'write': ['candidate.py']},
                    candidate_path='candidate.py', adapter_id='sketched-newton-public-v1',
                    metric_field='task_score', metric_direction='MAXIMIZE', model='fake')
-    spec = SimpleNamespace(autonomy=SimpleNamespace(mode='FULL_AUTO',
-        capability_policy=SimpleNamespace(network_access=False, read_paths=('candidate.py',)),
+    spec = SimpleNamespace(time_only=True, autonomy=SimpleNamespace(mode='FULL_AUTO',
+        capability_policy=SimpleNamespace(network_access=False,
+            read_paths=('.benchmark-task-instruction.md', 'candidate.py')),
         scope=SimpleNamespace(allowed_paths=('candidate.py',), max_child_depth=1, max_child_campaigns=1)),
-        max_candidate_iterations=None, budget=SimpleNamespace(max_experiments=1000, max_attempts=1000,
+        max_candidate_iterations=None, budget=SimpleNamespace(max_experiments=None, max_attempts=None,
         deadline_seconds=3600), goal='fake', evaluator_fixture_digest=fixture.content_digest())
     protocol = SimpleNamespace(evaluator_bundle_sha256=binding['evaluator_bundle_sha256'],
                                metric_field='task_score', direction='MAXIMIZE')
@@ -1437,7 +1595,8 @@ def test_benchmark_pivot_accepts_opaque_zip_bundle_before_hypothesis_selection(t
         repo=tmp_path, state_root=tmp_path, registry_root=tmp_path, campaign_id='fake', parent_spec=spec,
         graph=SimpleNamespace(conn=None), queue=None,
         roles=SimpleNamespace(role=lambda name: SimpleNamespace(model='fake')),
-        visible_paths=('candidate.py',), write_paths=('candidate.py',),
+        visible_paths=('.benchmark-task-instruction.md', 'candidate.py'),
+        write_paths=('candidate.py',),
         approval_digest='a'*64, deadline_epoch=time.time()+3600)
     assert result['status'] == 'NO_EXECUTABLE_RESEARCH_HYPOTHESIS'
 

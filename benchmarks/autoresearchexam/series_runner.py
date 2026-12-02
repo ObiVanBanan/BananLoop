@@ -327,7 +327,12 @@ def inspect_harbor_result(job_dir: Path, *, task_id: str, overlay_path: str,
         raise ValueError(f"BananLoop bridge reported terminal failure ({status})")
     if status not in {"ALL_NODES_COMPLETE", "STEP_LIMIT", "ITERATION_LIMIT",
                       "DEADLINE_EXCEEDED", "CONVERGED_REPEATED_EXPERIMENT", "COMPLETED",
-                      "LIMIT_EXHAUSTED", "RUN_FAILED"}:
+                      "LIMIT_EXHAUSTED", "RUN_FAILED", "DEADLINE_FINALIZED",
+                      "DEADLINE_NO_VERIFIED_CHAMPION", "DEADLINE_DRAINING",
+                      "T2_TRANSPORT_INTERRUPTED", "T2_NOT_REACHED",
+                      "T2_HANDOFF_CANCELLED", "T2_HANDOFF_DEADLINE_EXPIRED",
+                      "T2_HANDOFF_DEADLINE_UNVERIFIED", "T2_NOT_PROVEN",
+                      "T2_RESUME_BLOCKED"}:
         raise ValueError("BananLoop bridge returned an unrecognized terminal status")
     calls = bananloop.get("provider_call_attempts")
     if type(calls) is not int or calls < 0:
@@ -342,13 +347,40 @@ def inspect_harbor_result(job_dir: Path, *, task_id: str, overlay_path: str,
             usage.setdefault(key, "UNKNOWN")
     public_submissions = bananloop.get("public_submissions")
     public_submissions = public_submissions if isinstance(public_submissions, list) else []
+    evaluator_stop = bananloop.get("evaluator_stop")
+    if (not isinstance(evaluator_stop, dict)
+            or set(evaluator_stop) != {"dispatch_state", "outcome", "stop_reason"}
+            or evaluator_stop.get("dispatch_state") not in {"DISPATCHED", "NOT_DISPATCHED"}
+            or evaluator_stop.get("outcome") not in {"UNKNOWN", "CANCELLED_WITHOUT_EVALUATOR_USAGE"}
+            or evaluator_stop.get("stop_reason") not in {
+                "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+                "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+            }):
+        evaluator_stop = None
+    termination_reason = bananloop.get("termination_reason")
+    if termination_reason not in {
+        "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH",
+        "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+    }:
+        termination_reason = None
     return {
         "harbor_job_id": job_result.get("id"),
         "harbor_trial_id": trial.get("id"),
         "harbor_trial_status": "COMPLETED",
         "bananloop_status": status,
+        **({"evaluator_stop": evaluator_stop,
+            "termination_reason": termination_reason}
+           if evaluator_stop is not None and termination_reason == evaluator_stop["stop_reason"] else {}),
         "model_calls": calls,
         "token_usage": usage,
+        **({"usage_summary": bananloop["usage_summary"]}
+           if isinstance(bananloop.get("usage_summary"), dict) else {}),
+        **({"t2_promotion_handoff": bananloop["t2_promotion_handoff"]}
+           if isinstance(bananloop.get("t2_promotion_handoff"), dict) else {}),
+        **({"t2_transport_status": bananloop["t2_transport_status"]}
+           if isinstance(bananloop.get("t2_transport_status"), str) else {}),
+        **({"t2_report_path": bananloop["t2_report_path"]}
+           if isinstance(bananloop.get("t2_report_path"), str) else {}),
         "public_submission_count": len(public_submissions),
         "public_submission_unknown": any(
             isinstance(item, dict) and item.get("state") == "SUBMISSION_UNKNOWN"

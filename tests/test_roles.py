@@ -92,6 +92,86 @@ def test_team_manifest_is_stable_and_pins_model_provider_context_and_permissions
     assert binding["model_version"] == "pin-2026-11-03"
 
 
+def test_unbounded_time_only_role_has_no_call_or_token_quota(tmp_path):
+    unbounded = role(calls=1, tokens=1).model_copy(update={
+        "calls_per_instance": None, "tokens_per_instance": None,
+        "context_fields": ("campaign_goal", "budget_remaining"),
+    })
+    pinned = registry(unbounded)
+    team_request = TeamRequestV1(
+        campaign_id="time-only", spec_hash="b" * 64,
+        requested_instances={"researcher": 1},
+        available_agent_calls=None, available_model_tokens=None,
+    )
+    manifest = TeamFactoryV1.build(pinned, team_request, expected_registry_digest=pinned.digest())
+    assert manifest.allocated_agent_calls is None
+    assert manifest.allocated_model_tokens is None
+    binding = manifest.job_binding(
+        manifest.members[0].instance_id, action_id="time-only-1",
+        context_digest=hashlib.sha256(b"context").hexdigest(),
+    )
+    assert binding["allocated_agent_calls"] is None
+    assert binding["allocated_model_tokens"] is None
+    assert binding["per_call_model_token_limit"] is None
+    context = build_role_context(manifest.members[0], RoleContextSourceV1(
+        campaign_goal={"value": "Investigate the approved task", "classification": "PUBLIC_SPEC",
+                       "source_ref": "campaign://spec/goal"},
+        fields={"budget_remaining": {
+            "value": {"agent_calls": None, "model_tokens": None},
+            "classification": "CORE_BUDGET", "source_ref": "budget://campaign/time-only",
+        }},
+    ))
+    assert context.budget_remaining == {"agent_calls": None, "model_tokens": None}
+    encoded_context = json.loads(context.model_dump_json())
+    assert encoded_context["budget_remaining"] == {"agent_calls": None, "model_tokens": None}
+    authority = TeamManifestAuthority(tmp_path / "roles.sqlite3")
+    assert authority.pin(manifest) == manifest
+    assert authority.load("time-only", spec_hash=manifest.spec_hash,
+                          registry_digest=manifest.registry_digest) == manifest
+    authority.close()
+    ledger = BudgetLedger(tmp_path / "roles.sqlite3")
+    ledger.create_root("time-only", {"agent_calls": None})
+    queue = DurableWorkerQueue(tmp_path / "roles.sqlite3")
+    member = manifest.members[0]
+    for ordinal in range(3):
+        role_binding = manifest.job_binding(
+            member.instance_id, action_id=f"time-only-{ordinal}",
+            context_digest=hashlib.sha256(f"context-{ordinal}".encode()).hexdigest(),
+        )
+        queue.enqueue(
+            job_id=f"job-{ordinal}", enqueue_key=f"job-{ordinal}",
+            campaign_id="time-only", action_id=f"time-only-{ordinal}",
+            resource="agent_calls", upper_bound=1,
+            request={"role_binding": role_binding},
+            role_allocation={
+                "manifest_digest": manifest.manifest_digest,
+                "role_instance_id": member.instance_id, "role_id": "researcher",
+                "calls_limit": 0, "tokens_limit": 0, "token_upper_bound": 1,
+            },
+        )
+    assert [queue.get_job(f"job-{ordinal}")["state"] for ordinal in range(3)] == [
+        "READY", "READY", "READY",
+    ]
+    queue.close()
+    ledger.close()
+
+
+def test_role_context_keeps_finite_budget_values_and_rejects_ambiguous_values():
+    from bananloop.roles import RoleContextV1
+
+    finite = RoleContextV1(
+        role_id="researcher", campaign_goal="Inspect a bounded task.",
+        budget_remaining={"agent_calls": 3, "model_tokens": 200},
+    )
+    assert finite.budget_remaining == {"agent_calls": 3, "model_tokens": 200}
+    for bad_value in (-1, True, "unlimited"):
+        with pytest.raises(ValidationError):
+            RoleContextV1(
+                role_id="researcher", campaign_goal="Inspect a bounded task.",
+                budget_remaining={"agent_calls": bad_value},
+            )
+
+
 def test_team_factory_scales_deterministically_to_call_and_token_budgets():
     pinned = registry(role())
     small = request(desired=4, calls=7, tokens=500)

@@ -106,6 +106,109 @@ def test_graph_command_commits_nodes_edges_group_revision_and_event_once():
         graph.close()
 
 
+def test_admission_deadline_is_checked_inside_graph_mutation_transaction(monkeypatch):
+    import bananloop.graph_store as graph_store_module
+
+    conn, graph = make_repository()
+    try:
+        graph.bind_campaign_id("deadline-campaign")
+        graph.set_admission_deadline("deadline-campaign", 100.0)
+        clock = [99.0]
+        monkeypatch.setattr(graph_store_module, "_admission_epoch_now", lambda: clock[0])
+        before_deadline = graph.mutate(command("pre-deadline", "pre-deadline", 0, node("before")))
+        assert before_deadline["status"] == "COMMITTED"
+        clock[0] = 100.0
+        with pytest.raises(GraphStoreError, match="admission is closed"):
+            graph.mutate(command("crossed-deadline", "crossed-deadline", 1, node("after")))
+        assert graph.graph_revision() == 1
+        assert conn.execute("SELECT COUNT(*) FROM research_nodes").fetchone()[0] == 1
+        assert graph.command_response("crossed-deadline") is None
+        # Exact command replay is read-only and remains safe after the deadline.
+        assert graph.mutate(command("pre-deadline", "pre-deadline", 0, node("before"))) == before_deadline
+        with pytest.raises(GraphStoreError, match="cannot be extended"):
+            graph.set_admission_deadline("deadline-campaign", 200.0)
+    finally:
+        graph.close()
+
+
+def test_unknown_followup_repair_crossing_deadline_is_rejected_and_restart_stays_closed(
+        tmp_path, monkeypatch):
+    import bananloop.graph_store as graph_store_module
+    import bananloop.v2_optimization_runtime as runtime_module
+
+    from bananloop.v2_optimization_runtime import V2OptimizationRuntime
+
+    conn, authority = make_repository()
+    try:
+        authority.bind_campaign_id("repair-deadline-campaign")
+        authority.set_admission_deadline("repair-deadline-campaign", 100.0)
+        graph_clock = [99.0]
+        runtime_clock = [99.0]
+        monkeypatch.setattr(graph_store_module, "_admission_epoch_now", lambda: graph_clock[0])
+        monkeypatch.setattr(runtime_module.time, "time", lambda: runtime_clock[0])
+        authority.mutate(command("candidate-existing", "candidate-existing", 0,
+                                 node("unknown-candidate", "OPTIMIZATION")))
+
+        disposition = {
+            "graph_command_id": "repair-unknown-after-deadline",
+            "champion_snapshot_id": "1" * 40,
+            "candidate_node_id": "unknown-candidate",
+            "followup_node_id": "candidate-after-deadline",
+            "followup_payload": {"source_snapshot_id": "1" * 40},
+        }
+
+        class Queue:
+            def candidate_dispositions(self, campaign_id):
+                assert campaign_id == "repair-deadline-campaign"
+                return [disposition]
+
+            def set_campaign_admission_deadline(self, *_args):
+                return None
+
+        class GraphAuthorityProxy:
+            # Omitting conn bypasses unrelated Champion construction in the
+            # unit seam; mutate still delegates to the real transactional gate.
+            def command_response(self, command_id):
+                return authority.command_response(command_id)
+
+            def set_admission_deadline(self, *args):
+                return authority.set_admission_deadline(*args)
+
+            def graph_revision(self):
+                return authority.graph_revision()
+
+            def mutate(self, request):
+                return authority.mutate(request)
+
+        runtime = object.__new__(V2OptimizationRuntime)
+        runtime.graph = GraphAuthorityProxy()
+        runtime.queue = Queue()
+        runtime.campaign_id = "repair-deadline-campaign"
+        runtime.state_root = tmp_path
+
+        def cross_deadline_then_return_champion(*_args, **_kwargs):
+            graph_clock[0] = 100.0
+            return "1" * 40
+
+        monkeypatch.setattr(runtime_module, "_run_git", cross_deadline_then_return_champion)
+        with pytest.raises(GraphStoreError, match="admission is closed"):
+            runtime._repair_unknown_candidate_followups(deadline_epoch=100.0)
+        assert authority.command_response("repair-unknown-after-deadline") is None
+        assert authority.graph_revision() == 1
+        assert conn.execute(
+            "SELECT 1 FROM research_nodes WHERE node_id='candidate-after-deadline'"
+        ).fetchone() is None
+
+        # A fresh process starts at the expired deadline and does not make an
+        # optimistic retry that could add the follow-up node.
+        runtime_clock[0] = 100.0
+        runtime._repair_unknown_candidate_followups(deadline_epoch=100.0)
+        assert authority.command_response("repair-unknown-after-deadline") is None
+        assert authority.graph_revision() == 1
+    finally:
+        authority.close()
+
+
 def test_evidence_completion_is_strict_atomic_and_replayable():
     from bananloop.contracts import ExplorationCampaignSpecV2
 

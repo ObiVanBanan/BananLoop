@@ -35,7 +35,7 @@ def _canonical(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
-def _vector(value: Mapping[str, int]) -> dict[str, int]:
+def _vector(value: Mapping[str, int | None]) -> dict[str, int]:
     if not isinstance(value, Mapping) or not value:
         raise BudgetLedgerError("budget vector must be a nonempty resource mapping")
     unknown = set(value) - set(RESOURCES)
@@ -43,8 +43,10 @@ def _vector(value: Mapping[str, int]) -> dict[str, int]:
         raise BudgetLedgerError(f"unknown budget resources: {', '.join(sorted(unknown))}")
     result: dict[str, int] = {}
     for resource, amount in value.items():
-        if isinstance(amount, bool) or not isinstance(amount, int) or amount <= 0:
-            raise BudgetLedgerError(f"{resource} must be a positive integer")
+        if amount is None:
+            amount = 0  # zero cap is the durable unlimited sentinel
+        if isinstance(amount, bool) or not isinstance(amount, int) or amount < 0:
+            raise BudgetLedgerError(f"{resource} must be a nonnegative integer or null")
         result[resource] = amount
     return {key: result[key] for key in RESOURCES if key in result}
 
@@ -281,7 +283,7 @@ class BudgetLedger:
         if self._owns_connection:
             self.conn.close()
 
-    def create_root(self, campaign_id: str, caps: Mapping[str, int]) -> None:
+    def create_root(self, campaign_id: str, caps: Mapping[str, int | None]) -> None:
         """Create a root envelope once; replay is allowed only for the same vector."""
         self._validate_id(campaign_id, "campaign_id")
         vector = _vector(caps)
@@ -294,8 +296,28 @@ class BudgetLedger:
             ).fetchone()
             existing = self._accounts(campaign_id)
             if is_root:
-                if {k: int(v["cap"]) for k, v in existing.items()} != vector:
+                existing_caps = {k: int(v["cap"]) for k, v in existing.items()}
+                missing = set(vector) - set(existing_caps)
+                unchanged = all(existing_caps[key] == vector[key] for key in existing_caps if key in vector)
+                if (set(existing_caps) - set(vector) or not unchanged
+                        or any(vector[key] != 0 for key in missing)):
                     raise BudgetLedgerError("root budget already exists with a different immutable cap")
+                # A schema evolution may add a previously unsupported
+                # unbounded resource dimension. Materialize only an explicit
+                # unlimited cap (zero sentinel), and only when that resource
+                # has no prior reservations that could be reinterpreted.
+                for resource in sorted(missing):
+                    if self.conn.execute(
+                        "SELECT 1 FROM budget_reservations WHERE campaign_id=? AND resource=? LIMIT 1",
+                        (campaign_id, resource),
+                    ).fetchone():
+                        raise BudgetLedgerError(
+                            f"cannot add an unbounded root resource with existing {resource} history"
+                        )
+                    self.conn.execute(
+                        "INSERT INTO budget_accounts(campaign_id,resource,cap) VALUES(?,?,0)",
+                        (campaign_id, resource),
+                    )
                 if owns_transaction:
                     self.conn.commit()
                 return
@@ -317,7 +339,7 @@ class BudgetLedger:
 
     def reserve_child(
         self, *, allocation_id: str, idempotency_key: str, parent_id: str,
-        spec_hash: str, caps: Mapping[str, int],
+        spec_hash: str, caps: Mapping[str, int | None],
     ) -> dict[str, object]:
         """Atomically escrow a per-resource vector before registry/DB child creation."""
         for value, label in ((allocation_id, "allocation_id"), (idempotency_key, "idempotency_key"),
@@ -371,14 +393,14 @@ class BudgetLedger:
                 account = parent.get(resource)
                 if account is None:
                     raise BudgetExceeded(f"root has no {resource} envelope")
-                if int(account["spent"]) + int(account["reserved"]) + int(account["unknown"]) + amount > int(account["cap"]):
+                if int(account["cap"]) != 0 and (amount == 0 or int(account["spent"]) + int(account["reserved"]) + int(account["unknown"]) + amount > int(account["cap"])):
                     raise BudgetExceeded(f"child allocation exceeds root {resource} cap")
                 if parent_allocation is not None:
                     ancestor = self.conn.execute(
                         "SELECT * FROM child_allocation_resources WHERE allocation_id=? AND resource=?",
                         (parent_allocation["allocation_id"], resource),
                     ).fetchone()
-                    if ancestor is None or int(ancestor["spent"]) + int(ancestor["reserved"]) + int(ancestor["unknown"]) + amount > int(ancestor["cap"]):
+                    if ancestor is None or (int(ancestor["cap"]) != 0 and (amount == 0 or int(ancestor["spent"]) + int(ancestor["reserved"]) + int(ancestor["unknown"]) + amount > int(ancestor["cap"]))):
                         raise BudgetExceeded(f"nested child allocation exceeds parent {resource} envelope")
             now = utc_now()
             self.conn.execute(
@@ -537,7 +559,7 @@ class BudgetLedger:
                 "SELECT 1 FROM budget_roots WHERE campaign_id=?", (campaign_id,)
             ).fetchone() is None:
                 raise BudgetLedgerError("campaign has no active root or child budget identity")
-            if int(account["spent"]) + int(account["reserved"]) + int(account["unknown"]) + amount > int(account["cap"]):
+            if int(account["cap"]) != 0 and int(account["spent"]) + int(account["reserved"]) + int(account["unknown"]) + amount > int(account["cap"]):
                 raise BudgetExceeded(f"campaign {resource} cap exceeded")
             if allocation_id is not None:
                 allocation = self.conn.execute(
@@ -550,7 +572,7 @@ class BudgetLedger:
                     "SELECT * FROM child_allocation_resources WHERE allocation_id=? AND resource=?",
                     (allocation_id, resource),
                 ).fetchone()
-                if child_resource is None or int(child_resource["spent"]) + int(child_resource["reserved"]) + int(child_resource["unknown"]) + amount > int(child_resource["cap"]):
+                if child_resource is None or (int(child_resource["cap"]) != 0 and int(child_resource["spent"]) + int(child_resource["reserved"]) + int(child_resource["unknown"]) + amount > int(child_resource["cap"])):
                     raise BudgetExceeded(f"child allocation {resource} cap exceeded")
                 self.conn.execute(
                     "UPDATE child_allocation_resources SET reserved=reserved+?,revision=revision+1 WHERE allocation_id=? AND resource=?",
@@ -637,8 +659,10 @@ class BudgetLedger:
                     value = budget.get(field)
                     if value is not None:
                         expected_caps[resource] = value
+                    elif child_document.get("time_only") is True:
+                        expected_caps[resource] = 0
                 if (not expected_caps
-                        or any(type(value) is not int or value <= 0
+                        or any(type(value) is not int or value < 0
                                for value in expected_caps.values())):
                     return None
                 frozen_caps = json.loads(saga["budget_caps_json"])
@@ -1100,9 +1124,11 @@ class BudgetLedger:
                 lock.release()
             registry.close()
 
-    def snapshot(self, campaign_id: str) -> dict[str, dict[str, int]]:
-        return {row["resource"]: {key: int(row[key]) for key in ("cap", "spent", "reserved", "unknown", "revision")}
-                for row in self._accounts(campaign_id).values()}
+    def snapshot(self, campaign_id: str) -> dict[str, dict[str, int | None]]:
+        return {row["resource"]: {
+                    key: (None if key == "cap" and int(row[key]) == 0 else int(row[key]))
+                    for key in ("cap", "spent", "reserved", "unknown", "revision")
+                } for row in self._accounts(campaign_id).values()}
 
     def _accounts(self, campaign_id: str) -> dict[str, sqlite3.Row]:
         rows = self.conn.execute("SELECT * FROM budget_accounts WHERE campaign_id=?", (campaign_id,)).fetchall()

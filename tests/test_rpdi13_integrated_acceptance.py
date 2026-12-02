@@ -97,9 +97,17 @@ def _nested_bwrap_available(binary: str) -> bool:
         return False
 
 
-@pytest.mark.parametrize("real_isolation", [False, True], ids=["test-runner", "real-bwrap"])
+@pytest.mark.parametrize(
+    "real_isolation",
+    [
+        pytest.param(False, id="test-runner"),
+        pytest.param(True, id="real-bwrap",
+                     marks=pytest.mark.skipif(os.name == "nt",
+                                              reason="bubblewrap process isolation is Linux-only")),
+    ],
+)
 def test_exploration_research_handoff_child_agrees_through_api_and_cli(
-    tmp_path, capsys, monkeypatch, real_isolation,
+    tmp_path, capsys, monkeypatch, real_isolation, offline_lease_supervision,
 ):
     from pathlib import Path
     live_child_models = os.environ.get("BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION") == "1"
@@ -787,7 +795,9 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 )
 
             class MockOptimizer:
-                def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer):
+                def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer,
+                             dispatch_observer=None, dispatch_guard=None,
+                             http_invocation_observer=None):
                     assert approved_model == "gpt-6-luna" and timeout_seconds == 60
                     self.call_observer = call_observer
                     self.request_history = []
@@ -827,7 +837,9 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                     }
 
             class MockVerifier:
-                def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer):
+                def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer,
+                             dispatch_observer=None, dispatch_guard=None,
+                             http_invocation_observer=None):
                     assert approved_model == "gpt-6-luna" and timeout_seconds == 60
                     self.call_observer = call_observer
                     self.request_history = []

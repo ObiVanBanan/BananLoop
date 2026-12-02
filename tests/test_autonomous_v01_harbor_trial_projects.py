@@ -1,10 +1,23 @@
 from __future__ import annotations
 
 import json
+import os
 
 from benchmarks.autonomous_v01.harbor_trial_projects import (
     identify_trial_compose_projects,
 )
+
+
+def assert_known_on_supported_filesystem(result):
+    # Windows does not provide the descriptor-relative APIs used to pin every
+    # Harbor directory/config during the scan. Production intentionally returns
+    # UNKNOWN there instead of authorizing cleanup from a race-prone path scan.
+    if os.name == "nt":
+        assert result["status"] == "UNKNOWN"
+        assert result["projects"] == []
+        assert result["inventory_complete"] is False
+        return
+    assert result["status"] == "KNOWN"
 
 
 def write_config(root, job="job-1", *, trial="Trial.X", steps=None):
@@ -24,8 +37,9 @@ def test_derives_harbor_agent_and_environment_compose_names(tmp_path):
 
     result = identify_trial_compose_projects(tmp_path)
 
-    assert result["status"] == "KNOWN"
-    assert result["projects"] == ["trial-x__agent", "trial-x__env"]
+    assert_known_on_supported_filesystem(result)
+    if os.name != "nt":
+        assert result["projects"] == ["trial-x__agent", "trial-x__env"]
     assert result["inventory_complete"] is False
 
 
@@ -56,9 +70,10 @@ def test_recognizes_harbor_job_config_and_nested_trial_config_layout(tmp_path):
 
     result = identify_trial_compose_projects(tmp_path)
 
-    assert result["status"] == "KNOWN"
-    assert result["projects"] == ["trial-abc__agent", "trial-abc__env"]
-    assert result["configs_seen"] == 1
+    assert_known_on_supported_filesystem(result)
+    if os.name != "nt":
+        assert result["projects"] == ["trial-abc__agent", "trial-abc__env"]
+        assert result["configs_seen"] == 1
     assert result["inventory_complete"] is False
 
 
@@ -71,10 +86,11 @@ def test_accounts_for_each_explicit_separate_verifier_session(tmp_path):
 
     result = identify_trial_compose_projects(tmp_path)
 
-    assert result["status"] == "KNOWN"
-    assert "trial-1__verifier__unit_tests" in result["projects"]
-    assert "trial-1__verifier__integration" in result["projects"]
-    assert not any("ordinary" in project for project in result["projects"])
+    assert_known_on_supported_filesystem(result)
+    if os.name != "nt":
+        assert "trial-1__verifier__unit_tests" in result["projects"]
+        assert "trial-1__verifier__integration" in result["projects"]
+        assert not any("ordinary" in project for project in result["projects"])
 
 
 def test_step_inherits_task_separate_mode_unless_it_overrides_shared(tmp_path):
@@ -94,9 +110,10 @@ def test_step_inherits_task_separate_mode_unless_it_overrides_shared(tmp_path):
 
     result = identify_trial_compose_projects(tmp_path)
 
-    assert result["status"] == "KNOWN"
-    assert "trial-1__verifier__inherited" in result["projects"]
-    assert not any("__verifier__shared" in project for project in result["projects"])
+    assert_known_on_supported_filesystem(result)
+    if os.name != "nt":
+        assert "trial-1__verifier__inherited" in result["projects"]
+        assert not any("__verifier__shared" in project for project in result["projects"])
 
 
 def test_real_harbor_trial_config_without_task_verifier_metadata_is_unknown(tmp_path):
@@ -175,8 +192,9 @@ def test_unrelated_top_level_files_are_ignored_but_do_not_complete_inventory(tmp
 
     result = identify_trial_compose_projects(tmp_path)
 
-    assert result["status"] == "KNOWN"
-    assert result["inventory_complete"] is False
+    assert_known_on_supported_filesystem(result)
+    if os.name != "nt":
+        assert result["inventory_complete"] is False
 
 
 def test_terminal_single_trial_accounts_for_inventory(tmp_path):
@@ -206,8 +224,18 @@ def test_terminal_single_trial_accounts_for_inventory(tmp_path):
     }
     path = job / "result.json"
     path.write_text(json.dumps(result))
-    assert identify_trial_compose_projects(root)["inventory_complete"] is True
+    first = identify_trial_compose_projects(root)
+    if os.name == "nt":
+        assert first["status"] == "UNKNOWN"
+        assert first["projects"] == []
+    else:
+        assert first["inventory_complete"] is True
 
     result["stats"]["n_retries"] = 1
     path.write_text(json.dumps(result))
-    assert identify_trial_compose_projects(root)["inventory_complete"] is False
+    second = identify_trial_compose_projects(root)
+    if os.name == "nt":
+        assert second["status"] == "UNKNOWN"
+        assert second["projects"] == []
+    else:
+        assert second["inventory_complete"] is False

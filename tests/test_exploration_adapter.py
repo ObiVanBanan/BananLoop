@@ -8,6 +8,8 @@ import subprocess
 import pytest
 from pydantic import ValidationError
 
+pytestmark = pytest.mark.usefixtures("offline_lease_supervision")
+
 from bananloop.budget_ledger import BudgetLedger
 from bananloop.capabilities import CapabilityAuthority
 from bananloop.contracts import ExplorationCampaignSpecV2
@@ -49,7 +51,7 @@ def _graph(path, spec):
     return graph
 
 
-def _role_registry(context_fields=("campaign_goal", "node_id", "node_phase", "public_task", "evidence_refs", "dev_summary", "budget_remaining"), *, calls_per_instance=2):
+def _role_registry(context_fields=("campaign_goal", "node_id", "node_phase", "public_task", "evidence_refs", "dev_summary", "budget_remaining"), *, calls_per_instance=2, tokens_per_instance=200):
     return RoleRegistryV1(
         registry_id="test-exploration",
         version=1,
@@ -62,9 +64,78 @@ def _role_registry(context_fields=("campaign_goal", "node_id", "node_phase", "pu
                 "read_paths": ["README.md"], "write_paths": ["**"], "backend": "LOCAL",
             },
             context_fields=context_fields,
-            min_instances=1, max_instances=1, calls_per_instance=calls_per_instance, tokens_per_instance=200,
+            min_instances=1, max_instances=1, calls_per_instance=calls_per_instance,
+            tokens_per_instance=tokens_per_instance,
         ),),
     )
+
+
+def test_time_only_unlimited_budget_survives_evidence_enqueue_and_queue(tmp_path):
+    source = tmp_path / "source"
+    base = _source_repo(source)
+    roles = _role_registry(calls_per_instance=None, tokens_per_instance=None)
+    policy = {"policy_version": 1,
+              "tools": ["read_file", "list_files", "write_artifact", "commit_candidate"],
+              "read_paths": ["README.md"], "write_paths": ["**"], "backend": "LOCAL"}
+    spec = ExplorationCampaignSpecV2.model_validate({
+        "schema_version": 2, "mode": "EXPLORATION", "goal": "run unlimited time-only exploration",
+        "source_repo": str(source), "base_commit": base,
+        "autonomy": {"mode": "FULL_AUTO", "scope_digest": "a" * 64, "scope_version": 1,
+                     "capability_policy": policy},
+        "budget": {"deadline_seconds": 3600, "max_experiments": None, "max_attempts": None,
+                   "max_agent_calls": None, "max_evaluator_calls": None, "max_model_tokens": None,
+                   "max_evaluation_units": None, "plateau_experiments": None,
+                   "model_token_reserve": None},
+        "time_only": True, "role_registry_digest": roles.digest(), "evaluation": None,
+    })
+    graph = _graph(tmp_path / "campaign.sqlite3", spec)
+    registry_path = tmp_path / "registry.sqlite3"
+    ledger = BudgetLedger(registry_path)
+    ledger.create_root("campaign-time-only", {
+        "agent_calls": None, "evaluator_calls": None, "model_tokens": None,
+        "evaluation_units": None, "experiments": None, "attempts": None,
+    })
+    ledger.close()
+    queue = DurableWorkerQueue(registry_path)
+    adapter = EvidenceOnlyAttemptAdapter(graph=graph, queue=queue, campaign_id="campaign-time-only",
+                                         state_root=tmp_path, role_registry=roles)
+
+    job = adapter.enqueue(node_id="explore", visible_paths=["README.md"])
+
+    context = job["request"]["role_context"]["budget_remaining"]
+    assert context == {"agent_calls": None, "evaluator_calls": None, "model_tokens": None,
+                       "evaluation_units": None, "experiments": None, "attempts": None}
+    assert json.loads(json.dumps(context)) == context
+    assert job["request"]["role_binding"]["allocated_agent_calls"] is None
+    assert job["request"]["role_binding"]["allocated_model_tokens"] is None
+    assert job["state"] == "READY"
+    allocation = queue.conn.execute(
+        "SELECT upper_bound FROM team_role_call_jobs WHERE job_id=?", (job["job_id"],)
+    ).fetchone()
+    assert allocation["upper_bound"] == 1
+    assert queue.get_job(job["job_id"])["state"] == "READY"
+
+    def synthetic_success(_request, gateway, **_pin):
+        content = b"synthetic SOPCC dispatch evidence\n"
+        digest = hashlib.sha256(content).hexdigest()
+        gateway.write_artifact("synthetic.txt", content)
+        return {"node_id": "explore", "evidence_refs": ["synthetic:1"],
+                "artifacts": [{"path": "synthetic.txt", "sha256": digest}],
+                "limitations": ["synthetic no-provider regression"],
+                "next_experiment": "none",
+                "research_findings": []}
+
+    _, _, executor = _pinned_executor(queue, graph, "campaign-time-only", roles, job, synthetic_success)
+    completion = adapter.run_one(job_id=job["job_id"], worker_id="synthetic-worker", executor=executor)
+    assert completion["budget_breached"] is False
+    assert completion["budget_breached_by_resource"] == {"agent_calls": False}
+    assert queue.get_job(job["job_id"])["state"] == "COMPLETED"
+    assert queue.get_result(job["job_id"])["result"]["node_id"] == "explore"
+    settled = BudgetLedger(registry_path)
+    assert settled.snapshot("campaign-time-only")["agent_calls"] == {
+        "cap": None, "spent": 1, "reserved": 0, "unknown": 0, "revision": 2,
+    }
+    settled.close()
 
 
 def _pinned_executor(queue, graph, campaign_id, roles, job, invoke):

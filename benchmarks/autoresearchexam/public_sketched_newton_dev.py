@@ -19,7 +19,10 @@ import time
 from pathlib import Path
 from uuid import uuid4
 
-from .public_devkit import PublicDevkitError, _run_bounded_container
+from .public_devkit import (
+    PublicDevkitError, PublicDevkitNonzeroExitError, PublicDevkitTimeoutError,
+    _run_bounded_container,
+)
 
 
 TASK_ID = "sketched-newton-cov-estimator"
@@ -36,6 +39,11 @@ MAX_CANDIDATE_BYTES = 131_072
 MAX_TIMEOUT_SECONDS = 3_600
 RESULT_PREFIX = "BANANLOOP_NEWTON_PUBLIC_DEV="
 IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+CANDIDATE_FAILURE_CODES = {
+    5: "INVALID_ESTIMATE",
+    8: "CANDIDATE_TIMEOUT",
+    10: "CANDIDATE_EXCEPTION",
+}
 
 
 class PublicNewtonDevError(RuntimeError):
@@ -104,7 +112,9 @@ def verify_public_newton_inputs(task_root: Path) -> dict[str, str]:
 
 _EVALUATOR = r'''from __future__ import annotations
 import importlib.util, json, math, sys
+import os
 from pathlib import Path
+import multiprocessing
 import numpy as np
 
 TASK = Path("/app/harness")
@@ -112,6 +122,34 @@ INSTANCE_PATH = TASK / "dev" / "inst_0.json"
 XI_PATH = TASK / "dev" / "inst_0_xi_star.npy"
 CANDIDATE = Path("/app/output/estimator.py")
 PREFIX = "BANANLOOP_NEWTON_PUBLIC_DEV="
+CANDIDATE_TIMEOUT_SECONDS = int(sys.argv[1])
+
+class CandidateRequestedExit(BaseException):
+    pass
+
+def _candidate_os_exit(status):
+    raise CandidateRequestedExit(status)
+
+def run_candidate(candidate_path, stream, config, result_pipe):
+    original_os_exit = os._exit
+    os._exit = _candidate_os_exit
+    try:
+        candidate_spec = importlib.util.spec_from_file_location("are_newton_candidate", candidate_path)
+        if candidate_spec is None or candidate_spec.loader is None:
+            result_pipe.send((False, None))
+            return
+        candidate = importlib.util.module_from_spec(candidate_spec)
+        candidate_spec.loader.exec_module(candidate)
+        estimate_fn = getattr(candidate, "estimate", None)
+        if not callable(estimate_fn):
+            result_pipe.send((False, None))
+            return
+        result_pipe.send((True, np.asarray(estimate_fn(stream, config), dtype=np.float64)))
+    except BaseException:
+        result_pipe.send((False, None))
+    finally:
+        os._exit = original_os_exit
+        result_pipe.close()
 
 def main():
     runner_path = TASK / "runner.py"
@@ -123,17 +161,27 @@ def main():
     instance = json.loads(INSTANCE_PATH.read_text(encoding="utf-8"))
     xi = np.load(XI_PATH, allow_pickle=False)
     config = runner.make_config(instance["d"], instance["T"], instance["tau"])
-    candidate_spec = importlib.util.spec_from_file_location("are_newton_candidate", CANDIDATE)
-    if candidate_spec is None or candidate_spec.loader is None:
-        return 3
-    candidate = importlib.util.module_from_spec(candidate_spec)
-    candidate_spec.loader.exec_module(candidate)
-    estimate_fn = getattr(candidate, "estimate", None)
-    if not callable(estimate_fn):
-        return 4
     stream = runner.make_stream(instance, config, int(instance["seed_base"]),
                                 int(instance["seed_base"]) + 1)
-    estimate = np.asarray(estimate_fn(stream, config), dtype=np.float64)
+    context = multiprocessing.get_context("fork")
+    receiver, sender = context.Pipe(duplex=False)
+    process = context.Process(target=run_candidate,
+                              args=(CANDIDATE, stream, config, sender))
+    process.start()
+    sender.close()
+    process.join(CANDIDATE_TIMEOUT_SECONDS)
+    if process.is_alive():
+        process.terminate()
+        process.join()
+        receiver.close()
+        return 8
+    if process.exitcode != 0 or not receiver.poll():
+        receiver.close()
+        return 9
+    ok, estimate = receiver.recv()
+    receiver.close()
+    if not ok:
+        return 10
     d = int(config["d"])
     if estimate.shape != (d, d) or not np.isfinite(estimate).all():
         return 5
@@ -157,7 +205,8 @@ if __name__ == "__main__":
 
 def run_public_newton_dev(
     candidate: bytes, *, task_root: Path, image: str = DEFAULT_IMAGE,
-    expected_image_id: str = DEFAULT_IMAGE_ID, timeout_seconds: int = 1_200,
+    expected_image_id: str = DEFAULT_IMAGE_ID, timeout_seconds: int = 120,
+    candidate_timeout_seconds: int = 90,
     docker_binary: str = "docker",
 ) -> dict[str, float | int | str]:
     if not isinstance(candidate, bytes) or not candidate or len(candidate) > MAX_CANDIDATE_BYTES:
@@ -168,6 +217,9 @@ def run_public_newton_dev(
         raise PublicNewtonDevError("public Newton DEV image pin is malformed")
     if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= MAX_TIMEOUT_SECONDS:
         raise PublicNewtonDevError("public Newton DEV timeout must be from 1 to 3600 seconds")
+    if (type(candidate_timeout_seconds) is not int or not 1 <= candidate_timeout_seconds <= 90
+            or candidate_timeout_seconds >= timeout_seconds):
+        raise PublicNewtonDevError("Newton candidate timeout must be 1..90 seconds and below evaluator wall timeout")
     root = task_root.expanduser().resolve()
     verify_public_newton_inputs(root)
     started = time.monotonic()
@@ -205,10 +257,12 @@ def run_public_newton_dev(
                 "--mount", f"type=bind,src={out},dst=/app/output,readonly",
                 "--mount", f"type=bind,src={harness},dst=/opt/bananloop-evaluator,readonly",
                 "--entrypoint", "python3", image, "/opt/bananloop-evaluator/evaluate.py",
+                str(candidate_timeout_seconds),
             ]
             stdout = _run_bounded_container(
                 command, docker_binary=docker_binary, container_name=name,
                 timeout_seconds=remaining,
+                raise_on_nonzero=True,
             )
             if stdout is None:
                 raise PublicNewtonDevError("public Newton DEV container exited without a score")
@@ -228,5 +282,27 @@ def run_public_newton_dev(
             return {"status": "GRADED", "metric": float(score),
                     "relative_error": float(error), "panel_count": 1,
                     "steps": 300_000}
+    except PublicDevkitTimeoutError:
+        raise
+    except PublicDevkitNonzeroExitError as exc:
+        # These explicit evaluator exit codes represent candidate outcomes.
+        # Other codes remain ambiguous and fail closed as evaluator UNKNOWN.
+        failure = CANDIDATE_FAILURE_CODES.get(exc.exit_code)
+        cleanup = exc.cleanup_receipt
+        if (failure is not None and isinstance(cleanup, dict)
+                and cleanup.get("status") == "VERIFIED_STOPPED"
+                and cleanup.get("container_absent") is True
+                and cleanup.get("evaluator_process_group_absent") is True
+                and cleanup.get("candidate_mount_readonly") is True):
+            # The pinned task assigns error 1.0 to any failed run.  This
+            # evaluator's public score is the negative error, maximizing.
+            return {
+                "status": "GRADED", "metric": -1.0,
+                "relative_error": 1.0, "panel_count": 1,
+                "steps": 300_000, "candidate_failure": failure,
+            }
+        raise PublicNewtonDevError(
+            "public Newton evaluator exited without a classifiable candidate result"
+        ) from None
     except (OSError, PublicDevkitError, json.JSONDecodeError, AttributeError, TypeError):
         raise PublicNewtonDevError("public Newton DEV container could not return a valid aggregate") from None

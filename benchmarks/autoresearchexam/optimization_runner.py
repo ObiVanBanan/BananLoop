@@ -18,11 +18,16 @@ from typing import Any, Callable, Mapping
 from bananloop.contracts import CaseMeasurement, EvaluationResult, MetricValue
 from bananloop.evaluator_verification import EvaluatorProtocolV1
 from bananloop.trusted_evaluator import (
-    EvaluatorExecutionV1, TrustedEvaluatorError, _case_protocol_digest,
+    EvaluatorDeadlineAdmissionClosed, EvaluatorDispatchNotStarted, EvaluatorExecutionV1,
+    TrustedEvaluatorError,
+    TrustedPublicEvaluatorFailure, _case_protocol_digest,
     _manifest_from_bytes,
 )
 
+from .public_devkit import PublicDevkitCleanupError, PublicDevkitTimeoutError
 from .public_grader import PublicAREGrader, PublicGraderError
+
+DEV_CLEANUP_RESERVE_SECONDS = 25
 
 
 class AREPublicEvaluatorRunner:
@@ -35,6 +40,12 @@ class AREPublicEvaluatorRunner:
     dev_aggregate_case_id = "public-dev-aggregate"
     validation_aggregate_case_id = "public-validation-aggregate"
     validation_score_bounds: tuple[float, float] | None = None
+    @property
+    def supports_dispatch_checkpoint(self) -> bool:
+        # Only runners using this implementation can honor its callback.
+        # ARE task adapters that override run() keep the conservative eager
+        # dispatch behavior unless they explicitly implement the checkpoint.
+        return type(self).run is AREPublicEvaluatorRunner.run
 
     @classmethod
     def aggregate_case_input(
@@ -132,6 +143,7 @@ class AREPublicEvaluatorRunner:
         tier: str,
         tier_manifest: bytes,
         case_inputs: Mapping[tuple[str, int], bytes],
+        before_external_dispatch: Callable[[], None] | None = None,
     ) -> EvaluatorExecutionV1:
         if protocol.execution_backend_id != self.backend_id:
             raise TrustedEvaluatorError("public ARE evaluator backend is not pinned by the approved protocol")
@@ -144,11 +156,6 @@ class AREPublicEvaluatorRunner:
             candidate = candidate_files.get(self.candidate_path)
             if not isinstance(candidate, bytes) or not candidate:
                 raise TrustedEvaluatorError("candidate snapshot lacks the approved task output file")
-            if self.clock() >= self.deadline_epoch:
-                raise PublicGraderError("campaign deadline expired before public DEV evaluation")
-            remaining = int(self.deadline_epoch - self.clock())
-            if remaining <= 25:
-                raise PublicGraderError("campaign deadline is too close for safe public DEV cleanup")
             dev_ref = next((item for item in protocol.tiers if item.tier == "dev"), None)
             if dev_ref is None:
                 raise TrustedEvaluatorError("approved evaluator protocol lacks public DEV")
@@ -161,10 +168,48 @@ class AREPublicEvaluatorRunner:
             self._validate_aggregate_case(
                 manifest.cases, case_inputs, tier="dev",
             )
+            # The shared runner owns the cleanup reserve for every DEV adapter.
+            # Callback timeouts remain callback-compatible (integer seconds,
+            # including image inspection and container execution).
+            callback_budget = int(self.deadline_epoch - self.clock()) - DEV_CLEANUP_RESERVE_SECONDS
+            if callback_budget < protocol.timeout_seconds:
+                raise EvaluatorDeadlineAdmissionClosed(
+                    "campaign deadline is too close for the approved public DEV timeout and cleanup",
+                )
+            if before_external_dispatch is not None:
+                before_external_dispatch()
+                if (int(self.deadline_epoch - self.clock()) - DEV_CLEANUP_RESERVE_SECONDS
+                        < protocol.timeout_seconds):
+                    # The queue checkpoint is already durable. Leave settlement
+                    # to the adapter's conservative post-dispatch path.
+                    raise TrustedEvaluatorError(
+                        "approved public DEV window elapsed during the dispatch checkpoint",
+                    )
             try:
                 response = self.evaluate_dev(
-                    candidate, min(3600, remaining - 25),
+                    candidate, protocol.timeout_seconds,
                 )
+            except TrustedPublicEvaluatorFailure:
+                raise
+            except PublicDevkitTimeoutError as exc:
+                cleanup = getattr(exc, "cleanup_receipt", None)
+                if (not isinstance(cleanup, dict)
+                        or cleanup.get("status") != "VERIFIED_STOPPED"
+                        or cleanup.get("container_absent") is not True
+                        or cleanup.get("evaluator_process_group_absent") is not True
+                        or cleanup.get("candidate_mount_readonly") is not True):
+                    raise TrustedEvaluatorError(
+                        "public DEV timeout cleanup is UNKNOWN; candidate cannot be retried",
+                    ) from None
+                raise TrustedPublicEvaluatorFailure(
+                    "PUBLIC_DEV_CANDIDATE_TIMEOUT", cleanup_receipt=cleanup,
+                ) from None
+            except PublicDevkitCleanupError as exc:
+                failure_detail = (
+                    "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED"
+                    if exc.timeout_observed else "PUBLIC_DEV_CLEANUP_UNVERIFIED"
+                )
+                raise TrustedPublicEvaluatorFailure(failure_detail) from None
             except Exception:
                 raise TrustedEvaluatorError("public ARE DEV evaluation failed; details withheld") from None
             if not isinstance(response, Mapping) or response.get("status") != "GRADED":
@@ -203,7 +248,7 @@ class AREPublicEvaluatorRunner:
             validation_manifest.cases, case_inputs, tier="validation",
         )
         if self.clock() >= self.deadline_epoch:
-            raise PublicGraderError("campaign deadline expired before public grader submission")
+            raise EvaluatorDispatchNotStarted("campaign deadline expired before public grader submission")
 
         # One trusted backend invocation completes every external repeatability
         # submission and accepts only the grader ledger's equal-score aggregate.
@@ -218,6 +263,8 @@ class AREPublicEvaluatorRunner:
                 # The public scorer snapshots /app/output at submit time. Refresh
                 # only this candidate file; never transfer evaluator assets.
                 self.publish_candidate(candidate)
+                if before_external_dispatch is not None:
+                    before_external_dispatch()
                 pending = self.grader.submit_snapshot_once(
                     candidate_snapshot_id=candidate_snapshot_id,
                     source_snapshot_id=protocol.source_snapshot_id,
@@ -229,6 +276,8 @@ class AREPublicEvaluatorRunner:
                     # Keep the durable submission ID and resume by polling; never
                     # dispatch a second submit when the outcome remains in flight.
                     raise PublicGraderError("campaign deadline expired while public validation was pending")
+                if before_external_dispatch is not None:
+                    before_external_dispatch()
                 pending = self.grader.poll(
                     int(pending["candidate_iteration"]), int(pending["repetition"]),
                 )

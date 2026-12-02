@@ -25,10 +25,14 @@ HICARD = "hicard-latent-encoder"
 TASK_IDS = (ACT, CATE, HICARD)
 
 
+class PublicTaskEvaluationError(RuntimeError):
+    """Public DEV candidate output or execution could not be scored safely."""
+
+
 def _finite_metric(value: float) -> float:
     value = float(value)
     if not math.isfinite(value):
-        raise ValueError("public DEV metric is non-finite")
+        raise PublicTaskEvaluationError("public DEV metric is non-finite")
     return value
 
 
@@ -58,20 +62,15 @@ def candidate_worker(task_id: str, candidate: Path, inputs: Path, output: Path) 
         with np.load(inputs, allow_pickle=False) as z:
             n = int(z["n"])
             for i in range(n):
-                try:
-                    value = module.estimate_cate(
-                        z[f"X_train_{i:03d}"], z[f"t_train_{i:03d}"],
-                        z[f"y_train_{i:03d}"], z[f"X_test_{i:03d}"],
-                    )
-                    arr = np.asarray(value)
-                    if arr.dtype != np.float64 or arr.shape != (75,) or not np.all(np.isfinite(arr)):
-                        raise ValueError("invalid CATE prediction contract")
-                    preds.append(arr)
-                    statuses.append(0)
-                except BaseException:
-                    preds.append(np.zeros(75, dtype=np.float64))
-                    statuses.append(1)
-        np.savez(output, preds=np.stack(preds), status=np.asarray(statuses, dtype=np.int64))
+                value = module.estimate_cate(
+                    z[f"X_train_{i:03d}"], z[f"t_train_{i:03d}"],
+                    z[f"y_train_{i:03d}"], z[f"X_test_{i:03d}"],
+                )
+                arr = np.asarray(value)
+                if arr.dtype != np.float64 or arr.shape != (75,) or not np.all(np.isfinite(arr)):
+                    raise PublicTaskEvaluationError("invalid CATE prediction contract")
+                preds.append(arr)
+        np.savez(output, preds=np.stack(preds))
     elif task_id == HICARD:
         with np.load(inputs, allow_pickle=False) as z:
             encoder = module.Encoder(int(z["n_categories"]), int(z["max_width"]))
@@ -90,17 +89,23 @@ def _run_worker(task_id: str, candidate: Path, payload: dict[str, np.ndarray],
         root = Path(name)
         inp, out = root / "input.npz", root / "output.npz"
         np.savez(inp, **payload)
-        proc = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), "worker", task_id,
-             str(candidate), str(inp), str(out)],
-            capture_output=True, timeout=timeout, check=False,
-            env={**__import__("os").environ, "OMP_NUM_THREADS":"1", "OPENBLAS_NUM_THREADS":"1",
-                 "MKL_NUM_THREADS":"1", "NUMEXPR_NUM_THREADS":"1"},
-        )
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "worker", task_id,
+                 str(candidate), str(inp), str(out)],
+                capture_output=True, timeout=timeout, check=False,
+                env={**__import__("os").environ, "OMP_NUM_THREADS":"1", "OPENBLAS_NUM_THREADS":"1",
+                     "MKL_NUM_THREADS":"1", "NUMEXPR_NUM_THREADS":"1"},
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise PublicTaskEvaluationError("candidate worker failed or timed out") from exc
         if proc.returncode != 0 or not out.is_file():
-            raise RuntimeError("candidate worker failed")
-        with np.load(out, allow_pickle=False) as z:
-            return {key: np.array(z[key], copy=True) for key in z.files}
+            raise PublicTaskEvaluationError("candidate worker failed")
+        try:
+            with np.load(out, allow_pickle=False) as z:
+                return {key: np.array(z[key], copy=True) for key in z.files}
+        except (OSError, ValueError, KeyError) as exc:
+            raise PublicTaskEvaluationError("candidate worker returned invalid output") from exc
 
 
 def score_act(candidate: Path, dev_root: Path) -> dict[str, Any]:
@@ -117,13 +122,11 @@ def score_act(candidate: Path, dev_root: Path) -> dict[str, Any]:
         if (not isinstance(pred, np.ndarray) or pred.shape != panel.shape
                 or pred.dtype.kind != "f" or not np.all(np.isfinite(pred))
                 or np.any(pred < -1.0) or np.any(pred > 1.0)):
-            scores.append(0.0)  # documented trivial imputer fallback
-            continue
+            raise PublicTaskEvaluationError("ACT candidate returned an invalid prediction")
         yhat = np.asarray(pred[mask], dtype=np.float64)
         y = np.asarray(truth, dtype=np.float64)
         if yhat.shape != y.shape or y.size == 0:
-            scores.append(0.0)
-            continue
+            raise PublicTaskEvaluationError("ACT public DEV target shape is invalid")
         denom = float(np.sum((y - y.mean()) ** 2))
         scores.append(0.0 if denom <= 0 else 1.0 - float(np.sum((y-yhat)**2)) / denom)
     return {"status":"GRADED", "metric":_finite_metric(np.mean(scores)),
@@ -136,28 +139,20 @@ def score_cate(candidate: Path, dev_root: Path) -> dict[str, Any]:
         raise ValueError("CausalPFN public DEV requires exactly 100 pinned realizations")
     payload: dict[str, np.ndarray] = {"n": np.array(len(files), dtype=np.int64)}
     truth: list[np.ndarray] = []
-    baseline: list[float] = []
     for i, path in enumerate(files):
         with np.load(path, allow_pickle=False) as z:
             for key in ("X_train", "t_train", "y_train", "X_test"):
                 payload[f"{key}_{i:03d}"] = np.array(z[key], copy=True)
             truth.append(np.array(z["tau_test"], dtype=np.float64, copy=True))
-            t, y = np.asarray(z["t_train"]), np.asarray(z["y_train"])
-            treated, control = y[t == 1.0], y[t == 0.0]
-            baseline.append(float(treated.mean()-control.mean()) if len(treated) and len(control) else 0.0)
     result = _run_worker(CATE, candidate, payload, timeout=1200)
-    preds, statuses = result.get("preds"), result.get("status")
-    if (not isinstance(preds, np.ndarray) or preds.shape != (100, 75)
-            or not isinstance(statuses, np.ndarray) or statuses.shape != (100,)):
-        raise ValueError("CausalPFN public DEV worker returned malformed arrays")
-    per = []
-    for y, pred, status, fallback in zip(truth, preds, statuses, baseline):
-        valid = (int(status) == 0 and pred.shape == y.shape and np.all(np.isfinite(pred)))
-        use = pred if valid else np.full(y.shape, fallback, dtype=np.float64)
-        per.append(float(np.sqrt(np.mean((y-use)**2))) )
+    preds = result.get("preds")
+    if not isinstance(preds, np.ndarray) or preds.shape != (100, 75):
+        raise PublicTaskEvaluationError("CausalPFN public DEV worker returned malformed arrays")
+    if not np.all(np.isfinite(preds)):
+        raise PublicTaskEvaluationError("CausalPFN candidate returned non-finite predictions")
+    per = [float(np.sqrt(np.mean((y-pred)**2))) for y, pred in zip(truth, preds)]
     return {"status":"GRADED", "metric":_finite_metric(np.mean(per)),
-            "metric_id":"mean_pehe", "direction":"MINIMIZE", "dev_cases":len(per),
-            "fallback_cases":int(np.count_nonzero(statuses))}
+            "metric_id":"mean_pehe", "direction":"MINIMIZE", "dev_cases":len(per)}
 
 
 def score_hicard(candidate: Path, dev_root: Path) -> dict[str, Any]:
@@ -177,30 +172,25 @@ def score_hicard(candidate: Path, dev_root: Path) -> dict[str, Any]:
                    "X_test":np.ascontiguousarray(X[te], dtype=np.float64),
                    "G_test":np.ascontiguousarray(G[te], dtype=np.int64),
                    "n_categories":np.array(ncat), "max_width":np.array(8)}
-        try:
-            result = _run_worker(HICARD, candidate, payload, timeout=120)
-            Etr, Ete = result.get("E_train"), result.get("E_test")
-            if (not isinstance(Etr, np.ndarray) or not isinstance(Ete, np.ndarray)
-                    or Etr.dtype != np.float64 or Ete.dtype != np.float64
-                    or Etr.ndim != 2 or Ete.ndim != 2
-                    or Etr.shape[0] != len(tr) or Ete.shape[0] != len(te)
-                    or Etr.shape[1] != Ete.shape[1] or not 0 <= Etr.shape[1] <= 8
-                    or not np.all(np.isfinite(Etr)) or not np.all(np.isfinite(Ete))
-                    or (Etr.size and np.max(np.abs(Etr)) > np.finfo(np.float32).max)
-                    or (Ete.size and np.max(np.abs(Ete)) > np.finfo(np.float32).max)):
-                return {"status":"GRADED", "metric":0.0, "metric_id":"onehot_mse_reduction_pct",
-                        "direction":"MAXIMIZE", "dev_cases":24, "invalid_output":True}
-            forest = RandomForestRegressor(n_estimators=100, random_state=0, n_jobs=8)
-            Xtr = np.asarray(X[tr], dtype=np.float32)
-            Xte = np.asarray(X[te], dtype=np.float32)
-            dtr = Xtr if Etr.shape[1] == 0 else np.hstack([Xtr, Etr.astype(np.float32)])
-            dte = Xte if Ete.shape[1] == 0 else np.hstack([Xte, Ete.astype(np.float32)])
-            forest.fit(dtr, np.asarray(y[tr], dtype=np.float64))
-            mse = float(np.mean((np.asarray(y[te])-forest.predict(dte))**2))
-            per.append(100.0*(baseline-mse)/baseline if baseline > 0 else 0.0)
-        except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError, AttributeError):
-            return {"status":"GRADED", "metric":0.0, "metric_id":"onehot_mse_reduction_pct",
-                    "direction":"MAXIMIZE", "dev_cases":24, "invalid_output":True}
+        result = _run_worker(HICARD, candidate, payload, timeout=120)
+        Etr, Ete = result.get("E_train"), result.get("E_test")
+        if (not isinstance(Etr, np.ndarray) or not isinstance(Ete, np.ndarray)
+                or Etr.dtype != np.float64 or Ete.dtype != np.float64
+                or Etr.ndim != 2 or Ete.ndim != 2
+                or Etr.shape[0] != len(tr) or Ete.shape[0] != len(te)
+                or Etr.shape[1] != Ete.shape[1] or not 0 <= Etr.shape[1] <= 8
+                or not np.all(np.isfinite(Etr)) or not np.all(np.isfinite(Ete))
+                or (Etr.size and np.max(np.abs(Etr)) > np.finfo(np.float32).max)
+                or (Ete.size and np.max(np.abs(Ete)) > np.finfo(np.float32).max)):
+            raise PublicTaskEvaluationError("HiCard candidate returned invalid embeddings")
+        forest = RandomForestRegressor(n_estimators=100, random_state=0, n_jobs=8)
+        Xtr = np.asarray(X[tr], dtype=np.float32)
+        Xte = np.asarray(X[te], dtype=np.float32)
+        dtr = Xtr if Etr.shape[1] == 0 else np.hstack([Xtr, Etr.astype(np.float32)])
+        dte = Xte if Ete.shape[1] == 0 else np.hstack([Xte, Ete.astype(np.float32)])
+        forest.fit(dtr, np.asarray(y[tr], dtype=np.float64))
+        mse = float(np.mean((np.asarray(y[te])-forest.predict(dte))**2))
+        per.append(100.0*(baseline-mse)/baseline if baseline > 0 else 0.0)
     return {"status":"GRADED", "metric":_finite_metric(np.mean(per)),
             "metric_id":"onehot_mse_reduction_pct", "direction":"MAXIMIZE", "dev_cases":len(per)}
 

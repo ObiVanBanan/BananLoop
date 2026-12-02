@@ -1,11 +1,32 @@
 """The two local Newton adapters forward the same public DEV inputs."""
 import hashlib
+import ast
+import importlib
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from benchmarks.autoresearchexam import public_dev_cli, sketched_newton_runner
+from benchmarks.autoresearchexam.sketched_newton_runner import _BUNDLE_NAMES
+from benchmarks.autoresearchexam.public_devkit import (
+    PublicDevkitNonzeroExitError, PublicDevkitTimeoutError,
+)
+from benchmarks.autoresearchexam.prepare_autonomous_task_job import optimizer_visible_paths
+from bananloop.contracts import ProtocolCase, ProtocolManifest
+from bananloop.evaluator_verification import EvaluatorProtocolV1, EvaluatorTierManifestV1
+from bananloop.trusted_evaluator import _case_protocol_digest
+
+
+def test_newton_fixture_and_optimizer_context_keep_public_instruction_pinned():
+    assert len(_BUNDLE_NAMES) == 19
+    assert "public_dev_cli.py" in _BUNDLE_NAMES
+    assert "task-instruction.md" in _BUNDLE_NAMES
+    assert optimizer_visible_paths(sketched_newton_runner.CANDIDATE_PATH) == [
+        ".benchmark-task-instruction.md", sketched_newton_runner.CANDIDATE_PATH,
+    ]
 
 
 def test_newton_direct_and_full_forward_same_scoring_inputs(tmp_path, monkeypatch):
@@ -36,7 +57,8 @@ def test_newton_direct_and_full_forward_same_scoring_inputs(tmp_path, monkeypatc
     calls=[]; captured={}
     def score(data, **kwargs):
         kwargs.setdefault('docker_binary','docker'); calls.append((data,kwargs))
-        return {'status':'GRADED','metric':-0.125,'panel_count':1}
+        return {'status':'GRADED','metric':-1.0,'panel_count':1,
+                'candidate_failure':'INVALID_ESTIMATE'}
     def init(_self, **kwargs): captured.update(kwargs)
     with patch.object(nr.newton_dev,'verify_public_newton_inputs',return_value={}), \
          patch.object(nr.newton_dev,'run_public_newton_dev',side_effect=score), \
@@ -44,9 +66,245 @@ def test_newton_direct_and_full_forward_same_scoring_inputs(tmp_path, monkeypatc
         runner=nr.AREPublicSketchedNewtonEvaluatorRunner(source_task_root=source,
             dev_image=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image,
             dev_image_id=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image_id)
-        full=captured['evaluate_dev'](candidate.read_bytes(),3600)
+        full=captured['evaluate_dev'](candidate.read_bytes(),120)
         direct=cli.score(task_id=task_id,candidate_path=Path(nr.CANDIDATE_PATH),source_task=source,
             image=runner.default_dev_image,image_id=runner.default_dev_image_id,timeout_seconds=3600)
     assert calls[0] == calls[1]
+    assert calls[0][1]["timeout_seconds"] == nr.PUBLIC_DEV_EVALUATOR_TIMEOUT_SECONDS == 120
+    assert calls[0][1]["candidate_timeout_seconds"] == nr.PUBLIC_DEV_CANDIDATE_TIMEOUT_SECONDS == 90
     assert full['dev_score'] == direct['dev_score']
     assert full['dev_cells'] == direct['dev_cells']
+    assert full['dev_score'] == direct['dev_score'] == -1.0
+    assert direct['candidate_failure'] == 'INVALID_ESTIMATE'
+
+
+def test_newton_public_timeout_keeps_typed_failure_without_container_output(tmp_path, monkeypatch):
+    nr = sketched_newton_runner
+    source = tmp_path / nr.TASK_ID
+    source.mkdir()
+    monkeypatch.setattr(nr.newton_dev, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(
+        nr.newton_dev.subprocess, "run",
+        lambda *_args, **_kwargs: type("Result", (), {
+            "returncode": 0, "stdout": nr.newton_dev.DEFAULT_IMAGE_ID + "\n",
+        })(),
+    )
+    monkeypatch.setattr(
+        nr.newton_dev, "_run_bounded_container",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            PublicDevkitTimeoutError("public ARE DEV container timed out")
+        ),
+    )
+
+    with pytest.raises(PublicDevkitTimeoutError, match="timed out") as raised:
+        nr.newton_dev.run_public_newton_dev(
+            b"candidate source", task_root=source, timeout_seconds=120,
+        )
+    assert "candidate source" not in str(raised.value)
+
+
+def test_newton_scorer_uses_90_second_candidate_cap_inside_120_second_wall(tmp_path, monkeypatch):
+    nr = sketched_newton_runner.newton_dev
+    task_root = tmp_path / "sketched-newton-cov-estimator"
+    task_root.mkdir()
+    monkeypatch.setattr(nr, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(nr.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {
+        "returncode": 0, "stdout": nr.DEFAULT_IMAGE_ID + "\n",
+    })())
+    observed = {}
+    def bounded(command, **kwargs):
+        observed.update(command=command, **kwargs)
+        return nr.RESULT_PREFIX + json.dumps({
+            "status": "GRADED", "panel_count": 1, "steps": 300_000,
+            "negative_relative_error": 0.0, "relative_error": 0.0,
+        })
+    monkeypatch.setattr(nr, "_run_bounded_container", bounded)
+    result = nr.run_public_newton_dev(
+        b"candidate", task_root=task_root, timeout_seconds=120,
+        candidate_timeout_seconds=90,
+    )
+    assert result["status"] == "GRADED"
+    assert observed["timeout_seconds"] <= 120
+    assert observed["command"][-1] == "90"
+    assert observed["raise_on_nonzero"] is True
+
+
+@pytest.mark.parametrize("exit_code, expected", [
+    (5, "INVALID_ESTIMATE"),
+    (10, "CANDIDATE_EXCEPTION"),
+    (8, "CANDIDATE_TIMEOUT"),
+])
+def test_newton_scores_only_explicit_candidate_failures_after_verified_cleanup(
+    tmp_path, monkeypatch, exit_code, expected,
+):
+    nr = sketched_newton_runner.newton_dev
+    task_root = tmp_path / "sketched-newton-cov-estimator"
+    task_root.mkdir()
+    monkeypatch.setattr(nr, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(nr.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {
+        "returncode": 0, "stdout": nr.DEFAULT_IMAGE_ID + "\n",
+    })())
+    calls = []
+    def failed_container(*_args, **_kwargs):
+        calls.append(1)
+        raise PublicDevkitNonzeroExitError(exit_code)
+    monkeypatch.setattr(nr, "_run_bounded_container", failed_container)
+    result = nr.run_public_newton_dev(
+        b"candidate", task_root=task_root, timeout_seconds=120,
+        candidate_timeout_seconds=90,
+    )
+    assert result == {
+        "status": "GRADED", "metric": -1.0, "relative_error": 1.0,
+        "panel_count": 1, "steps": 300_000, "candidate_failure": expected,
+    }
+    assert calls == [1]
+
+
+def test_embedded_evaluator_turns_candidate_os_exit_into_classified_failure(tmp_path):
+    dev = sketched_newton_runner.newton_dev
+    tree = ast.parse(dev._EVALUATOR)
+    names = {"CandidateRequestedExit", "_candidate_os_exit", "run_candidate"}
+    selected = [node for node in tree.body
+                if getattr(node, "name", None) in names]
+    namespace = {"importlib": importlib, "os": os, "np": object()}
+    exec(compile(ast.Module(body=selected, type_ignores=[]), "<embedded-newton>", "exec"), namespace)
+    candidate = tmp_path / "candidate.py"
+    candidate.write_text("import os\ndef estimate(stream, config):\n    os._exit(0)\n")
+    sent = []
+    class Pipe:
+        def send(self, value):
+            sent.append(value)
+        def close(self):
+            pass
+    original_os_exit = os._exit
+    namespace["run_candidate"](candidate, None, None, Pipe())
+    assert os._exit is original_os_exit
+    assert sent == [(False, None)]
+
+
+@pytest.mark.parametrize("exit_code", [2, 9])
+def test_newton_leaves_infrastructure_and_ambiguous_exits_unscored(tmp_path, monkeypatch, exit_code):
+    nr = sketched_newton_runner.newton_dev
+    task_root = tmp_path / "sketched-newton-cov-estimator"
+    task_root.mkdir()
+    monkeypatch.setattr(nr, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(nr.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {
+        "returncode": 0, "stdout": nr.DEFAULT_IMAGE_ID + "\n",
+    })())
+    calls = []
+    def infrastructure_exit(*_args, **_kwargs):
+        calls.append(exit_code)
+        raise PublicDevkitNonzeroExitError(exit_code)
+    monkeypatch.setattr(nr, "_run_bounded_container", infrastructure_exit)
+    with pytest.raises(nr.PublicNewtonDevError, match="classifiable candidate result"):
+        nr.run_public_newton_dev(
+            b"candidate", task_root=task_root, timeout_seconds=120,
+            candidate_timeout_seconds=90,
+        )
+    assert calls == [exit_code]
+
+
+def test_newton_does_not_score_candidate_failure_without_verified_cleanup(tmp_path, monkeypatch):
+    nr = sketched_newton_runner.newton_dev
+    task_root = tmp_path / "sketched-newton-cov-estimator"
+    task_root.mkdir()
+    monkeypatch.setattr(nr, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(nr.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {
+        "returncode": 0, "stdout": nr.DEFAULT_IMAGE_ID + "\n",
+    })())
+    failure = PublicDevkitNonzeroExitError(5)
+    failure.cleanup_receipt["container_absent"] = False
+    monkeypatch.setattr(nr, "_run_bounded_container", lambda *_args, **_kwargs: (_ for _ in ()).throw(failure))
+    with pytest.raises(nr.PublicNewtonDevError, match="classifiable candidate result"):
+        nr.run_public_newton_dev(
+            b"candidate", task_root=task_root, timeout_seconds=120,
+            candidate_timeout_seconds=90,
+        )
+
+
+def test_newton_candidate_failure_is_consumed_as_upstream_score(tmp_path, monkeypatch):
+    nr = sketched_newton_runner
+    source = tmp_path / nr.TASK_ID
+    source.mkdir()
+    monkeypatch.setattr(nr.newton_dev, "verify_public_newton_inputs", lambda _root: {})
+    monkeypatch.setattr(nr.newton_dev.subprocess, "run", lambda *_args, **_kwargs: type("Result", (), {
+        "returncode": 0, "stdout": nr.newton_dev.DEFAULT_IMAGE_ID + "\n",
+    })())
+    calls = []
+    def candidate_invalid(*_args, **_kwargs):
+        calls.append("dispatch")
+        raise PublicDevkitNonzeroExitError(5)
+    monkeypatch.setattr(nr.newton_dev, "_run_bounded_container", candidate_invalid)
+
+    contract_sha = "f" * 64
+    dev_input = nr.AREPublicSketchedNewtonEvaluatorRunner.aggregate_case_input(
+        tier="dev", task_id=nr.TASK_ID, task_version=nr.TASK_VERSION,
+        contract_sha256=contract_sha,
+        dev_image_id=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image_id,
+        dev_cell_count=1,
+    )
+    protocol = EvaluatorProtocolV1(
+        protocol_id="newton-candidate-failure-score", version=1,
+        source_snapshot_id="1" * 40, evaluator_bundle_sha256="a" * 64,
+        execution_backend_id=nr.AREPublicSketchedNewtonEvaluatorRunner.backend_id,
+        entrypoint=("python3",), metric_id="task_score", metric_field="task_score",
+        direction="MAXIMIZE", aggregation="MEAN",
+        tiers=(EvaluatorTierManifestV1(tier="dev", manifest_sha256="b" * 64, case_count=1),
+               EvaluatorTierManifestV1(tier="validation", manifest_sha256="c" * 64, case_count=1)),
+        repeatability_runs=1, timeout_seconds=120,
+    )
+    manifest = ProtocolManifest(
+        schema_version=1, protocol_sha256=_case_protocol_digest(protocol),
+        cases=(ProtocolCase(
+            case_id=nr.AREPublicSketchedNewtonEvaluatorRunner.dev_aggregate_case_id,
+            repetition=1, input_sha256=hashlib.sha256(dev_input).hexdigest(),
+        ),),
+    )
+    encoded_manifest = json.dumps(
+        manifest.model_dump(mode="json"), sort_keys=True, separators=(",", ":"),
+    ).encode()
+    protocol = protocol.model_copy(update={
+        "tiers": tuple(
+            tier.model_copy(update={"manifest_sha256": hashlib.sha256(encoded_manifest).hexdigest()})
+            if tier.tier == "dev" else tier for tier in protocol.tiers
+        ),
+    })
+    runner = nr.AREPublicSketchedNewtonEvaluatorRunner(
+        source_task_root=source,
+        dev_image=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image,
+        dev_image_id=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image_id,
+        grader=SimpleNamespace(deadline_epoch=1_000.0), publish_candidate=lambda _data: None,
+        task_id=nr.TASK_ID, task_version=nr.TASK_VERSION, contract_sha256=contract_sha,
+        candidate_path=nr.CANDIDATE_PATH, deadline_epoch=1_000.0,
+        clock=lambda: 100.0,
+    )
+    monkeypatch.setattr(runner, "_verify_backend_bundle", lambda *_args: None)
+    execution = runner.run(
+        protocol=protocol, approval_digest="2" * 64, campaign_id="campaign",
+        spec_hash="3" * 64, candidate_snapshot_id="4" * 40,
+        candidate_files={nr.CANDIDATE_PATH: b"invalid estimate candidate"},
+        evaluator_bundle=b"offline synthetic fixture", tier="dev",
+        tier_manifest=encoded_manifest,
+        case_inputs={(nr.AREPublicSketchedNewtonEvaluatorRunner.dev_aggregate_case_id, 1): dev_input},
+    )
+    receipt = json.loads(execution.private_result_bytes)
+    assert receipt["metrics"]["task_score"]["value"] == -1.0
+    assert receipt["metrics"]["task_score"]["unit"] == "task_score"
+    assert receipt["diagnostics"]["split"] == "public_dev"
+    assert calls == ["dispatch"]
+
+
+def test_newton_adapter_rejects_mismatched_evaluator_wall_timeout(tmp_path, monkeypatch):
+    nr = sketched_newton_runner
+    source = tmp_path / nr.TASK_ID
+    source.mkdir()
+    monkeypatch.setattr(nr.newton_dev, "verify_public_newton_inputs", lambda _root: {})
+    captured = {}
+    monkeypatch.setattr(nr.AREPublicEvaluatorRunner, "__init__",
+                        lambda _self, **kwargs: captured.update(kwargs))
+    runner = nr.AREPublicSketchedNewtonEvaluatorRunner(
+        source_task_root=source, dev_image=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image,
+        dev_image_id=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image_id,
+    )
+    with pytest.raises(nr.TrustedEvaluatorError, match="wall timeout must be exactly 120"):
+        captured["evaluate_dev"](b"candidate", 90)

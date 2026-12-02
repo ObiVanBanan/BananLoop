@@ -4,7 +4,10 @@ import json
 import pytest
 from types import SimpleNamespace
 
-from benchmarks.autoresearchexam.public_task_evaluator import AREPublicTaskEvaluatorRunner
+from benchmarks.autoresearchexam.public_task_evaluator import (
+    ARECausalPFNPublicEvaluatorRunner,
+    AREPublicTaskEvaluatorRunner,
+)
 
 
 @pytest.mark.parametrize("adapter_id,task_id,output_path,direction,metric", [
@@ -76,6 +79,87 @@ def test_bundle_digest_pins_public_scorer_and_fixture_files():
     assert manifest["metric_direction"] == "MAXIMIZE"
     assert manifest["public_output_path"] == "/app/output/encoder.py"
     assert len(hashlib.sha256(bundle).hexdigest()) == 64
+
+
+def test_causalpfn_bundle_binds_backend_to_inspectable_evaluator_sources():
+    spec = AREPublicTaskEvaluatorRunner.spec("causalpfn-public-v1")
+    files = [{"path": f"environment/app/data/dev/realization_{index:03d}.npz",
+              "sha256": f"{index:064x}", "size_bytes": 12}
+             for index in range(spec["count"])]
+    contract = AREPublicTaskEvaluatorRunner.task_contract_digest(
+        adapter_id="causalpfn-public-v1", task_version="1.1.0",
+        task_sha256="b" * 64, instruction_sha256="c" * 64, dev_files=files,
+    )
+    bundle = json.loads(AREPublicTaskEvaluatorRunner.build_bundle(
+        adapter_id="causalpfn-public-v1", task_id=spec["task_id"],
+        task_version="1.1.0", contract_sha256=contract,
+        dev_image_id=spec["image_id"], task_sha256="b" * 64,
+        instruction_sha256="c" * 64, dev_files=files,
+    ))
+    assert bundle["backend_id"] == ARECausalPFNPublicEvaluatorRunner.backend_id
+    sources = {item["path"]: item for item in bundle["backend_source_files"]}
+    assert set(sources) == {
+        "benchmarks/autoresearchexam/public_task_evaluator.py",
+        "benchmarks/autonomous_v01/public_task_runner.py",
+        "benchmarks/autonomous_v01/public_task_dev.py",
+    }
+    assert len(bundle["backend_source_files"]) == 3
+    assert len(json.dumps(bundle, separators=(",", ":")).encode()) < 65_536
+    from pathlib import Path
+    for path, item in sources.items():
+        assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == item["sha256"]
+
+
+def test_legacy_v1_approved_bundle_remains_accepted_by_adapter():
+    adapter_id = "causalpfn-public-v1"
+    spec = AREPublicTaskEvaluatorRunner.spec(adapter_id)
+    files = [{"path": f"environment/app/data/dev/realization_{i:03d}.npz",
+              "sha256": f"{i:064x}", "size_bytes": 12}
+             for i in range(spec["count"])]
+    task_sha, instruction_sha = "b" * 64, "c" * 64
+    contract = AREPublicTaskEvaluatorRunner.task_contract_digest(
+        adapter_id=adapter_id, task_version="1.1.0", task_sha256=task_sha,
+        instruction_sha256=instruction_sha, dev_files=files,
+    )
+    legacy = AREPublicTaskEvaluatorRunner.build_bundle(
+        adapter_id=adapter_id, task_id=spec["task_id"], task_version="1.1.0",
+        contract_sha256=contract, dev_image_id=spec["image_id"],
+        task_sha256=task_sha, instruction_sha256=instruction_sha, dev_files=files,
+        bundle_version=1,
+    )
+    legacy_manifest = json.loads(legacy)
+    assert legacy_manifest["schema"] == "bananloop-are-public-task-evaluator-bundle-v1"
+    assert "backend_source_files" not in legacy_manifest
+    assert legacy_manifest["public_task_dev_scorer_sha256"] == (
+        "911c8b1278a7962a973603976e33141214b711f8418ee01ca43c5f21b4a98240"
+    )
+    # Immutable golden digest for the prior canonical v1 byte layout and scope.
+    assert hashlib.sha256(legacy).hexdigest() == (
+        "842405e2772ceb7cd3dbc0df938670c9a0435ba7d69b86ceede9165a28a821e3"
+    )
+
+    runner = object.__new__(ARECausalPFNPublicEvaluatorRunner)
+    runner.adapter_id = adapter_id
+    runner.task_id = spec["task_id"]
+    runner.task_version = "1.1.0"
+    runner.contract_sha256 = contract
+    runner.dev_image_id = spec["image_id"]
+    runner._task_sha256 = task_sha
+    runner._instruction_sha256 = instruction_sha
+    runner._dev_files = files
+    protocol = SimpleNamespace(
+        execution_backend_id=runner.backend_id,
+        evaluator_bundle_sha256=hashlib.sha256(legacy).hexdigest(),
+    )
+    runner._verify_backend_bundle(protocol, legacy)
+    altered = legacy.replace(b'"size_bytes":12', b'"size_bytes":13', 1)
+    from bananloop.trusted_evaluator import TrustedEvaluatorError
+    with pytest.raises(TrustedEvaluatorError, match="frozen public pins"):
+        runner._verify_backend_bundle(
+            SimpleNamespace(execution_backend_id=runner.backend_id,
+                            evaluator_bundle_sha256=hashlib.sha256(altered).hexdigest()),
+            altered,
+        )
 
 
 @pytest.mark.parametrize("adapter_id", [

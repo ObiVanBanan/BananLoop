@@ -8,8 +8,10 @@ This is a subscription diagnostic, NOT authoritative RPDI-14 metering.
 from __future__ import annotations
 
 import http.client
+import hashlib
 import json
 import time
+import uuid
 from typing import Any, Callable
 
 from .chatgpt_plan import ChatGPTPlanAuth, SIWCError
@@ -91,12 +93,13 @@ OPTIMIZER_INSTRUCTIONS = (
 )
 INTEGRATION_VERIFIER_INSTRUCTIONS = (
     "You are an independent reviewer of trusted Core evaluation evidence. Return one strict "
-    "JSON object with candidate_snapshot_id, protocol_digest, decision (PASS or FAIL), "
-    "checks, and optional diagnostics. The checks value MUST be a JSON array of check-name "
+    "JSON object with decision (PASS or FAIL), "
+    "checks, and diagnostics. Do not copy candidate_snapshot_id or protocol_digest; Core binds those. "
+    "The checks value MUST be a JSON array of check-name "
     "strings, never an object/map of names to booleans. Use only these exact names: "
     "candidate_identity, protocol_identity, evaluation_receipt, budget_receipt, "
     "artifact_integrity, regression_policy. A PASS requires all six names in that array. "
-    "Omit diagnostics or return a JSON array of strings, never a single string. "
+    "Return diagnostics as a JSON array of strings (empty if none), never a single string. "
     "Review only the supplied public evidence summary. If any supplied Core check failed, "
     "or evidence is insufficient, return FAIL and explain why. Never invent evidence or scores."
 )
@@ -120,6 +123,9 @@ PROTOCOL_VERIFIER_INSTRUCTIONS = (
     "If any point is missing, unclear, or unsafe, reject. You receive no case records, "
     "labels, hidden evaluator, tools, filesystem, or network access. Do not invent evidence."
     " Treat sandbox_contract and tier_manifest_summaries as authoritative Core facts. "
+    "In particular, use sandbox_contract.evaluator_failure_semantics to assess whether "
+    "candidate errors, invalid measurements, timeouts, and container failures can become "
+    "scores, remain UNKNOWN, or be retried. Do not infer a numeric penalty score for failure. "
     "Do not require evaluator source to duplicate manifest, input-digest, or repeatability "
     "checks that the supplied Core contract explicitly guarantees. The protocol_binding "
     "section records whether Core bound the Researcher's separate protocol intent to this "
@@ -265,6 +271,17 @@ class ChatGPTPlanResponseError(SIWCError):
     """An authorized subscription request failed or had no terminal result."""
 
 
+class CompletedInvalidModelResponse(ChatGPTPlanResponseError):
+    """A terminal provider response was received, but its text was unusable."""
+
+    def __init__(self, message: str, *, request_id: str | None,
+                 usage: dict[str, Any] | None, response_sha256: str):
+        super().__init__(message)
+        self.request_id = request_id
+        self.usage = usage
+        self.response_sha256 = response_sha256
+
+
 def _output_text(response: dict[str, Any]) -> str:
     chunks: list[str] = []
     for item in response.get("output", []):
@@ -368,14 +385,17 @@ class ChatGPTPlanResearcher:
                  protocol: str = "rpdi13r-researcher-one-shot-v1",
                  instructions: str = INSTRUCTIONS,
                  call_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
+                 http_invocation_observer: Callable[[dict[str, Any]], None] | None = None,
                  input_fields: frozenset[str] = frozenset({
                      "protocol", "role_context", "visible_documents", "instruction",
                      "available_research_memory",
                  })):
         if not isinstance(approved_model, str) or not approved_model:
             raise SIWCError("a pinned model slug is required")
-        if not isinstance(timeout_seconds, int) or not 1 <= timeout_seconds <= 300:
-            raise SIWCError("model request timeout must be 1..300 seconds")
+        if not isinstance(timeout_seconds, int) or not 1 <= timeout_seconds <= 3600:
+            raise SIWCError("model request timeout must be 1..3600 seconds")
         self.auth = auth
         self.approved_model = approved_model
         self.timeout_seconds = timeout_seconds
@@ -383,6 +403,9 @@ class ChatGPTPlanResearcher:
         self.protocol = protocol
         self.instructions = instructions
         self.call_observer = call_observer
+        self.dispatch_observer = dispatch_observer
+        self.dispatch_guard = dispatch_guard
+        self.http_invocation_observer = http_invocation_observer
         self.request_history: list[dict[str, Any]] = []
         self.input_fields = input_fields
         self.last_usage: dict[str, Any] | None = None
@@ -396,13 +419,15 @@ class ChatGPTPlanResearcher:
 
     def __call__(self, public_input: dict[str, Any], *, provider: str,
                  model: str, model_version: str, prompt_digest: str,
-                 max_model_tokens: int, timeout_seconds: int | None = None) -> dict[str, Any]:
+                 max_model_tokens: int | None, timeout_seconds: int | None = None) -> dict[str, Any]:
         if provider != "openai" or model != self.approved_model:
             raise SIWCError("researcher provider/model does not match frozen SIWC selection")
         if (not isinstance(model_version, str) or not model_version
                 or not isinstance(prompt_digest, str) or len(prompt_digest) != 64
-                or isinstance(max_model_tokens, bool) or not isinstance(max_model_tokens, int)
-                or max_model_tokens < 1):
+                or (max_model_tokens is not None and (
+                    isinstance(max_model_tokens, bool) or not isinstance(max_model_tokens, int)
+                    or max_model_tokens < 1
+                ))):
             raise SIWCError("researcher provider configuration is incomplete")
         if not isinstance(public_input, dict) or public_input.get("protocol") != self.protocol:
             raise SIWCError("untrusted or unversioned pinned-role input")
@@ -429,7 +454,24 @@ class ChatGPTPlanResearcher:
             ],
             "store": False, "stream": True,
         }
-        if requires_protocol_intent:
+        if self.protocol == "v2-integration-verifier-one-shot-v1":
+            body["text"] = {"format": {
+                "type": "json_schema", "name": "bananloop_integration_decision_v1",
+                "strict": True, "schema": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["decision", "checks", "diagnostics"],
+                    "properties": {
+                        "decision": {"type": "string", "enum": ["PASS", "FAIL"]},
+                        "checks": {"type": "array", "minItems": 1, "maxItems": 6,
+                                   "items": {"type": "string", "enum": [
+                                       "candidate_identity", "protocol_identity", "evaluation_receipt",
+                                       "budget_receipt", "artifact_integrity", "regression_policy"]}},
+                        "diagnostics": {"type": "array", "maxItems": 32,
+                                        "items": {"type": "string"}},
+                    },
+                },
+            }}
+        elif requires_protocol_intent:
             body["text"] = _fixture_research_response_format()
         elif "registered_experiments" in public_input:
             registered = public_input["registered_experiments"]
@@ -449,22 +491,53 @@ class ChatGPTPlanResearcher:
         self.last_usage = None
         self.last_request_id = None
         self.last_response = None
+        self.last_response_sha256 = None
         self.last_status = "PREPARING"
         # Connection is never opened until local input and pinned identity validate.
         access_token = self.auth.access_token()
         connection = self.transport_factory("api.openai.com", timeout=request_timeout)
-        self.last_status = "DISPATCHED"
-        dispatched = True
+        dispatch_id = uuid.uuid4().hex
+        self.last_dispatch_id = None
+        dispatched = False
         try:
-            connection.request(
-                "POST", "/v1/responses", body=payload,
-                headers={
-                    "Authorization": "Bearer " + access_token,
-                    "Content-Type": "application/json",
-                    "Accept": "text/event-stream",
-                    "User-Agent": "BananLoop-SIWC/0.1",
-                },
-            )
+            if self.dispatch_observer is not None:
+                self.dispatch_observer({
+                    "dispatch_id": dispatch_id,
+                    "provider": provider,
+                    "model": model,
+                    "request_timeout_seconds": request_timeout,
+                })
+            self.last_dispatch_id = dispatch_id
+            # The durable admission transaction may have taken time or the process
+            # may have been paused after it; check again at the HTTP-call boundary.
+            if self.dispatch_guard is not None:
+                self.dispatch_guard()
+
+            def invoke_http_request() -> None:
+                nonlocal dispatched
+                # This wrapper entry is the operational local call-start boundary.
+                # It is distinct from earlier campaign admission and remote receipt.
+                local_invoked_at = time.time()
+                if self.http_invocation_observer is not None:
+                    self.http_invocation_observer({
+                        "dispatch_id": dispatch_id,
+                        "provider": provider,
+                        "model": model,
+                        "local_http_invoked_at_epoch": local_invoked_at,
+                    })
+                self.last_status = "DISPATCHED"
+                dispatched = True
+                connection.request(
+                    "POST", "/v1/responses", body=payload,
+                    headers={
+                        "Authorization": "Bearer " + access_token,
+                        "Content-Type": "application/json",
+                        "Accept": "text/event-stream",
+                        "User-Agent": "BananLoop-SIWC/0.1",
+                    },
+                )
+
+            invoke_http_request()
             reply = connection.getresponse()
             if reply.status != 200:
                 reply.read(MAX_ERROR_BYTES)
@@ -476,15 +549,25 @@ class ChatGPTPlanResearcher:
             )
             self.last_usage = usage
             self.last_request_id = request_id
+            self.last_response_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
             try:
                 parsed = json.loads(text)
             except (ValueError, UnicodeDecodeError) as exc:
-                raise ChatGPTPlanResponseError("model did not produce strict JSON") from exc
+                raise CompletedInvalidModelResponse(
+                    "model did not produce strict JSON", request_id=request_id,
+                    usage=usage, response_sha256=self.last_response_sha256,
+                ) from exc
             if not isinstance(parsed, dict):
-                raise ChatGPTPlanResponseError("model response must be a JSON object")
+                raise CompletedInvalidModelResponse(
+                    "model response must be a JSON object", request_id=request_id,
+                    usage=usage, response_sha256=self.last_response_sha256,
+                )
             self.last_response = parsed
             self.last_status = "COMPLETED"
             return parsed
+        except CompletedInvalidModelResponse:
+            self.last_status = "COMPLETED_INVALID_OUTPUT"
+            raise
         except Exception:
             self.last_status = "FAILED"
             raise
@@ -492,9 +575,11 @@ class ChatGPTPlanResearcher:
             connection.close()
             receipt = {
                 "request_id": self.last_request_id,
+                "dispatch_id": self.last_dispatch_id,
                 "status": self.last_status,
                 "dispatched": dispatched,
                 "usage": self.last_usage if self.last_usage is not None else "UNKNOWN",
+                "response_sha256": self.last_response_sha256,
             }
             self.request_history.append(receipt)
             if self.call_observer is not None:
@@ -507,13 +592,19 @@ class ChatGPTPlanOptimizer(ChatGPTPlanResearcher):
     def __init__(self, auth: ChatGPTPlanAuth, *, approved_model: str,
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
-                 call_observer: Callable[[dict[str, Any]], None] | None = None):
+                 call_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
+                 http_invocation_observer: Callable[[dict[str, Any]], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
                          protocol="v2-optimizer-one-shot-v2",
                          instructions=OPTIMIZER_INSTRUCTIONS,
                          call_observer=call_observer,
+                         dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
+                         http_invocation_observer=http_invocation_observer,
                          input_fields=frozenset({
                              "protocol", "role_context", "selected_hypothesis_id", "visible_documents",
                              "writable_paths", "instruction",
@@ -526,13 +617,19 @@ class ChatGPTPlanIntegrationVerifier(ChatGPTPlanResearcher):
     def __init__(self, auth: ChatGPTPlanAuth, *, approved_model: str,
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
-                 call_observer: Callable[[dict[str, Any]], None] | None = None):
+                 call_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
+                 http_invocation_observer: Callable[[dict[str, Any]], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
                          protocol="v2-integration-verifier-one-shot-v1",
                          instructions=INTEGRATION_VERIFIER_INSTRUCTIONS,
                          call_observer=call_observer,
+                         dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
+                         http_invocation_observer=http_invocation_observer,
                          input_fields=frozenset({
                              "protocol", "role_context", "candidate_snapshot_id",
                              "protocol_digest",
@@ -566,12 +663,27 @@ class ChatGPTPlanIntegrationVerifier(ChatGPTPlanResearcher):
             "candidate_snapshot_id": request["candidate_snapshot_id"],
             "protocol_digest": request["protocol_digest"],
         }
-        return self(
+        # The immutable job request, not the LLM, owns receipt identity.
+        import re
+
+        scope = {name: request[name] for name in ("candidate_snapshot_id", "protocol_digest")}
+        if (not isinstance(scope["candidate_snapshot_id"], str)
+                or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", scope["candidate_snapshot_id"])
+                or not isinstance(scope["protocol_digest"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", scope["protocol_digest"])):
+            raise SIWCError("integration verifier request has invalid Core scope")
+        output = self(
             public_input, provider=pin.get("provider"), model=model,
             model_version=pin.get("model_version"), prompt_digest=pin.get("prompt_digest"),
             max_model_tokens=int(pin.get("max_model_tokens") or 1),
             timeout_seconds=pin.get("timeout_seconds"),
         )
+        # Legacy exact echoes remain compatible; a conflicting explicit scope
+        # is rejected, never silently accepted as a decision for this job.
+        for name, value in scope.items():
+            if name in output and output[name] != value:
+                raise SIWCError("integration verifier returned a conflicting Core scope")
+        return {**output, **scope}
 
 
 class ChatGPTPlanProtocolVerifier(ChatGPTPlanResearcher):
@@ -580,13 +692,19 @@ class ChatGPTPlanProtocolVerifier(ChatGPTPlanResearcher):
     def __init__(self, auth: ChatGPTPlanAuth, *, approved_model: str,
                  timeout_seconds: int = 120,
                  transport_factory: Callable[..., Any] = http.client.HTTPSConnection,
-                 call_observer: Callable[[dict[str, Any]], None] | None = None):
+                 call_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_observer: Callable[[dict[str, Any]], None] | None = None,
+                 dispatch_guard: Callable[[], None] | None = None,
+                 http_invocation_observer: Callable[[dict[str, Any]], None] | None = None):
         super().__init__(auth, approved_model=approved_model,
                          timeout_seconds=timeout_seconds,
                          transport_factory=transport_factory,
                          protocol="evaluator-protocol-verification-v1",
                          instructions=PROTOCOL_VERIFIER_INSTRUCTIONS,
                          call_observer=call_observer,
+                         dispatch_observer=dispatch_observer,
+                         dispatch_guard=dispatch_guard,
+                         http_invocation_observer=http_invocation_observer,
                          input_fields=frozenset({"protocol", "role_context", "proposal_digest"}))
 
     def executor(self, manifest: Any, instance_id: str):

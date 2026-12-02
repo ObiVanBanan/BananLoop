@@ -1,0 +1,78 @@
+{
+  "schema": "bl044-sopcc-completion-diagnostic-v1",
+  "current_source_sha": "7154c32c834f4217871dfa74ab3c2dc4238290b3",
+  "upstream": {
+    "path": "/home/sonik/orca/workspaces/BananLoop/bl054-live-proof",
+    "head": "46f1f480767eb29b2d8c8992cad47c51b1473c92",
+    "merge_base": "82b84306c3f96afad4a865fc86cd6cb95a79ad89",
+    "relevant_existing_commits": {
+      "time_only_role_context_unlimited": "7d8af03872759767b6cd52a94e64ec6b71718cb4",
+      "optimizer_queue_unlimited_sentinel": "38a5e93",
+      "integration_verifier_queue_unlimited_sentinel": "42d3f3b",
+      "queue_nullable_cap_and_safe_diagnostics": "28d6dd244d099efbe68773184b326a59e1f80473"
+    },
+    "branch_modified": false
+  },
+  "live_run_diagnosis": {
+    "previous_run_source_sha": "e12fcb14bbdbb6d1cb2650ed6447141e22a8449a",
+    "campaign_id": "c-50c1a2cbeeba77a96ce58baa18cbd7c8",
+    "provider_request_status": "COMPLETED",
+    "known_total_tokens": 6093,
+    "previous_failure_type": "TypeError",
+    "no_protocol_pivot_optimization_or_evaluator_receipt": true
+  },
+  "synthetic_reproduction": {
+    "provider_calls": 0,
+    "flow": "SOPCC-shaped Time Only ExplorationCampaignSpecV2 and unlimited role registry -> standard EvidenceOnlyAttemptAdapter.enqueue -> pinned synthetic success response -> EvidenceOnlyAttemptAdapter.run_one -> DurableWorkerQueue.complete",
+    "before_fix": {
+      "exception": "TypeError: '>' not supported between instances of 'int' and 'NoneType'",
+      "stack_frames": [
+        {"file": "tests/test_exploration_adapter.py", "function": "test_time_only_unlimited_budget_survives_evidence_enqueue_and_queue", "line": 128},
+        {"file": "src/bananloop/exploration.py", "function": "run_one", "line": 554},
+        {"file": "src/bananloop/worker_queue.py", "function": "complete", "line": 619}
+      ],
+      "cause": "unconditional comparison of spent + reserved + unknown to snapshot[name]['cap'] when the Time Only cap is None"
+    },
+    "after_fix": {
+      "queue_state": "COMPLETED",
+      "budget_breached": false,
+      "agent_calls": {"cap": null, "spent": 1, "reserved": 0, "unknown": 0, "revision": 2}
+    }
+  },
+  "fix_commit": "7154c32c834f4217871dfa74ab3c2dc4238290b3",
+  "fixes": [
+    "nullable cap guard in DurableWorkerQueue.complete",
+    "CLI safe failure diagnostics retain bounded repo-relative frames for ordinary exceptions and omit message/payload",
+    "SOPCC-shaped end-to-end synthetic completion regression",
+    "direct queue completion regression",
+    "sanitized diagnostic frame regression"
+  ],
+  "checks": {
+    "pytest_command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -o addopts='' -q tests/test_are_sopcc_runner.py tests/test_are_sopcc_fixture.py tests/test_exploration_adapter.py tests/test_worker_queue.py tests/test_roles.py tests/test_v2_campaign_cli.py",
+    "pytest_result": "123 passed in 1.72s",
+    "preflight_status": "READY_NON_RPDI_DIAGNOSTIC",
+    "preflight_blockers": [],
+    "harbor_started": false,
+    "live_models_started": false,
+    "preflight_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-complete-fix-preflight-20261129.json",
+    "preflight_sha256": "25622e712a9a09c8ba6228eedd8608386bfeeea7910c0c9d9d5d05f95a03c274"
+  },
+  "integration_plan": [
+    "Target BL-054 HEAD 46f1f480767eb29b2d8c8992cad47c51b1473c92 at merge base 82b84306c3f96afad4a865fc86cd6cb95a79ad89.",
+    "Keep BL-054 fixes 7d8af03, 38a5e93, 42d3f3b, and 28d6dd2; do not replay duplicate role-context, queue-sentinel, nullable-cap, or diagnostic source hunks.",
+    "Port/cherry-pick BL-044 commit 66788621811c952f3332956f509102b60f8d7168 because BL-054 live_e2e does not pass approve_up_to_calls into the native explorer gate.",
+    "Bring the full synthetic adapter-to-complete regression from 7154c32c834f4217871dfa74ab3c2dc4238290b3; the direct queue and sanitizer tests already exist on BL-054."
+  ],
+  "next_live_run": {
+    "executed": false,
+    "authorization": "Earlier user authorization covers one bounded SOPCC DEV run; this task explicitly says no live calls yet.",
+    "fixture_sha256": "7ef48b7d657ca151437417f3e29d7c1468b2e318b5128ae3d7e59632815fb977",
+    "scope": "PUBLIC_DEV_ONLY_DURING_ARM",
+    "deadline_seconds": 300,
+    "approve_live": true,
+    "automatic_retry": false,
+    "holdout_opened": false,
+    "private_grader_opened": false,
+    "planned_out": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-complete-fix-20261129"
+  }
+}

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import tempfile
 import fnmatch
@@ -16,6 +17,7 @@ import sqlite3
 import shutil
 import subprocess
 import tarfile
+import time
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable
 
@@ -26,27 +28,57 @@ from .capabilities import (
     BubblewrapBackend, CapabilityAuthority, CapabilityDenied, CapabilityGrantV1,
     LocalBackend, PermissionEngine, SandboxUnavailable, ToolGateway,
 )
+from .chatgpt_responses import CompletedInvalidModelResponse
 from .contracts import OptimizationCampaignSpecV2, RuntimePaths, utc_now
 from .evaluator_verification import EvaluatorProtocolAuthority
-from .graph_store import AddEdge, AddNode, MutateGraph, TransitionNodeStatus
-from .optimization_lifecycle import OptimizationAttemptCoordinator
+from .graph_store import AddEdge, AddNode, GraphStoreError, MutateGraph, TransitionNodeStatus
+from .optimization_lifecycle import OptimizationAttemptCoordinator, OptimizationLifecycleError
+from .process import ProcessError, run_process
 from .roles import (
     PinnedRoleExecutorV1, RoleContextSourceV1, RoleContractError,
     RoleRegistryV1, TeamFactoryV1, TeamManifestAuthority, TeamRequestV1,
     build_role_context,
 )
 from .scheduler import HybridScheduler, SchedulerPlan
-from .worker_queue import DurableWorkerQueue, WorkerBudgetError, WorkerQueueError
+from .trusted_evaluator import EvaluatorDeadlineAdmissionClosed
+from .worker_queue import (
+    DurableWorkerQueue, WorkerAdmissionDeadlineError, WorkerBudgetError, WorkerQueueError,
+)
 
 
 class V2OptimizationError(RuntimeError):
     """A v2 candidate cannot safely be proposed, executed, or published."""
 
 
+class CompletedInvalidOptimizerResponse(V2OptimizationError):
+    """A conclusively completed invalid JSON response with a terminal job."""
+
+    def __init__(self, job_id: str, node_id: str):
+        super().__init__("optimizer completed with invalid JSON; original job is terminal")
+        self.job_id = job_id
+        self.node_id = node_id
+
+
 def _candidate_node_id(parent_node_id: str, job_id: str) -> str:
     """Build a stable candidate node ID within the graph's 200 character cap."""
     suffix = f"-candidate-{job_id.removeprefix('opt-')[:12]}"
     return f"{parent_node_id[:200 - len(suffix)]}{suffix}"
+
+
+def _optimizer_role_allocation(manifest: Any, member: Any) -> dict[str, Any]:
+    """Map nullable Time Only role quotas onto the queue's zero=unlimited sentinel."""
+    calls = member.role.calls_per_instance
+    tokens = member.role.tokens_per_instance
+    return {
+        "manifest_digest": manifest.manifest_digest,
+        "role_instance_id": member.instance_id,
+        "role_id": "optimizer",
+        "calls_limit": calls or 0,
+        "tokens_limit": tokens or 0,
+        # Role bindings encode an unlimited per-call ceiling as None; the
+        # queue's immutable allocation uses 1 as its no-additional-cap marker.
+        "token_upper_bound": max(1, tokens // calls) if tokens is not None and calls is not None else 1,
+    }
 
 
 def _iteration_schedule_command_id(candidate_node_id: str, receipt_digest: str) -> str:
@@ -57,12 +89,77 @@ def _iteration_schedule_command_id(candidate_node_id: str, receipt_digest: str) 
     return f"schedule-optimization-iteration:{identity}"
 
 
+def _settle_completed_invalid_optimizer_response(
+    queue: DurableWorkerQueue, *, job_id: str, worker_id: str,
+    lease: dict[str, Any], node_id: str, error: CompletedInvalidModelResponse,
+) -> dict[str, Any]:
+    """Persist a known terminal response as a failed, charged, non-replayable job."""
+    usage = error.usage
+    total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+    if (isinstance(total_tokens, bool) or not isinstance(total_tokens, int)
+            or total_tokens < 0 or not isinstance(error.response_sha256, str)
+            or len(error.response_sha256) != 64):
+        raise V2OptimizationError("completed provider response lacks complete settlement evidence")
+    actual_usage: dict[str, int] = {}
+    for resource in lease["resource_bounds"]:
+        if resource in {"agent_calls", "experiments", "attempts"}:
+            actual_usage[resource] = 1
+        elif resource == "model_tokens":
+            actual_usage[resource] = total_tokens
+        else:
+            raise V2OptimizationError(
+                f"completed provider response has unsupported usage resource {resource!r}"
+            )
+    failed_result = {
+        "schema": "v2-optimization-failure-v1",
+        "node_id": node_id,
+        "status": "COMPLETED_INVALID_MODEL_RESPONSE",
+        "failure_type": type(error).__name__,
+        "message": str(error)[:300],
+        "provider_request_id": error.request_id,
+        "provider_response_sha256": error.response_sha256,
+        "usage": usage,
+    }
+    output_digest = _sha256(_canonical(failed_result).encode())
+    receipt_digest = _sha256(_canonical({
+        "job_id": job_id, "fence": int(lease["fence"]),
+        "request_hash": lease["request_hash"],
+        "provider_request_id": error.request_id,
+        "provider_response_sha256": error.response_sha256,
+        "output_digest": output_digest,
+    }).encode())
+    return queue.complete(
+        job_id, worker_id, int(lease["fence"]), output_digest=output_digest,
+        receipt_digest=receipt_digest,
+        actual_amount=actual_usage[queue.get_job(job_id)["resource"]],
+        actual_usage=actual_usage, result_payload=failed_result,
+    )
+
+
 def _format_report_metric(metric: dict[str, Any] | None) -> str:
     if not isinstance(metric, dict) or metric.get("value") is None:
         return "UNKNOWN"
     value = metric["value"]
     unit = metric.get("unit")
     return f"{value} {unit}" if unit else str(value)
+
+
+def _validate_optimizer_paths(spec: Any, paths: tuple[str, ...],
+                              writes: tuple[str, ...]) -> None:
+    """Keep read visibility governed by the read policy and edits by write scope."""
+    policy = spec.autonomy.capability_policy
+    scope = getattr(spec.autonomy, "scope", None)
+    for path in paths:
+        if not any(fnmatch.fnmatchcase(path, pattern) for pattern in policy.read_paths):
+            raise V2OptimizationError("source visibility exceeds the campaign read policy")
+    for path in writes:
+        if not any(fnmatch.fnmatchcase(path, pattern) for pattern in policy.write_paths):
+            raise V2OptimizationError("candidate writes exceed the campaign write policy")
+        if scope is not None and not any(
+            path == prefix or path.startswith(prefix.rstrip("/") + "/")
+            for prefix in scope.allowed_paths
+        ):
+            raise V2OptimizationError("candidate writes exceed the approved autonomy scope")
 
 
 def _provider_call_summaries(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -327,16 +424,12 @@ def make_optimizer_invoke(model_reply: OptimizerModelReply) -> Callable[..., dic
 
 def _run_git(args: list[str], cwd: Path, *, timeout: int = 60) -> str:
     try:
-        return subprocess.check_output(
+        return run_process(
             ["git", "-C", str(cwd), "-c", "core.longpaths=true", *args],
-            stderr=subprocess.PIPE, timeout=timeout,
-        ).decode("utf-8").strip()
-    except (OSError, subprocess.SubprocessError, UnicodeError) as exc:
-        detail = getattr(exc, "stderr", None)
-        if isinstance(detail, bytes):
-            detail = detail.decode("utf-8", errors="replace")
-        if not isinstance(detail, str) or not detail.strip():
-            detail = str(exc)
+            cwd=cwd, timeout=timeout,
+        ).stdout.strip()
+    except (OSError, ProcessError, UnicodeError) as exc:
+        detail = str(exc)
         detail = " ".join(detail.split())[:500]
         raise V2OptimizationError(
             f"trusted Core Git snapshot operation failed "
@@ -416,20 +509,7 @@ class V2OptimizationCandidateAdapter:
         if _run_git(["rev-parse", "--verify", "--end-of-options",
                      f"{source_snapshot_id}^{{commit}}"], repo).lower() != source_snapshot_id:
             raise V2OptimizationError("approved evaluator source snapshot is unavailable")
-        for path in paths:
-            if not any(fnmatch.fnmatchcase(path, pattern)
-                       for pattern in spec.autonomy.capability_policy.read_paths):
-                raise V2OptimizationError("source visibility exceeds the campaign read policy")
-            scope = getattr(spec.autonomy, "scope", None)
-            if scope is not None and not any(
-                path == prefix or path.startswith(prefix.rstrip("/") + "/")
-                for prefix in scope.allowed_paths
-            ):
-                raise V2OptimizationError("source visibility exceeds the approved autonomy scope")
-        for path in writes:
-            if not any(fnmatch.fnmatchcase(path, pattern)
-                       for pattern in spec.autonomy.capability_policy.write_paths):
-                raise V2OptimizationError("candidate writes exceed the campaign write policy")
+        _validate_optimizer_paths(spec, paths, writes)
 
         spec_hash = spec.approved_hash()
         budget = BudgetLedger(self.queue.path)
@@ -602,13 +682,7 @@ class V2OptimizationCandidateAdapter:
             resource="agent_calls", upper_bound=1,
             resource_bounds=self._resource_bounds(pinned),
             request=request,
-            role_allocation={
-                "manifest_digest": pinned["manifest"].manifest_digest,
-                "role_instance_id": member.instance_id, "role_id": "optimizer",
-                "calls_limit": member.role.calls_per_instance,
-                "tokens_limit": member.role.tokens_per_instance,
-                "token_upper_bound": max(1, member.role.tokens_per_instance // member.role.calls_per_instance),
-            },
+            role_allocation=_optimizer_role_allocation(pinned["manifest"], member),
         )
 
     @staticmethod
@@ -658,11 +732,13 @@ class V2OptimizationCandidateAdapter:
         member = manifest.member(job["request"]["role_binding"]["role_instance_id"])
         invoke = make_optimizer_invoke(model_reply)
         executor = PinnedRoleExecutorV1.from_manifest(manifest, member.instance_id, invoke)
-        lease = self.queue.claim(job["job_id"], worker_id, lease_seconds=lease_seconds)
+        lease = self.queue.claim(job["job_id"], worker_id, lease_seconds=lease_seconds,
+                                 campaign_id=self.campaign_id)
         fence = int(lease["fence"])
         try:
             workspace, artifacts = self._workspace(lease)
-            self.queue.mark_dispatched(job["job_id"], worker_id, fence)
+            self.queue.mark_dispatched(job["job_id"], worker_id, fence,
+                                       campaign_id=self.campaign_id)
             grant = CapabilityGrantV1.model_validate(lease["request"]["capability_grant"])
             authority = CapabilityAuthority(self.queue.path)
             try:
@@ -671,15 +747,17 @@ class V2OptimizationCandidateAdapter:
                     queue=self.queue, authority=authority, grant=grant, fence=fence,
                     workspace=workspace, artifacts=artifacts, backend=backend,
                 )
-                output = executor.dispatch(dict(lease["request"]), gateway)
-                proposal = self._validate_output(output, job["request"], workspace)
-                candidate_id = gateway.commit_candidate(
-                    proposal["changed_paths"],
-                    lambda paths: self._commit_candidate(
-                        job["request"], workspace, paths,
-                        build_id=f"{job['job_id']}-f{fence}",
-                    ),
-                )
+                with self.queue.process_guard(job["job_id"], worker_id, fence,
+                                              campaign_id=self.campaign_id):
+                    output = executor.dispatch(dict(lease["request"]), gateway)
+                    proposal = self._validate_output(output, job["request"], workspace)
+                    candidate_id = gateway.commit_candidate(
+                        proposal["changed_paths"],
+                        lambda paths: self._commit_candidate(
+                            job["request"], workspace, paths,
+                            build_id=f"{job['job_id']}-f{fence}",
+                        ),
+                    )
             finally:
                 authority.close()
             result = {
@@ -708,12 +786,31 @@ class V2OptimizationCandidateAdapter:
                 receipt_digest=receipt_digest, actual_amount=1,
                 actual_usage=actual_usage,
                 result_payload=result,
+                campaign_id=self.campaign_id,
             )
+        except CompletedInvalidModelResponse as exc:
+            try:
+                _settle_completed_invalid_optimizer_response(
+                    self.queue, job_id=job["job_id"], worker_id=worker_id,
+                    lease=lease, node_id=node_id, error=exc,
+                )
+            except V2OptimizationError:
+                # Incomplete usage or a resource we do not understand remains
+                # UNKNOWN; never guess a settlement or permit a replay.
+                try:
+                    self.queue.cancel(job["job_id"], reason="completed response not fully settleable")
+                except WorkerQueueError:
+                    pass
+                raise
+            raise CompletedInvalidOptimizerResponse(job["job_id"], node_id) from exc
         except Exception as exc:
             # Once dispatched, preserve the reservation as UNKNOWN. In
             # particular, never replay a possibly billed provider request.
             try:
-                self.queue.cancel(job["job_id"], reason=f"optimizer failed: {type(exc).__name__}")
+                self.queue.cancel(
+                    job["job_id"], reason=f"optimizer failed: {type(exc).__name__}",
+                    expected_fence=fence, campaign_id=self.campaign_id,
+                )
             except WorkerQueueError:
                 pass
             raise
@@ -771,10 +868,10 @@ class V2OptimizationCandidateAdapter:
             # pytest and user campaign state can be nested deeply on Windows;
             # Git for Windows otherwise fails while materializing template
             # hook files below .git/hooks once the full path exceeds MAX_PATH.
-            subprocess.run(["git", "-c", "core.longpaths=true", "clone",
-                            "--no-hardlinks", "--quiet",
-                            str(source_repo), str(build)], check=True,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+            run_process(["git", "-c", "core.longpaths=true", "clone",
+                         "--no-hardlinks", "--quiet",
+                         str(source_repo), str(build)],
+                        cwd=source_repo.parent, timeout=120)
             _run_git(["checkout", "--detach", request["source_snapshot_id"]], build)
             for relative in paths:
                 safe = _safe_path(relative)
@@ -813,7 +910,7 @@ class V2OptimizationCandidateAdapter:
             return candidate_id
         except V2OptimizationError:
             raise
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, ProcessError) as exc:
             detail = getattr(exc, "stderr", None)
             if isinstance(detail, bytes):
                 detail = detail.decode("utf-8", errors="replace")
@@ -831,6 +928,10 @@ class V2OptimizationCandidateAdapter:
         result = durable.get("result")
         if job["state"] != "COMPLETED" or not isinstance(result, dict):
             raise V2OptimizationError("optimizer job has no durable completed result")
+        if result.get("schema") == "v2-optimization-failure-v1":
+            raise V2OptimizationError(
+                "optimizer job has a durable completed failure; provider work will not be replayed"
+            )
         if (_sha256(_canonical(result).encode()) != durable["output_digest"]
                 or int(durable["fence"]) != int(job["fence"])
                 or result.get("schema") != "v2-optimization-result-v1"
@@ -997,7 +1098,13 @@ class V2OptimizationRuntime:
             for item in graph_snapshot["nodes"]
         )):
             return SchedulerPlan((), "CANDIDATE_ITERATION_LIMIT", self.graph.graph_revision())
-        return HybridScheduler(self.graph).plan(budget=snapshot)
+        retired_nodes = self.queue.terminal_unknown_candidate_node_ids(self.campaign_id)
+        retired_nodes.update(
+            self.queue.completed_invalid_optimizer_retired_node_ids(self.campaign_id)
+        )
+        return HybridScheduler(self.graph).plan(
+            budget=snapshot, active_node_ids=retired_nodes,
+        )
 
     def pause(self, *, reason: str = "owner requested pause") -> dict[str, Any]:
         return self.queue.set_campaign_control(self.campaign_id, "PAUSED", reason=reason)
@@ -1086,11 +1193,23 @@ class V2OptimizationRuntime:
                 campaign_id=self.campaign_id,
                 source_snapshot_id=receipt.source_snapshot_id,
             )
-            promotion = self.lifecycle.promote_candidate(
-                node_id=selected.node_id,
-                expected_champion_snapshot_id=current["snapshot_id"],
-                expected_champion_revision=current["revision"],
-            )
+            try:
+                promotion = self.lifecycle.promote_candidate(
+                    node_id=selected.node_id,
+                    expected_champion_snapshot_id=current["snapshot_id"],
+                    expected_champion_revision=current["revision"],
+                )
+            except OptimizationLifecycleError as exc:
+                if "strictly improve current champion" not in str(exc):
+                    raise
+                # PASS proves the candidate against the pinned baseline. The
+                # promotion CAS still rejects a tie or a worse current score;
+                # continue the search from the unchanged Champion.
+                latest = champion.current()
+                promotion = {
+                    **latest, "promoted": False,
+                    "reason": "CANDIDATE_NOT_STRICTLY_BETTER",
+                }
             followup = self._schedule_followup_candidate(
                 candidate_node_id=selected.node_id, receipt=receipt,
                 promotion=promotion,
@@ -1130,8 +1249,8 @@ class V2OptimizationRuntime:
         required = {"agent_calls": 2, "evaluator_calls": evaluator_jobs, "experiments": 2}
         for resource, amount in required.items():
             account = remaining.get(resource)
-            if (account is None or account["cap"] - account["spent"]
-                    - account["reserved"] - account["unknown"] < amount):
+            if (account is None or (account["cap"] is not None and account["cap"] - account["spent"]
+                    - account["reserved"] - account["unknown"] < amount)):
                 return {"status": "BUDGET_EXHAUSTED", "resource": resource,
                         "required": amount}
 
@@ -1220,9 +1339,13 @@ class V2OptimizationRuntime:
         write_paths: list[str] | tuple[str, ...] | None = None,
         model_reply: OptimizerModelReply | None = None,
         integration_verifier_executor: Any | None = None,
-        max_steps: int = 20,
+        max_steps: int | None = 20,
         benchmark_time_only: bool = False,
         worker_id: str = "v2-optimization",
+        deadline_stop_requested: Callable[[], bool] | None = None,
+        deadline_epoch: float | None = None,
+        deadline_cleanup_handoff: bool = False,
+        promotion_handoff: Callable[[], dict[str, Any] | None] | None = None,
     ) -> dict[str, Any]:
         """Run scheduler-selected Optimization/evaluation/verification steps.
 
@@ -1232,12 +1355,67 @@ class V2OptimizationRuntime:
         """
         if not isinstance(benchmark_time_only, bool):
             raise V2OptimizationError("benchmark_time_only must be a boolean")
-        step_ceiling = 1000 if benchmark_time_only else 100
-        if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= step_ceiling:
-            raise V2OptimizationError(f"max_steps must be an integer from 1 to {step_ceiling}")
+        if benchmark_time_only and deadline_epoch is None:
+            raise V2OptimizationError("Time Only requires its inherited deadline for authority admission fencing")
+        if deadline_epoch is not None:
+            if (isinstance(deadline_epoch, bool) or not isinstance(deadline_epoch, (int, float))
+                    or not math.isfinite(deadline_epoch) or deadline_epoch <= 0):
+                raise V2OptimizationError("deadline_epoch must be a positive finite timestamp")
+            self.graph.set_admission_deadline(self.campaign_id, float(deadline_epoch))
+            self.queue.set_campaign_admission_deadline(self.campaign_id, float(deadline_epoch))
+        step_ceiling = 100 if not benchmark_time_only else None
+        if (max_steps is None and not benchmark_time_only) or (
+            max_steps is not None and (isinstance(max_steps, bool)
+                or not isinstance(max_steps, int) or max_steps < 1
+                or (step_ceiling is not None and max_steps > step_ceiling))
+        ):
+            raise V2OptimizationError("max_steps must be a positive integer outside Time Only")
         steps: list[dict[str, Any]] = []
-        for _ in range(max_steps):
+        while max_steps is None or len(steps) < max_steps:
             plan = self.plan()
+            if ((deadline_epoch is not None and time.time() >= deadline_epoch)
+                    or (deadline_stop_requested is not None and deadline_stop_requested())):
+                if not benchmark_time_only:
+                    raise V2OptimizationError("deadline stop is only supported in Time Only")
+                self.stop(reason="campaign deadline reached")
+                return self._finish_campaign_run({
+                    "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                    "steps_this_call": len(steps), "steps": steps,
+                    "graph_revision": plan.graph_revision,
+                })
+            if promotion_handoff is not None:
+                checkpoint = promotion_handoff()
+                if checkpoint is not None:
+                    if not isinstance(checkpoint, dict):
+                        raise V2OptimizationError("promotion handoff checkpoint is malformed")
+                    handoff_step = {"status": "T2_PROMOTION_HANDOFF",
+                                    "promotion": checkpoint}
+                    steps.append(handoff_step)
+                    return self._finish_campaign_run({
+                        "status": "T2_PROMOTION_HANDOFF",
+                        "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": plan.graph_revision,
+                        "t2_promotion_handoff": checkpoint,
+                    })
+            # A disposition is committed before its graph follow-up. Repair the
+            # second half after a crash only while the inherited deadline lives.
+            if benchmark_time_only and deadline_epoch is not None:
+                try:
+                    self._repair_completed_invalid_optimizer_followups(
+                        deadline_epoch=deadline_epoch,
+                    )
+                    self._repair_unknown_candidate_followups(deadline_epoch=deadline_epoch)
+                except (GraphStoreError, WorkerAdmissionDeadlineError):
+                    if time.time() < deadline_epoch:
+                        raise
+                    self.stop(reason="campaign deadline reached during graph admission")
+                    return self._finish_campaign_run({
+                        "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
+                plan = self.plan()
             if not plan.candidates:
                 if plan.reason in {"ALL_NODES_COMPLETE", "CANDIDATE_ITERATION_LIMIT"}:
                     result = {
@@ -1259,6 +1437,76 @@ class V2OptimizationRuntime:
                     integration_verifier_executor=integration_verifier_executor,
                     worker_id=worker_id,
                 )
+            except EvaluatorDeadlineAdmissionClosed:
+                if not benchmark_time_only or deadline_epoch is None:
+                    raise
+                steps.append({
+                    "status": "EVALUATOR_REFUSED_BEFORE_DISPATCH",
+                    "reason": "INSUFFICIENT_TIME_FOR_APPROVED_DEV_WINDOW_AND_CLEANUP",
+                    "deadline_epoch": deadline_epoch,
+                })
+                if deadline_cleanup_handoff:
+                    self.stop(reason="DEV admission closed; launcher owns deadline finalization")
+                    return self._finish_campaign_run({
+                        "status": "DEADLINE_DRAINING", "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
+                while (remaining := deadline_epoch - time.time()) > 0:
+                    time.sleep(min(remaining, 1.0))
+                self.stop(reason="campaign deadline reached")
+                return self._finish_campaign_run({
+                    "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                    "steps_this_call": len(steps), "steps": steps,
+                    "graph_revision": self.graph.graph_revision(),
+                })
+            except CompletedInvalidOptimizerResponse as exc:
+                if not benchmark_time_only or deadline_epoch is None:
+                    raise
+                if time.time() >= deadline_epoch:
+                    steps.append({
+                        "status": "OPTIMIZER_INVALID_OUTPUT_TERMINAL",
+                        "scoring": False, "job_id": exc.job_id,
+                        "node_id": exc.node_id,
+                        "followup": {"status": "NOT_SCHEDULED", "reason": "DEADLINE_REACHED"},
+                    })
+                    self.stop(reason="completed invalid optimizer response at campaign deadline")
+                    return self._finish_campaign_run({
+                        "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
+                try:
+                    self._repair_completed_invalid_optimizer_followups(
+                        deadline_epoch=deadline_epoch,
+                    )
+                except (GraphStoreError, WorkerAdmissionDeadlineError):
+                    if time.time() < deadline_epoch:
+                        raise
+                    steps.append({
+                        "status": "OPTIMIZER_INVALID_OUTPUT_TERMINAL",
+                        "scoring": False, "job_id": exc.job_id,
+                        "node_id": exc.node_id,
+                        "followup": {"status": "NOT_SCHEDULED", "reason": "DEADLINE_REACHED"},
+                    })
+                    self.stop(reason="campaign deadline reached during invalid-output continuation admission")
+                    return self._finish_campaign_run({
+                        "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
+                followup = next((item for item in self.queue.completed_invalid_optimizer_followup_intents(
+                    self.campaign_id) if item["job_id"] == exc.job_id), None)
+                if followup is None or self.graph.command_response(followup["graph_command_id"]) is None:
+                    raise V2OptimizationError(
+                        "completed invalid optimizer response could not be safely continued"
+                    ) from exc
+                steps.append({
+                    "status": "OPTIMIZER_INVALID_OUTPUT_CONTINUED",
+                    "scoring": False, "job_id": exc.job_id, "node_id": exc.node_id,
+                    "followup": {"status": "SCHEDULED", "node_id": followup["followup_node_id"]},
+                })
+                continue
             except WorkerBudgetError:
                 current = self.plan()
                 return self._finish_campaign_run({
@@ -1266,7 +1514,63 @@ class V2OptimizationRuntime:
                     "steps_this_call": len(steps), "steps": steps,
                     "graph_revision": current.graph_revision,
                 })
+            except OptimizationLifecycleError as exc:
+                unknown = exc.unknown_attempt
+                if not benchmark_time_only or not isinstance(unknown, dict):
+                    raise
+                if deadline_epoch is None or time.time() >= deadline_epoch:
+                    # Preserve UNKNOWN without inventing a deadline or a follow-up.
+                    stop_status = ("DEADLINE_REACHED" if deadline_epoch is not None
+                                   else "UNKNOWN_WITHOUT_INHERITED_DEADLINE")
+                    stop_reason = ("DEADLINE_REACHED" if deadline_epoch is not None
+                                   else "MISSING_INHERITED_DEADLINE")
+                    self.queue.record_unknown_terminal_without_followup(
+                        campaign_id=self.campaign_id,
+                        candidate_node_id=unknown["candidate_node_id"],
+                        candidate_snapshot_id=unknown["candidate_snapshot_id"],
+                        job_id=unknown["job_id"], cleanup_receipt=unknown["cleanup_receipt"],
+                        reason=stop_reason,
+                    )
+                    steps.append({
+                        "status": "EVALUATOR_OUTCOME_UNKNOWN_TERMINAL",
+                        "scoring": False, "candidate_node_id": unknown["candidate_node_id"],
+                        "job_id": unknown["job_id"], "attempt_trace": unknown,
+                        "followup": {"status": "NOT_SCHEDULED", "reason": stop_reason},
+                    })
+                    self.stop(reason="evaluator UNKNOWN; " + stop_reason.lower())
+                    return self._finish_campaign_run({
+                        "status": stop_status, "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
+                followup = self._retire_unknown_and_schedule(
+                    unknown_attempt=unknown, deadline_epoch=deadline_epoch,
+                )
+                steps.append({
+                    "status": "EVALUATOR_OUTCOME_UNKNOWN_RETIRED",
+                    "scoring": False, "candidate_node_id": unknown["candidate_node_id"],
+                    "job_id": unknown["job_id"], "attempt_trace": unknown,
+                    "followup": followup,
+                })
+                continue
+            except GraphStoreError:
+                if deadline_epoch is None or time.time() < deadline_epoch:
+                    raise
+                self.stop(reason="campaign deadline reached during graph admission")
+                return self._finish_campaign_run({
+                    "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                    "steps_this_call": len(steps), "steps": steps,
+                    "graph_revision": self.graph.graph_revision(),
+                })
             except WorkerQueueError as exc:
+                if (deadline_epoch is not None and time.time() >= deadline_epoch
+                        and isinstance(exc, WorkerAdmissionDeadlineError)):
+                    self.stop(reason="campaign deadline reached at worker dispatch admission")
+                    return self._finish_campaign_run({
+                        "status": "DEADLINE_REACHED", "campaign_id": self.campaign_id,
+                        "steps_this_call": len(steps), "steps": steps,
+                        "graph_revision": self.graph.graph_revision(),
+                    })
                 current = self.plan()
                 if current.reason in {"PAUSED", "STOP_REQUESTED"}:
                     return self._finish_campaign_run({
@@ -1297,6 +1601,256 @@ class V2OptimizationRuntime:
             "steps_this_call": len(steps), "steps": steps,
             "graph_revision": current.graph_revision,
         })
+
+    def _retire_unknown_and_schedule(self, *, unknown_attempt: dict[str, Any],
+                                     deadline_epoch: float) -> dict[str, Any]:
+        """Persist non-scoring UNKNOWN and create one fresh task from Champion."""
+        from .champion_promotion import ChampionPromotionService
+
+        if time.time() >= deadline_epoch:
+            raise V2OptimizationError("deadline elapsed before UNKNOWN follow-up scheduling")
+        candidate_node_id = unknown_attempt["candidate_node_id"]
+        snapshot = self.graph.scheduling_snapshot()
+        candidate = next((n for n in snapshot["nodes"] if n["node_id"] == candidate_node_id), None)
+        if candidate is None or not isinstance(candidate.get("payload"), dict):
+            raise V2OptimizationError("UNKNOWN candidate graph node is missing")
+        payload = candidate["payload"]
+        iteration = payload.get("candidate_iteration")
+        if isinstance(iteration, bool) or not isinstance(iteration, int) or iteration < 1:
+            raise V2OptimizationError("UNKNOWN candidate iteration is invalid")
+        spec = self.graph.campaign_spec()
+        if _candidate_iteration_limit_reached(spec.max_candidate_iterations, iteration):
+            raise V2OptimizationError("UNKNOWN attempt exhausted candidate iteration limit")
+        champion = ChampionPromotionService(
+            self.graph.conn, EvaluatorProtocolAuthority(self.graph.conn),
+        ).current()
+        if champion["campaign_id"] != self.campaign_id:
+            raise V2OptimizationError("verified Champion belongs to another campaign")
+        champion_id = champion["snapshot_id"]
+        git_object = _run_git(["-C", str(self.state_root / "s" / self.campaign_id /
+                                           hashlib.sha256(champion_id.encode()).hexdigest()[:16]),
+                              "rev-parse", "--verify", "HEAD^{commit}"], self.state_root).lower()
+        if git_object != champion_id:
+            raise V2OptimizationError("verified Champion Git snapshot is unavailable or mismatched")
+        nodes = {n["node_id"]: n for n in snapshot["nodes"]}
+        parent_id = payload.get("parent_node_id")
+        visited: set[str] = set()
+        task = None
+        while isinstance(parent_id, str) and parent_id not in visited:
+            visited.add(parent_id)
+            ancestor = nodes.get(parent_id)
+            if not ancestor or not isinstance(ancestor.get("payload"), dict):
+                break
+            ap = ancestor["payload"]
+            if isinstance(ap.get("hypothesis_id"), str) and isinstance(ap.get("hypothesis"), str):
+                task = ap
+                break
+            parent_id = ap.get("parent_node_id")
+        if task is None:
+            raise V2OptimizationError("approved Optimization task root is missing")
+        next_iteration = iteration + 1
+        new_node_id = f"optimization-task-{task['hypothesis_id']}-iteration-{next_iteration}-unknown-{unknown_attempt['job_id'][-8:]}"
+        command_id = "retire-unknown-followup:" + _sha256(
+            f"{self.campaign_id}\0{unknown_attempt['job_id']}\0{champion_id}".encode(),
+        )
+        follow_payload = {
+            "source_snapshot_id": champion_id,
+            "hypothesis_id": task["hypothesis_id"], "hypothesis": task["hypothesis"],
+            "evidence_refs": [f"evaluator-attempt://unknown/{unknown_attempt['job_id']}"],
+            "dev_summary": json.dumps({"prior_candidate_snapshot_id": unknown_attempt["candidate_snapshot_id"],
+                "prior_outcome": "UNKNOWN", "scoring": False}, sort_keys=True, separators=(",", ":")),
+            "owner_approved_task": False, "candidate_iteration": next_iteration,
+        }
+        self.queue.record_unknown_candidate_disposition(
+            campaign_id=self.campaign_id, candidate_node_id=candidate_node_id,
+            candidate_snapshot_id=unknown_attempt["candidate_snapshot_id"],
+            job_id=unknown_attempt["job_id"], cleanup_receipt=unknown_attempt["cleanup_receipt"],
+            champion_snapshot_id=champion_id, champion_revision=int(champion["revision"]),
+            followup_node_id=new_node_id, graph_command_id=command_id,
+            followup_payload=follow_payload, deadline_epoch=deadline_epoch,
+            related_jobs=unknown_attempt.get("related_jobs", []),
+        )
+        try:
+            self._repair_unknown_candidate_followups(deadline_epoch=deadline_epoch)
+        except GraphStoreError:
+            if time.time() < deadline_epoch:
+                raise
+        scheduled = self.graph.command_response(command_id) is not None
+        return {"status": "SCHEDULED" if scheduled else "PENDING_DEADLINE_REPAIR",
+                "node_id": new_node_id, "replayed": False}
+
+    def _repair_completed_invalid_optimizer_followups(self, *, deadline_epoch: float) -> None:
+        """Continue only a fully receipted invalid-JSON job, never an uncertain dispatch."""
+        from .champion_promotion import ChampionPromotionError, ChampionPromotionService
+
+        intents = {item["job_id"]: item for item in
+                   self.queue.completed_invalid_optimizer_followup_intents(self.campaign_id)}
+        for durable in self.queue.completed_invalid_optimizer_jobs(self.campaign_id):
+            job_id = durable["job_id"]
+            request = self.queue.get_job(job_id)["request"]
+            failure = durable.get("result")
+            node_id = failure.get("node_id") if isinstance(failure, dict) else None
+            if not isinstance(node_id, str) or request.get("node_id") != node_id:
+                raise V2OptimizationError("completed invalid optimizer job scope is corrupt")
+            graph_command_id = intents.get(job_id, {}).get("graph_command_id")
+            if graph_command_id and self.graph.command_response(graph_command_id) is not None:
+                continue
+            if time.time() >= deadline_epoch:
+                return
+            if job_id not in intents:
+                spec = self.graph.campaign_spec()
+                snapshot = self.graph.scheduling_snapshot()
+                node = next((item for item in snapshot["nodes"]
+                             if item["node_id"] == node_id), None)
+                if (node is None or node["phase"] != "OPTIMIZATION"
+                        or node["status"] != "READY" or not isinstance(node.get("payload"), dict)
+                        or node["payload"].get("candidate_snapshot_id") is not None):
+                    raise V2OptimizationError(
+                        "invalid optimizer response has no side-effect-free READY task to continue"
+                    )
+                payload = node["payload"]
+                iteration = payload.get("candidate_iteration", 1)
+                if (isinstance(iteration, bool) or not isinstance(iteration, int) or iteration < 1
+                        or _candidate_iteration_limit_reached(spec.max_candidate_iterations, iteration)):
+                    raise V2OptimizationError("invalid optimizer response exhausted the iteration limit")
+                hypothesis_id = payload.get("hypothesis_id")
+                hypothesis = payload.get("hypothesis")
+                if not isinstance(hypothesis_id, str) or not hypothesis_id or not isinstance(hypothesis, str):
+                    raise V2OptimizationError("invalid optimizer task lacks its pinned hypothesis")
+                champion_service = ChampionPromotionService(
+                    self.graph.conn, EvaluatorProtocolAuthority(self.graph.conn),
+                )
+                try:
+                    champion = champion_service.current()
+                except ChampionPromotionError:
+                    # A fresh Optimization child has a pinned source snapshot
+                    # before it has any scored candidate, so it may not yet
+                    # have a Champion row. A conclusively settled invalid
+                    # response can continue non-scoring from that exact
+                    # durable source; never seed from a candidate or recover
+                    # a missing pointer when promotion evidence already exists.
+                    history_count = self.graph.conn.execute(
+                        "SELECT COUNT(*) FROM champion_promotion_history",
+                    ).fetchone()[0]
+                    metric_count = self.graph.conn.execute(
+                        "SELECT COUNT(*) FROM champion_metric_state",
+                    ).fetchone()[0]
+                    integration_count = self.graph.conn.execute(
+                        "SELECT COUNT(*) FROM evaluator_integration_receipts",
+                    ).fetchone()[0]
+                    source_snapshot_id = request.get("source_snapshot_id")
+                    if (history_count or metric_count or integration_count
+                            or not isinstance(source_snapshot_id, str)
+                            or len(source_snapshot_id) not in {40, 64}
+                            or any(ch not in "0123456789abcdef" for ch in source_snapshot_id)
+                            or payload.get("source_snapshot_id") != source_snapshot_id):
+                        raise V2OptimizationError(
+                            "completed invalid optimizer response has no safe initial Champion baseline"
+                        )
+                    source_root = (self.state_root / "s" / self.campaign_id /
+                                   hashlib.sha256(source_snapshot_id.encode()).hexdigest()[:16])
+                    if _run_git(
+                            ["-C", str(source_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                            self.state_root).lower() != source_snapshot_id:
+                        raise V2OptimizationError(
+                            "completed invalid optimizer source snapshot is unavailable or mismatched"
+                        )
+                    champion = champion_service.initialize(
+                        campaign_id=self.campaign_id,
+                        source_snapshot_id=source_snapshot_id,
+                    )
+                if champion["campaign_id"] != self.campaign_id:
+                    raise V2OptimizationError("verified Champion belongs to another campaign")
+                champion_id = champion["snapshot_id"]
+                champion_root = (self.state_root / "s" / self.campaign_id /
+                                 hashlib.sha256(champion_id.encode()).hexdigest()[:16])
+                if _run_git(["-C", str(champion_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                            self.state_root).lower() != champion_id:
+                    raise V2OptimizationError("verified Champion Git snapshot is unavailable or mismatched")
+                identity = _sha256(
+                    f"{self.campaign_id}\0{job_id}\0{champion_id}\0{champion['revision']}".encode(),
+                )
+                followup_node_id = "optimization-invalid-followup-" + _sha256(job_id.encode())[:24]
+                command_id = "completed-invalid-followup:" + identity
+                followup_payload = {
+                    "source_snapshot_id": champion_id,
+                    "hypothesis_id": hypothesis_id, "hypothesis": hypothesis,
+                    "evidence_refs": [f"optimizer-response://completed-invalid/{job_id}"],
+                    "dev_summary": json.dumps({
+                        "prior_job_id": job_id,
+                        "prior_outcome": "COMPLETED_INVALID_MODEL_RESPONSE",
+                        "scoring": False,
+                    }, sort_keys=True, separators=(",", ":")),
+                    "owner_approved_task": False,
+                    "candidate_iteration": iteration + 1,
+                }
+                intent = self.queue.record_completed_invalid_optimizer_followup(
+                    campaign_id=self.campaign_id, job_id=job_id, node_id=node_id,
+                    champion_snapshot_id=champion_id,
+                    champion_revision=int(champion["revision"]),
+                    followup_node_id=followup_node_id, graph_command_id=command_id,
+                    followup_payload=followup_payload, deadline_epoch=deadline_epoch,
+                )
+                intents[job_id] = intent
+            intent = intents[job_id]
+            if time.time() >= deadline_epoch:
+                return
+            current = ChampionPromotionService(
+                self.graph.conn, EvaluatorProtocolAuthority(self.graph.conn),
+            ).current()
+            if (current["campaign_id"] != self.campaign_id
+                    or current["snapshot_id"] != intent["champion_snapshot_id"]
+                    or int(current["revision"]) != int(intent["champion_revision"])):
+                raise V2OptimizationError("verified Champion changed before invalid-output follow-up repair")
+            command_id = intent["graph_command_id"]
+            if self.graph.command_response(command_id) is None:
+                self.graph.mutate(MutateGraph(
+                    command_id=command_id, idempotency_key=command_id,
+                    expected_graph_revision=self.graph.graph_revision(),
+                    changes=(
+                        AddNode(type="AddNode", node_id=intent["followup_node_id"],
+                                phase="OPTIMIZATION", payload=intent["followup_payload"]),
+                        AddEdge(type="AddEdge", source_id=intent["followup_node_id"],
+                                target_id=node_id, edge_type="DERIVED_FROM"),
+                    ),
+                ))
+
+    def _repair_unknown_candidate_followups(self, *, deadline_epoch: float) -> None:
+        # Register the same immutable authority fence even when repair is
+        # invoked directly during recovery, before considering any intent.
+        self.graph.set_admission_deadline(self.campaign_id, deadline_epoch)
+        self.queue.set_campaign_admission_deadline(self.campaign_id, deadline_epoch)
+        for disposition in self.queue.candidate_dispositions(self.campaign_id):
+            if self.graph.command_response(disposition["graph_command_id"]) is not None:
+                continue
+            if time.time() >= deadline_epoch:
+                return
+            if hasattr(self.graph, "conn"):
+                from .champion_promotion import ChampionPromotionService
+
+                current = ChampionPromotionService(
+                    self.graph.conn, EvaluatorProtocolAuthority(self.graph.conn),
+                ).current()
+                if (current["campaign_id"] != self.campaign_id
+                        or current["snapshot_id"] != disposition["champion_snapshot_id"]
+                        or int(current["revision"]) != int(disposition["champion_revision"])):
+                    raise V2OptimizationError("verified Champion changed before UNKNOWN follow-up repair")
+            champion_root = (self.state_root / "s" / self.campaign_id /
+                             hashlib.sha256(disposition["champion_snapshot_id"].encode()).hexdigest()[:16])
+            if _run_git(["-C", str(champion_root), "rev-parse", "--verify", "HEAD^{commit}"],
+                        self.state_root).lower() != disposition["champion_snapshot_id"]:
+                raise V2OptimizationError("UNKNOWN follow-up Champion Git snapshot is unavailable")
+            self.graph.mutate(MutateGraph(
+                command_id=disposition["graph_command_id"],
+                idempotency_key=disposition["graph_command_id"],
+                expected_graph_revision=self.graph.graph_revision(),
+                changes=(
+                    AddNode(type="AddNode", node_id=disposition["followup_node_id"],
+                            phase="OPTIMIZATION", payload=disposition["followup_payload"]),
+                    AddEdge(type="AddEdge", source_id=disposition["followup_node_id"],
+                            target_id=disposition["candidate_node_id"], edge_type="DERIVED_FROM"),
+                ),
+            ))
 
     def _finalize_holdout(self, *, worker_id: str) -> dict[str, Any]:
         """Run trusted HOLDOUT once the scheduler has completed every node.
@@ -1402,7 +1956,14 @@ class V2OptimizationRuntime:
             ).current()
         except ChampionPromotionError:
             champion_report = None
+        current_champion = champion_report
+        if result["status"] == "DEADLINE_FINALIZED":
+            champion_report = self._best_verified_dev_promotion()
+            if champion_report is None:
+                result["status"] = "DEADLINE_NO_VERIFIED_CHAMPION"
         baseline_candidate_delta = self._build_baseline_candidate_delta(champion_report)
+        if result["status"] == "DEADLINE_FINALIZED" and baseline_candidate_delta.get("status") != "VERIFIED":
+            raise V2OptimizationError("deadline-selected promotion lacks verified DEV comparison")
         evaluation_receipts = []
         for row in self.graph.conn.execute(
             "SELECT receipt_digest,candidate_snapshot_id,receipt_json "
@@ -1437,8 +1998,12 @@ class V2OptimizationRuntime:
             "baseline_candidate_delta": baseline_candidate_delta,
             "integration_evidence": integration_evidence,
             "provider_calls": provider_calls,
+            "terminal_unknown_attempts": self.queue.candidate_dispositions(self.campaign_id),
             "parent": spec.parent.model_dump(mode="json") if spec.parent else None,
             "champion": champion_report,
+            **({"current_champion": current_champion,
+                "selection_policy": "BEST_VERIFIED_PUBLIC_DEV_PROMOTION"}
+               if result["status"].startswith("DEADLINE_") else {}),
             "verification": [step for step in result.get("steps", [])
                              if str(step.get("status", "")).startswith("INDEPENDENT_VERIFICATION_")],
             "limitations": [
@@ -1620,6 +2185,63 @@ class V2OptimizationRuntime:
         return {**result, "report_path": str(target),
                 "report_markdown_path": str(markdown_target)}
 
+    def _best_verified_dev_promotion(self) -> dict[str, Any] | None:
+        """Rank only durable promoted PASS candidates, without new evaluation.
+
+        The integration policy compares with the original baseline. The most
+        recent promotion is therefore not necessarily the best measured one.
+        """
+        from .trusted_evaluator import EvaluatorRunReceiptV1
+
+        spec = self.graph.campaign_spec()
+        authority = EvaluatorProtocolAuthority(self.graph.conn)
+        proposal, _ = authority.approved_protocol(spec.evaluation.approval_digest)
+        protocol = proposal.protocol
+        if spec.benchmark_integration_tier != "dev" or tuple(t.tier for t in protocol.tiers) != ("dev",):
+            raise V2OptimizationError("deadline selection requires frozen DEV-only scope")
+        rows = self.graph.conn.execute(
+            "SELECT h.revision,h.promoted_snapshot_id,h.integration_receipt_digest,"
+            "e.candidate_run_receipt_digest,e.baseline_run_receipt_digest "
+            "FROM champion_promotion_history h JOIN evaluator_integration_receipts v "
+            "ON v.receipt_digest=h.integration_receipt_digest AND v.campaign_id=h.campaign_id "
+            "AND v.candidate_snapshot_id=h.promoted_snapshot_id AND v.decision='PASS' "
+            "JOIN evaluator_integration_evidence e ON e.evidence_digest=v.core_evidence_digest "
+            "WHERE h.campaign_id=? ORDER BY h.revision", (self.campaign_id,),
+        ).fetchall()
+        best = None
+        best_rank = None
+        for revision, candidate, integration_digest, candidate_digest, baseline_digest in rows:
+            authority.require_integration_decision(
+                integration_digest, decision="PASS", campaign_id=self.campaign_id,
+                approval_digest=spec.evaluation.approval_digest, spec_hash=spec.approved_hash(),
+                source_snapshot_id=protocol.source_snapshot_id,
+                protocol_digest=protocol.content_digest(), candidate_snapshot_id=candidate,
+            )
+            receipt = authority.require_run_receipt(
+                candidate_digest, campaign_id=self.campaign_id, spec_hash=spec.approved_hash(),
+                approval_digest=spec.evaluation.approval_digest,
+                protocol_digest=protocol.content_digest(), candidate_snapshot_id=candidate,
+            )
+            baseline = authority.require_run_receipt(
+                baseline_digest, campaign_id=self.campaign_id, spec_hash=spec.approved_hash(),
+                approval_digest=spec.evaluation.approval_digest,
+                protocol_digest=protocol.content_digest(), candidate_snapshot_id=protocol.source_snapshot_id,
+            )
+            if (not isinstance(receipt, EvaluatorRunReceiptV1) or receipt.tier != "dev"
+                    or baseline.tier != "dev"
+                    or receipt.tier_manifest_sha256 != baseline.tier_manifest_sha256
+                    or receipt.case_count != baseline.case_count):
+                raise V2OptimizationError("deadline promotion has inconsistent DEV scope")
+            metric = self.trusted_evaluator.public_dev_metric_summary(receipt)
+            rank = metric["value"] if protocol.direction == "MAXIMIZE" else -metric["value"]
+            if best_rank is None or rank > best_rank:
+                best_rank = rank
+                best = {"campaign_id": self.campaign_id, "snapshot_id": candidate,
+                        "revision": revision, "candidate_run_receipt_digest": candidate_digest,
+                        "baseline_run_receipt_digest": baseline_digest,
+                        "integration_receipt_digest": integration_digest}
+        return best
+
     def _build_baseline_candidate_delta(self, champion_report: dict[str, Any] | None) -> dict[str, Any]:
         """Build an owner-only comparison using the frozen integration tier."""
         spec = self.graph.campaign_spec()
@@ -1658,9 +2280,13 @@ class V2OptimizationRuntime:
             if receipt.tier == integration_tier:
                 receipts.append(receipt)
         baseline = next((item for item in reversed(receipts)
-                         if item.candidate_snapshot_id == protocol.source_snapshot_id), None)
+                         if item.candidate_snapshot_id == protocol.source_snapshot_id
+                         and (not champion_report.get("baseline_run_receipt_digest")
+                              or item.receipt_digest == champion_report["baseline_run_receipt_digest"])), None)
         candidate = next((item for item in reversed(receipts)
-                          if item.candidate_snapshot_id == champion_id), None)
+                          if item.candidate_snapshot_id == champion_id
+                          and (not champion_report.get("candidate_run_receipt_digest")
+                               or item.receipt_digest == champion_report["candidate_run_receipt_digest"])), None)
         if baseline is None or candidate is None:
             missing = []
             if baseline is None:

@@ -18,7 +18,13 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .public_devkit import PublicDevkitError, _run_bounded_container, _stop_container
+from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
+
+from .optimization_runner import DEV_CLEANUP_RESERVE_SECONDS
+from .public_devkit import (
+    PublicDevkitDispatchExpired, PublicDevkitError, PublicDevkitTimeoutError,
+    _run_bounded_container, _stop_container,
+)
 
 
 _IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -33,7 +39,6 @@ _SUMMARY = re.compile(
     r"= (?P<total>[0-9]+) episodes$"
 )
 _MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
-_CLEANUP_RESERVE_SECONDS = 25
 
 
 class PublicSOPCCError(RuntimeError):
@@ -51,6 +56,7 @@ def run_public_sopcc_dev(
     episodes_per_instance: int = 4,
     workers: int = 1,
     docker_binary: str = "docker",
+    cleanup_reserve_seconds: int = DEV_CLEANUP_RESERVE_SECONDS,
 ) -> dict[str, Any]:
     """Evaluate a SOPCC ``policy.py`` with the task's public DEV harness.
 
@@ -65,6 +71,10 @@ def run_public_sopcc_dev(
     if (isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, int)
             or not 1 <= timeout_seconds <= 3600):
         raise PublicSOPCCError("public SOPCC DEV timeout must be between 1 and 3600 seconds")
+    if (isinstance(cleanup_reserve_seconds, bool)
+            or not isinstance(cleanup_reserve_seconds, int)
+            or not 0 <= cleanup_reserve_seconds <= DEV_CLEANUP_RESERVE_SECONDS):
+        raise PublicSOPCCError("cleanup reserve must be between 0 and 25 seconds")
     if (not isinstance(draws, tuple) or not draws or len(draws) > 4
             or any(type(draw) is not int or not 0 <= draw <= 3 for draw in draws)
             or len(set(draws)) != len(draws)):
@@ -78,7 +88,7 @@ def run_public_sopcc_dev(
 
     started = time.monotonic()
     callback_deadline = started + timeout_seconds
-    execution_deadline = callback_deadline - _CLEANUP_RESERVE_SECONDS
+    execution_deadline = callback_deadline - cleanup_reserve_seconds
     inspection_budget = execution_deadline - time.monotonic()
     if inspection_budget < 1:
         raise PublicSOPCCError("public SOPCC DEV timeout cannot fund bounded cleanup")
@@ -87,13 +97,14 @@ def run_public_sopcc_dev(
             [docker_binary, "image", "inspect", "--format", "{{.Id}}", image],
             capture_output=True, text=True, timeout=min(20, inspection_budget), check=False,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT") from None
+    except OSError:
         raise PublicSOPCCError("could not inspect pinned public SOPCC DEV image") from None
     if inspected.returncode != 0 or inspected.stdout.strip() != expected_image_id:
         raise PublicSOPCCError("public SOPCC DEV image ID differs from the protocol pin")
 
-    left = execution_deadline - time.monotonic()
-    if left < 1:
+    if time.monotonic() >= execution_deadline:
         raise PublicSOPCCError("public SOPCC DEV budget expired during image verification")
     try:
         with tempfile.TemporaryDirectory(prefix="bananloop-are-sopcc-") as temp_name:
@@ -117,7 +128,7 @@ def run_public_sopcc_dev(
             ]
             stdout = _run_bounded_container(
                 argv, docker_binary=docker_binary, container_name=name,
-                timeout_seconds=max(1, int(left)),
+                execution_deadline=execution_deadline,
             )
             if time.monotonic() > execution_deadline:
                 raise PublicSOPCCError("public SOPCC DEV execution exceeded its bounded work deadline")
@@ -152,6 +163,10 @@ def run_public_sopcc_dev(
             return result
     except OSError:
         raise PublicSOPCCError("could not prepare isolated public SOPCC DEV candidate") from None
+    except PublicDevkitDispatchExpired:
+        raise
+    except PublicDevkitTimeoutError:
+        raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT") from None
     except PublicDevkitError as exc:
         raise PublicSOPCCError(str(exc)) from None
 

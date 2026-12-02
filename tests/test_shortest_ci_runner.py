@@ -12,7 +12,9 @@ from benchmarks.autoresearchexam.public_shortest_ci_dev import (
 )
 from benchmarks.autoresearchexam.shortest_ci_runner import (
     AREPublicShortestCIEvaluatorRunner,
+    require_shortest_ci_full_panel_budget,
 )
+from bananloop.trusted_evaluator import TrustedEvaluatorError
 
 
 def test_shortest_ci_protocol_uses_task_raw_lower_is_better_metric():
@@ -40,6 +42,26 @@ def test_shortest_ci_protocol_uses_task_raw_lower_is_better_metric():
     assert dev["public_metric_direction"] == "MINIMIZE"
     assert "coverage is below 0.88" in dev["measurement"]
     assert "higher-is-better" not in validation["measurement"]
+
+
+def test_shortest_ci_full_panel_budget_rejects_600_seconds_and_short_timeouts():
+    import pytest
+
+    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
+        require_shortest_ci_full_panel_budget(
+            available_seconds=600, evaluator_timeout_seconds=1799,
+        )
+    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
+        require_shortest_ci_full_panel_budget(
+            available_seconds=1800, evaluator_timeout_seconds=1200,
+        )
+    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
+        require_shortest_ci_full_panel_budget(
+            available_seconds=1536, evaluator_timeout_seconds=1536,
+        )
+    require_shortest_ci_full_panel_budget(
+        available_seconds=1537, evaluator_timeout_seconds=1537,
+    )
 
 
 def test_shortest_ci_fixture_pins_task_toml_and_public_docker_inputs():

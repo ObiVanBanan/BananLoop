@@ -12,6 +12,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+pytestmark = pytest.mark.usefixtures("offline_lease_supervision")
+
 from bananloop.budget_ledger import BudgetLedger
 from bananloop.contracts import ExplorationCampaignSpecV2
 from bananloop.exploration import EvidenceAdapterError

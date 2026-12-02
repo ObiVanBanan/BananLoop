@@ -64,14 +64,19 @@ def require_frozen_optimization_child(config: Mapping[str, Any]) -> Optimization
         # Harbor job to pin that effective cap explicitly instead of treating
         # `None` as an unbounded series.
         if benchmark_time_only:
+            finite_caps = (
+                spec.budget.max_agent_calls,
+                spec.budget.max_evaluator_calls,
+                spec.budget.max_experiments,
+                spec.budget.max_attempts,
+            )
             if (spec.max_candidate_iterations is not None
                     or not 1 <= spec.budget.deadline_seconds <= 3600
-                    or spec.budget.max_agent_calls > 1000
-                    or spec.budget.max_evaluator_calls > 1000
-                    or spec.budget.max_experiments > 1000
-                    or spec.budget.max_attempts > 1000
-                    or spec.budget.max_agent_calls < 2
-                    or spec.budget.max_experiments < 1):
+                    or any(value is not None and value > 1000 for value in finite_caps)
+                    or (spec.budget.max_agent_calls is not None
+                        and spec.budget.max_agent_calls < 2)
+                    or (spec.budget.max_experiments is not None
+                        and spec.budget.max_experiments < 1)):
                 raise ValueError("frozen BananLoop child differs from time-only technical ceilings")
         else:
             frozen_candidate_cap = (
