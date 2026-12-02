@@ -120,7 +120,9 @@ def test_t2_post_send_fault_keeps_unknown_usage_and_receipt_bound_champion(tmp_p
     """Deterministic transport/queue contract test; this makes no live request."""
     import http.client
     import json
+    import os
     import socket
+    from pathlib import Path
 
     from bananloop.budget_ledger import BudgetLedger
     from bananloop.chatgpt_responses import ChatGPTPlanOptimizer
@@ -247,7 +249,14 @@ def test_t2_post_send_fault_keeps_unknown_usage_and_receipt_bound_champion(tmp_p
     encoded = boundary.read_text(encoding="utf-8")
     assert "credential-marker-must-not-be-recorded" not in encoded
     assert "request-body-marker" not in encoded
-    assert boundary.stat().st_mode & 0o777 == 0o600
+    if os.name == "nt":
+        # CI verifies the protected basetemp DACL; when configured, keep this
+        # artifact under that tree without requiring the CI variable locally.
+        private_root = os.environ.get("BANANLOOP_TEST_BASETEMP")
+        if private_root:
+            assert boundary.resolve().is_relative_to(Path(private_root).resolve())
+    else:
+        assert boundary.stat().st_mode & 0o777 == 0o600
 
 
 def test_stale_expected_champion_conflicts_without_overwriting_winner(tmp_path):
