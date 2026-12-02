@@ -184,3 +184,20 @@ def test_newton_adapter_rejects_mismatched_evaluator_wall_timeout(tmp_path, monk
     )
     with pytest.raises(nr.TrustedEvaluatorError, match="wall timeout must be exactly 120"):
         captured["evaluate_dev"](b"candidate", 90)
+
+
+def test_newton_public_instruction_aligns_failure_and_reward_contract():
+    import hashlib
+    from benchmarks.autoresearchexam import public_sketched_newton_dev as dev
+
+    instruction_path = (
+        Path(__file__).parents[1] / "benchmarks/autoresearchexam/public-task-material/selected"
+        / "sketched-newton-cov-estimator/instruction.md"
+    )
+    instruction = instruction_path.read_bytes()
+    text = instruction.decode("utf-8")
+    assert hashlib.sha256(instruction).hexdigest() == dev.INSTRUCTION_SHA256
+    assert "does not produce a numeric task error or score" in text
+    assert "scoreless `UNKNOWN`" in text
+    assert "no automatic" in text and "no inferred numeric penalty" in text
+    assert "`task_score = -task_error`" in text
