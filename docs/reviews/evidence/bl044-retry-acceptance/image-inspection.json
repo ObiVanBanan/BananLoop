@@ -1,0 +1,94 @@
+{
+  "independent": {
+    "base_image": "public.ecr.aws/docker/library/python:3.13-slim-bookworm@sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb",
+    "config": {
+      "Env": [
+        "PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+        "PYTHON_VERSION=3.13.12",
+        "PYTHON_SHA256=2a84cd31dd8d8ea8aaff75de66fc1b4b0127dd5799aa50a64ae9a313885b4593",
+        "DEBIAN_FRONTEND=noninteractive",
+        "PYTHONHASHSEED=0",
+        "PIP_NO_CACHE_DIR=1",
+        "PIP_DISABLE_PIP_VERSION_CHECK=1",
+        "OMP_NUM_THREADS=1",
+        "MKL_NUM_THREADS=1",
+        "OPENBLAS_NUM_THREADS=1",
+        "HF_HUB_OFFLINE=1",
+        "TRANSFORMERS_OFFLINE=1"
+      ],
+      "User": "agent",
+      "WorkingDir": "/app"
+    },
+    "created": "2026-12-05T01:12:44.447073858+05:00",
+    "id": "sha256:4b118cf7d970959e452f4e81608beeaaa6b69b95ede6fe62801a2904ab87e44b",
+    "repo_digests": [
+      "bl044-sopcc-retry-public-20261205@sha256:4b118cf7d970959e452f4e81608beeaaa6b69b95ede6fe62801a2904ab87e44b"
+    ],
+    "rootfs_layers": [
+      "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+      "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+      "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+      "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+      "sha256:9d406972f0c55dee24343139d7c9afad67bed540830610d9b606ef2047155a6e",
+      "sha256:da69ba651d332c110a9e988ce22f73c78c1c5413f611e069750415461db92c75",
+      "sha256:64a4cacb9652fd517e69501486648d17410d3185b91c8d22c877e6fb7684231a",
+      "sha256:54b9cd8b1748af4b4ef930c2ca53a9385e0fe3b9cc57e36c5cda5622534a50dc",
+      "sha256:e2107f74f9adfd00f23df7f6a1eba0caafd4d4ffea282e0b8d530cce3c363ac9",
+      "sha256:3a14a3bd300826c9a39fe76283ad944374881f3443927537c73e37b61830808a",
+      "sha256:54bca21eab0211e8bba3559a2e33210467ce0c2553c89b4b13a0ffdbddc1d8ef",
+      "sha256:d5015c9b1c300e01cdc42c1b9cdb3f673e1a8fe219b23d4bc0abc67bf295988f",
+      "sha256:a54fb1d58f67cba3e3cb400b4748b0ccfa9acb3e69a04a71b17e4ad95d730fcd"
+    ],
+    "size_bytes": 1806137851,
+    "source_to_image_runner_path": "/app/harness/runner.py",
+    "source_to_image_runner_sha256": "cda09e8181f900677a17f6525402a4e6c4841734484abbaa845b8267b9eee5b7",
+    "tag": "bl044-sopcc-retry-public-20261205:independent"
+  },
+  "primary": {
+    "base_image": "public.ecr.aws/docker/library/python:3.13-slim-bookworm@sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb",
+    "config": {
+      "Env": [
+        "PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+        "PYTHON_VERSION=3.13.12",
+        "PYTHON_SHA256=2a84cd31dd8d8ea8aaff75de66fc1b4b0127dd5799aa50a64ae9a313885b4593",
+        "DEBIAN_FRONTEND=noninteractive",
+        "PYTHONHASHSEED=0",
+        "PIP_NO_CACHE_DIR=1",
+        "PIP_DISABLE_PIP_VERSION_CHECK=1",
+        "OMP_NUM_THREADS=1",
+        "MKL_NUM_THREADS=1",
+        "OPENBLAS_NUM_THREADS=1",
+        "HF_HUB_OFFLINE=1",
+        "TRANSFORMERS_OFFLINE=1"
+      ],
+      "User": "agent",
+      "WorkingDir": "/app"
+    },
+    "created": "2026-12-05T00:19:57.027990721+05:00",
+    "id": "sha256:5d6897c00d4c7333f4dc622694d7d805edc4b350d83c9415d3e76341bcd176f6",
+    "repo_digests": [
+      "bl044-sopcc-retry-public-20261205@sha256:5d6897c00d4c7333f4dc622694d7d805edc4b350d83c9415d3e76341bcd176f6"
+    ],
+    "rootfs_layers": [
+      "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+      "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+      "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+      "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+      "sha256:1d37fd0e843506b9d3ec5331707159fad224cbe170995f18cebaa2bff7fb4d9c",
+      "sha256:e366691f14de11246661890c06e5c7996cbb42b0038a439235195ac2135eb392",
+      "sha256:529db7aa74f2f9d38fe03dc18bcf3d912f5127c2f354f5092bebbc924a7fad62",
+      "sha256:859499fd255789eefea44f314bc1cb4f703e5225d6cdbf4dfb342b4f806726cf",
+      "sha256:1fcacddb1bc3327415e02d81cff2567773e988cad78f62d4863b442a338b76e1",
+      "sha256:9e9a241379aa73b9991acd20b37dc2b047fb265e2ea10014036b2e4dece8750d",
+      "sha256:f6c57024de246b9e89abee801208d12f89f33d81d7203057bb07f9b10b30f406",
+      "sha256:663340956456f37e1227ef08e00308e1ba43567dc9bdf512c3b46894e1ff3c53",
+      "sha256:1dc73ea4520ec4c096a41cbf4f2a8158633cd352414eb01914f577a34ffb2906"
+    ],
+    "size_bytes": 1806259551,
+    "source_to_image_runner_path": "/app/harness/runner.py",
+    "source_to_image_runner_sha256": "cda09e8181f900677a17f6525402a4e6c4841734484abbaa845b8267b9eee5b7",
+    "tag": "bl044-sopcc-retry-public-20261205:primary"
+  }
+}
