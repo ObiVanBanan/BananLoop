@@ -50,3 +50,8 @@ The prior `4880e08` CI evidence and source-PR ancestry map do not certify the ne
 ## Local acceptance delta · 2026-12-05
 
 The local integration adds `v2 optimize --resume`, updates RPDI13 acceptance to resume a durably paused campaign through a fresh CLI invocation, fences Champion promotion against stale campaign-control revisions, and commits the source metric anchor before the promotion transaction. Regression tests verify that PAUSED→RUNNING revision changes reject a stale promotion and that a failed promotion transaction leaves the source Champion and metric anchor intact. Offline verification passed for the focused Champion, RPDI13, v2 runtime, CLI, and Titanic terminal-holdout suites; `uv run ruff check .` passed. The full offline pytest rerun completed at 100% without failures. Exact-SHA CI remains pending; no live provider call was made in the offline runs.
+
+
+## Single opt-in live attempt · 2026-12-05
+
+On committed code SHA `627e4c67313e4104e584cb4fd0dca30f02893658`, the only authorized live test invocation was `BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION=1 uv run pytest -q tests/test_rpdi13_integrated_acceptance.py -k real-bwrap`. It did not pass and is not acceptance evidence: the parent Exploration protocol gate returned `REJECT` (`PROTOCOL_REJECTED`) before the Optimization resume scenario began. The report shows four completed SIWC requests (three Researcher and one Independent Verifier); no child optimizer or holdout call occurred. The failing synthetic test's temporary campaign/repository artifacts were removed. No retry was made.
