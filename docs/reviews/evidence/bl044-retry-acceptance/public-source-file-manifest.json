@@ -1,0 +1,142 @@
+{
+  "files": {
+    "README.md": {
+      "sha256": "07c2b52159c0036be5c7229dd86fecc09c8a6c7216b5e41f5e9df65002980a20",
+      "size": 1173
+    },
+    "environment/.dockerignore": {
+      "sha256": "172c9772dd4171f99e71b3648c2da214e5e24c74d8b8166159cddfca1acb64bb",
+      "size": 15
+    },
+    "environment/Dockerfile": {
+      "sha256": "178ddfa84b1e4f63c214322eab4595e0966e4fdfca0138d95183f7b46dcf4cac",
+      "size": 2046
+    },
+    "environment/app/harness/__pycache__/runner.cpython-314.pyc": {
+      "sha256": "38c0959eb9e9205ad65d9e4c30e4433493cd57dec2e6a5d12e7e0defa4f0bd60",
+      "size": 33267
+    },
+    "environment/app/harness/__pycache__/sopcc.cpython-314.pyc": {
+      "sha256": "3d42fba0cfdc68ba7972a70958fa30f39fdf32779b381b75e7cda6514282403a",
+      "size": 12088
+    },
+    "environment/app/harness/baseline_policy.py": {
+      "sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+      "size": 830
+    },
+    "environment/app/harness/dev_eval.py": {
+      "sha256": "ddda42b94ad01bf2c63b563a16e5b51cd5e0c2a445bf6527a0d954dd7984f10a",
+      "size": 3978
+    },
+    "environment/app/harness/policy_worker.py": {
+      "sha256": "c5a3171bbc2c7bd661639ae4f678286fef8dda75bb58248ecbca9cb7f5885375",
+      "size": 4694
+    },
+    "environment/app/harness/runner.py": {
+      "patched_sha256": "cda09e8181f900677a17f6525402a4e6c4841734484abbaa845b8267b9eee5b7",
+      "sha256": "ebaa669d4c23137cb50cb656e361e7c22c6fc8aa9e40513d9471559d88ad7b70",
+      "size": 18552
+    },
+    "environment/app/harness/sopcc.py": {
+      "sha256": "2272ff4cfe0231321afde43eda0b54e9a532dc0f99966c2e46445cedeab0cca1",
+      "size": 7121
+    },
+    "environment/are-grader-ctx/Dockerfile": {
+      "sha256": "a58910f6359224833bf55cad114f6811b49288d4c12e452019dacbb4f8a5f0ff",
+      "size": 1110
+    },
+    "environment/are-grader-ctx/Dockerfile.are": {
+      "sha256": "8ba70e7f1ca4d4d1cd942cb84836d9c0ee3696e6f5b5ef681e907ec58e47eb47",
+      "size": 2150
+    },
+    "environment/are-grader-ctx/are/drain.py": {
+      "sha256": "8cab083af9c04f77cb969371c49009ce85610b9f68ac18fda4758d5e6d05fa7d",
+      "size": 856
+    },
+    "environment/are-grader-ctx/are/server.py": {
+      "sha256": "d916612575bd7d22a13f3ec188235151f6911a2675bd7feea5018f6c51db2f51",
+      "size": 21013
+    },
+    "environment/are-grader-ctx/compute_reward.py": {
+      "sha256": "9310c1b029fd9cd2163157019f9e8f3efa0551e2173ab94f2ff340c68ea42440",
+      "size": 608
+    },
+    "environment/are-grader-ctx/grader_core.py": {
+      "sha256": "27dcdd44b771a3f5c643b86c4aa409e95c8df82cb2ba9369b7550591b6dfe30c",
+      "size": 1422
+    },
+    "environment/are-grader-ctx/hidden_data/final/panel.npz": {
+      "sha256": "b034f0a99b9a9f72228a791c6216acbf68dc22dc33fc3f6d4ededd34f0330a7f",
+      "size": 605757
+    },
+    "environment/are-grader-ctx/hidden_data/intermediate/panel.npz": {
+      "sha256": "c457412f004826b4404e915b5b81e17400cef99f395d5bb76241ea770f2aaeb4",
+      "size": 605708
+    },
+    "environment/are-grader-ctx/intermediate.sh": {
+      "sha256": "a8717f7f630cce9eb7e14dd98b30e4a9fa44ccde284b09d6176cfa1bcc885e2b",
+      "size": 626
+    },
+    "environment/are-grader-ctx/policy_worker.py": {
+      "sha256": "c5a3171bbc2c7bd661639ae4f678286fef8dda75bb58248ecbca9cb7f5885375",
+      "size": 4694
+    },
+    "environment/are-grader-ctx/requirements-verifier.txt": {
+      "sha256": "77fb04dcd8bbe26cd5f7b478242fbc09889052d095facd2478b0fe8ee1732915",
+      "size": 38
+    },
+    "environment/are-grader-ctx/requirements.txt": {
+      "sha256": "1d4af681c1ad7863590ef9d9df65d871ba636f05699c481e3698caf4fbc958e7",
+      "size": 136
+    },
+    "environment/are-grader-ctx/runner.py": {
+      "sha256": "ebaa669d4c23137cb50cb656e361e7c22c6fc8aa9e40513d9471559d88ad7b70",
+      "size": 18552
+    },
+    "environment/are-grader-ctx/sopcc.py": {
+      "sha256": "2272ff4cfe0231321afde43eda0b54e9a532dc0f99966c2e46445cedeab0cca1",
+      "size": 7121
+    },
+    "environment/are-grader-ctx/test.sh": {
+      "sha256": "e3bf5713c50815f8765c43c0e482f501abe95ce4a21f8c1db07ffa802314b652",
+      "size": 620
+    },
+    "environment/are-grader-ctx/test_state.py": {
+      "sha256": "a6ed1bfacdc8224236e4827abd88cd12b43877463210a631d11768564f8af99c",
+      "size": 8366
+    },
+    "environment/docker-compose.yaml": {
+      "sha256": "c53c4153afdf5ef327bd7c65af68c0cd67d478f2a3fe1385074f58b6858ae499",
+      "size": 1867
+    },
+    "environment/requirements.txt": {
+      "sha256": "1d4af681c1ad7863590ef9d9df65d871ba636f05699c481e3698caf4fbc958e7",
+      "size": 136
+    },
+    "hints/hint.md": {
+      "sha256": "733c88239463673b452babe497329689da567611cb9597e0aff316934522ad8f",
+      "size": 508
+    },
+    "instruction.md": {
+      "sha256": "6eeb6a3162149487c9ef7ab1607657dceaefec2ac3154432a1e2da520c65dc07",
+      "size": 6977
+    },
+    "task.toml": {
+      "sha256": "b3f895a3e518fd6fb6c738fe663b7d95a2265d66373b9509431b34665861f071",
+      "size": 1289
+    },
+    "tests/Dockerfile": {
+      "sha256": "91aca3ad14e59d7af976df2829ca6d8228f45cca22b2a92bbb2cd4506d9d491a",
+      "size": 37
+    },
+    "tests/finalize.py": {
+      "sha256": "0ec4d18792cf380101e8644d1fd8f389aa69d7dfdcfe55a6ccd4ccf5490732f3",
+      "size": 2381
+    },
+    "tests/test.sh": {
+      "sha256": "6790fd72c9f753023d2d966401e955965473b4573c3611d660488cbab8b429e1",
+      "size": 39
+    }
+  },
+  "source_revision": "23c0d92e11af1dea821f972b5f0a739060958002"
+}
