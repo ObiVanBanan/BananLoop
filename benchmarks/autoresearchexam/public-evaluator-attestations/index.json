@@ -64,9 +64,9 @@
       "task_version": "1.1.0"
     },
     {
-      "bytes": 2088,
+      "bytes": 2863,
       "path": "benchmarks/autoresearchexam/public-evaluator-attestations/sopcc-online-chance-constrained-policy.json",
-      "sha256": "e40c44bfd2bb49033edf21a964c6454476716eda3c8d036aff1c149889be3aba",
+      "sha256": "1de83dc5b473292ad10ab38235bce045845c8811537c2497c252aa53db75cd25",
       "task_id": "sopcc-online-chance-constrained-policy",
       "task_version": "1.1.0"
     }

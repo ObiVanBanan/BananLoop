@@ -1,6 +1,6 @@
 {
   "schema": "public-evaluator-attestation-v1",
-  "summary": "The pinned AutoResearchExam v1.1 task source documents that the public grader endpoint returns the public validation score, while the separate private test grader is not accessible to the agent and does not return its score. The published SOPCC instruction identifies the public development panel and its reward/failure semantics. This supports treating the MCP result as externally trusted public validation; it does not cryptographically audit the server implementation or prove live split enforcement.",
+  "summary": "The pinned AutoResearchExam v1.1 task source documents that the public grader endpoint returns the public validation score, while the separate private test grader is not accessible to the agent and does not return its score. The published SOPCC instruction identifies the public development panel and its reward/failure semantics. This supports treating the MCP result as externally trusted public validation; it does not cryptographically audit the server implementation or prove live split enforcement. Local build evidence confirms two independent no-cache builds of the public task context with the reviewed retry runner patch; it does not independently approve the protocol or audit the grader implementation.",
   "scope": {
     "task_source_revision": "23c0d92e11af1dea821f972b5f0a739060958002",
     "task_id": "sopcc-online-chance-constrained-policy",
@@ -25,11 +25,21 @@
   "local_evidence": {
     "mcp_contract": "sopcc-public-mcp-contract.json",
     "task_selection": "task-selection.json",
-    "image_build_provenance": {
+    "prior_image_build_provenance": {
       "path": "docs/reviews/evidence/bl044-sopcc-image-provenance-20261202.json",
       "sha256": "3a6d8d66446334b0c275f7abb3998ca8a822b20aecdd618424e896c5eeb28b65",
       "image_id": "sha256:c871680485b254bedd50de93d2e300a383d13b441536f8b78f8d012f16ebe878",
       "manifest_sha256": "54191a60bd1b5568b9ecfa8c1818ba437149b59001ad7067fdd40b67d0bf112f"
+    },
+    "image_build_provenance": {
+      "path": "docs/reviews/evidence/bl044-sopcc-public-build-20261205/patched-build-provenance.json",
+      "sha256": "73fabf75b16b9fd8fb5694c2ec61767ca94a086809630e3087d1c7ba926e1230",
+      "image_id": "sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3f4b",
+      "image_tag": "bananloop-are-sopcc-public-dev:2026-12-05-retry",
+      "oci_manifest_sha256": "bfc289513b7b4da0586a6e2acea4f334e30178c3cf7b186a642fc6b3b2fecb3f",
+      "public_retry_input_manifest_sha256": "6d1770e526ee3a8666b9a16aee2e87bb8dbc5e51c1776d150bd79c98ae948291",
+      "source_revision": "23c0d92e11af1dea821f972b5f0a739060958002",
+      "runner_track": "public source with local reviewed retry patch; separate from upstream runner"
     }
   }
 }

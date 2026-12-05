@@ -1,0 +1,25 @@
+{
+  "ai_judge_started": false,
+  "blockers": [],
+  "catalogue_file_sha256": "611a48446317cd0b240b76eaecffc6b0673f4ca771b0a0a2c4f1a752a10a4c8c",
+  "catalogue_sha256": "37c224cbe9aaa251d0f9a18f980a91ae4d2a4836bc1d7efdef8e18a20f46376f",
+  "eligible_task_count": 12,
+  "harbor_started": false,
+  "harbor_version": "0.25.0",
+  "implementation_gates": {
+    "24_arm_result_archiver": true,
+    "bananloop_full_backend": true,
+    "benchmark_bound_pivot_authorizer": true,
+    "codex_direct_backend": true,
+    "codex_final_artifact_export": true,
+    "inherited_deadline_public_grader": true
+  },
+  "live_models_started": false,
+  "no_gate_bypass": true,
+  "previous_blocked_run_preserved": "offline-preflight-after-pins.json",
+  "runtime_descriptor_set": "12 JSON descriptors copied from /tmp/bl044-newton-repin.9NFF7o/runtime; only SOPCC descriptor replaced",
+  "runtime_root_used": "/tmp/bl044-newton-repin.9NFF7o/runtime-sopcc-retry-20261205",
+  "schema": "bl044-sopcc-control-root-preflight-summary-v1",
+  "sopcc_descriptor_sha256": "04a3fbb0ab550d44d9c247e077d9ed016963a52a508d479d0020ec3fc92cba84",
+  "status": "READY_NON_RPDI_DIAGNOSTIC"
+}

@@ -1,0 +1,91 @@
+{
+  "artifacts": {
+    "comparison_path": "retry-build-comparison.json",
+    "comparison_sha256": "ffc0038a07e5eb1e3b0ffa9c5e00b1b61fd774c80e20020e7aa2b5cd9ff6902e",
+    "image_config_sha256": "sha256:982e54b58632efd2d910b2b20a9fa108b8204eb89f75a60b1d47e5758f055978",
+    "local_docker_image_id": "sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3f4b",
+    "oci_manifest_sha256": "sha256:bfc289513b7b4da0586a6e2acea4f334e30178c3cf7b186a642fc6b3b2fecb3f",
+    "oci_to_docker_archive_helper": "oci_to_docker_archive.py",
+    "registry_repo_digest_claimed": false,
+    "rootfs_layer_count": 12,
+    "two_build_match": true
+  },
+  "builder": {
+    "buildkit": "0.35.1",
+    "builds": 2,
+    "buildx": "0.37.2",
+    "cache": "disabled",
+    "oci_timestamp_rewrite": true,
+    "platform": "linux/amd64",
+    "provenance_attestations": false
+  },
+  "finite_budget": {
+    "aggregate_token_cap": false,
+    "available_caps": [
+      "--seconds 1..3600",
+      "--approve-live"
+    ],
+    "campaign_policy_changed": false,
+    "entry_point": "live_e2e run",
+    "hard_total_provider_call_cap": false
+  },
+  "fixture": {
+    "fixture_bundle_sha256": "9c32f5342995a108443b84c2e16b2e4a10da76c7b93737f62b52bf95d45c53b1",
+    "fixture_sha256": "9c90ec6f078d5fa1b3d983772eb4755e92febfcebacc1ff918052f75ff6e7cd6",
+    "global_preflight": "READY_NON_RPDI_DIAGNOSTIC with 12 eligible task descriptors and no blockers; Harbor, live models, and AI judge not started; coordinator-verified control root cloned and only SOPCC descriptor replaced.",
+    "global_preflight_evidence": "offline-preflight-control-root.json",
+    "global_preflight_sha256": "47bc3d6608991a0dca7e44210f21b4ba498c6c156c61a21c37df08e90204f05c",
+    "public_mcp_contract_file_sha256": "9b496aba613517689191824be0fae755929db95136e5447fe9c3c3b3c67a51de",
+    "runtime_root_used": "/tmp/bl044-newton-repin.9NFF7o/runtime-sopcc-retry-20261205",
+    "safe_overlay_sha256": "2ed6591862a5ec9d63ad3af03ff3f18335f1df07ef2ab29b32f0abca77bc9423",
+    "sopcc_descriptor_sha256": "04a3fbb0ab550d44d9c247e077d9ed016963a52a508d479d0020ec3fc92cba84"
+  },
+  "inputs": {
+    "apt_snapshot": "20260801T000000Z",
+    "base_image": "public.ecr.aws/docker/library/python:3.13-slim-bookworm@sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb",
+    "dockerfile_path": "retry-public.Dockerfile",
+    "dockerfile_sha256": "7af5bdceb64ddf6c656b54540294fa7590885c08cc348bfc5931725f666fc662",
+    "manifest_path": "retry-input-manifest.json",
+    "manifest_sha256": "6d1770e526ee3a8666b9a16aee2e87bb8dbc5e51c1776d150bd79c98ae948291",
+    "requirements_lock_path": "retry-requirements.lock",
+    "requirements_lock_sha256": "cfc2020ddcea3ab1447b359295418b05f57c81e5af986756cbdde150439f7f81",
+    "source_date_epoch": 1700000000
+  },
+  "patch": {
+    "patched_runner_sha256": "cda09e8181f900677a17f6525402a4e6c4841734484abbaa845b8267b9eee5b7",
+    "path": "docs/reviews/evidence/bl044-sopcc-public-build-20261205/retry-runner.patch.gz",
+    "sha256": "ea97572c2c2aa11ef29e38bdbb60fa35bc8803456b21ad61fe4f13635bc4c9e0",
+    "uncompressed_patch_sha256": "e6f9d9ffc44068ab8b706d7b61355bbda3e9d8a9930883310310eca6074aafff"
+  },
+  "pins": {
+    "attestation": "benchmarks/autoresearchexam/public-evaluator-attestations/sopcc-online-chance-constrained-policy.json",
+    "catalogue_sha256": "37c224cbe9aaa251d0f9a18f980a91ae4d2a4836bc1d7efdef8e18a20f46376f",
+    "image_id": "sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3f4b",
+    "image_tag": "bananloop-are-sopcc-public-dev:2026-12-05-retry",
+    "task_catalogue": "benchmarks/autonomous_v01/task-catalogue.json"
+  },
+  "public_smoke": {
+    "cleanup": "completed; no smoke containers remained",
+    "episodes": 4,
+    "failure_rate": 0.0,
+    "mean_delivered_reward": 3.3136,
+    "metric": "sopcc_score",
+    "provider_calls": 0,
+    "result": "GRADED"
+  },
+  "runner_runtime": {
+    "baseline_policy_sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+    "dev_eval_sha256": "ddda42b94ad01bf2c63b563a16e5b51cd5e0c2a445bf6527a0d954dd7984f10a",
+    "patched_runner_sha256": "cda09e8181f900677a17f6525402a4e6c4841734484abbaa845b8267b9eee5b7",
+    "policy_worker_sha256": "c5a3171bbc2c7bd661639ae4f678286fef8dda75bb58248ecbca9cb7f5885375",
+    "pyc_files": 0,
+    "sopcc_sha256": "2272ff4cfe0231321afde43eda0b54e9a532dc0f99966c2e46445cedeab0cca1"
+  },
+  "schema": "bl044-sopcc-public-image-build-provenance-v1",
+  "scope": "Public local build and DEV baseline only; no private grader/HOLDOUT access, validation submission, provider calls, or protocol approval claim.",
+  "source": {
+    "repository": "https://github.com/bespokelabsai/AutoResearchExam",
+    "revision": "23c0d92e11af1dea821f972b5f0a739060958002",
+    "track": "public upstream task context with the reviewed local retry runner patch; distinct from the original upstream runner"
+  }
+}

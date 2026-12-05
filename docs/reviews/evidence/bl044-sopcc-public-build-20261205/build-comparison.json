@@ -1,0 +1,158 @@
+{
+  "attempts": {
+    "canonical_pair": "All context path mtimes and file contents match across copies; the same six rootfs layers still differ.",
+    "initial_mtime_normalization": "First pass applied recursive touch in traversal order, leaving directory mtimes potentially changed by child touches. That result is superseded by the canonical pair above."
+  },
+  "base_image": "public.ecr.aws/docker/library/python:3.13-slim-bookworm@sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb",
+  "builds": [
+    {
+      "command": "docker build --platform linux/amd64 --pull=false --no-cache --build-arg SOURCE_DATE_EPOCH=1700000000 --file <copy>/Dockerfile --tag bl044-sopcc-canonical-20261205:<a|b> <copy>",
+      "config": {
+        "Env": [
+          "PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+          "PYTHON_VERSION=3.13.12",
+          "PYTHON_SHA256=2a84cd31dd8d8ea8aaff75de66fc1b4b0127dd5799aa50a64ae9a313885b4593",
+          "DEBIAN_FRONTEND=noninteractive",
+          "PYTHONHASHSEED=0",
+          "PIP_NO_CACHE_DIR=1",
+          "PIP_DISABLE_PIP_VERSION_CHECK=1",
+          "OMP_NUM_THREADS=1",
+          "MKL_NUM_THREADS=1",
+          "OPENBLAS_NUM_THREADS=1",
+          "HF_HUB_OFFLINE=1",
+          "TRANSFORMERS_OFFLINE=1"
+        ],
+        "User": "agent",
+        "WorkingDir": "/app"
+      },
+      "config_digest": "sha256:f5a55a13ca4ecc41f13539e737f83ca29ca67e3e896d02b6cad77f173d157f21",
+      "created": "2023-11-14T22:13:20Z",
+      "exit_code": 0,
+      "image_id": "sha256:f5a55a13ca4ecc41f13539e737f83ca29ca67e3e896d02b6cad77f173d157f21",
+      "rootfs_layers": [
+        "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+        "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+        "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+        "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+        "sha256:88ecb2e9760dd2760cd8f60c7fd84fbb22d89ff0a9905c71ca017c2e90fc66b4",
+        "sha256:f8f60ade53cc1a44e071e4466b0d19b78d0a72f53dd522a60f137cdbd5831dc7",
+        "sha256:da49c955049fd66070ca3909c3be05d6b4035cf63465a1840440ddcfbb84e5f7",
+        "sha256:f779261b6503b45e3e4e092c5d2766ef4e751ccaa71f7b2c53c37cb929412acd",
+        "sha256:a2ec719a0e2e646a4eb849e1bc411e5f64e86ea0ca4af4394314b0bd97fdfc53",
+        "sha256:8102f9539f30466d2765282855b67b200a05c388d7b0233d20a6c7a543fbfb60",
+        "sha256:ee2becb4dd38e1686c3cc67c49fdc5e44865de6c33546d851329e38e38e31a5f",
+        "sha256:45759321f53a6a141b46cc434851e811a73b74d260a972a9653e3c130515bab4",
+        "sha256:8536bd291803c56054c6f0657769e138d7f2b12c4c67ca330bb8730518d4736d"
+      ],
+      "tag": "bl044-sopcc-canonical-20261205:a"
+    },
+    {
+      "command": "docker build --platform linux/amd64 --pull=false --no-cache --build-arg SOURCE_DATE_EPOCH=1700000000 --file <copy>/Dockerfile --tag bl044-sopcc-canonical-20261205:<a|b> <copy>",
+      "config": {
+        "Env": [
+          "PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+          "PYTHON_VERSION=3.13.12",
+          "PYTHON_SHA256=2a84cd31dd8d8ea8aaff75de66fc1b4b0127dd5799aa50a64ae9a313885b4593",
+          "DEBIAN_FRONTEND=noninteractive",
+          "PYTHONHASHSEED=0",
+          "PIP_NO_CACHE_DIR=1",
+          "PIP_DISABLE_PIP_VERSION_CHECK=1",
+          "OMP_NUM_THREADS=1",
+          "MKL_NUM_THREADS=1",
+          "OPENBLAS_NUM_THREADS=1",
+          "HF_HUB_OFFLINE=1",
+          "TRANSFORMERS_OFFLINE=1"
+        ],
+        "User": "agent",
+        "WorkingDir": "/app"
+      },
+      "config_digest": "sha256:47d17378def6a0b1dd8bf83ed5af9f4ffe063a684b7e0f843c92a70832e9765f",
+      "created": "2023-11-14T22:13:20Z",
+      "exit_code": 0,
+      "image_id": "sha256:47d17378def6a0b1dd8bf83ed5af9f4ffe063a684b7e0f843c92a70832e9765f",
+      "rootfs_layers": [
+        "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+        "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+        "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+        "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+        "sha256:bd2b02f25a61fc88487ddc9d5cc768e85dfcb13d6f643ec0ed6fee7aecad40ad",
+        "sha256:8fc4075f4ef0e3766a89abc10980e6786a69fa7bce69c6e62e138b6430ffc016",
+        "sha256:edd3039367715b7445367e9933d54910205117a840a2dab5af414461178711c1",
+        "sha256:25f1af23e068970c9e0c77aa3056af9907812e2f8d5466241e232d6d11fafddc",
+        "sha256:3347d460f61e690ca392a72d1539b2a300c6086af1df1b5ee9e831a07cd5695a",
+        "sha256:8102f9539f30466d2765282855b67b200a05c388d7b0233d20a6c7a543fbfb60",
+        "sha256:ee2becb4dd38e1686c3cc67c49fdc5e44865de6c33546d851329e38e38e31a5f",
+        "sha256:45759321f53a6a141b46cc434851e811a73b74d260a972a9653e3c130515bab4",
+        "sha256:590acbf74a2f0b472f73113874c3fb92e816f61a0b18198ca68d31e6f2e68ef5"
+      ],
+      "tag": "bl044-sopcc-canonical-20261205:b"
+    }
+  ],
+  "comparison": {
+    "base_layer_count_matching": 4,
+    "bytecode": {
+      "app_source_files_copied": 5,
+      "app_source_mtime_normalized": true,
+      "build_a_file_count": 6661,
+      "build_a_manifest_sha256": "bf5535b7fa7083c9b7553a452b79ba77960110ebba12aa1215178ea4e6293327",
+      "build_b_file_count": 6661,
+      "build_b_manifest_sha256": "c48cb664363ec5581b118b7f39570c7ba6f39031cd2adb560795b1d13a1a2112",
+      "different_content_count": 6354,
+      "matching_content_count": 307,
+      "matching_path_count": 6661,
+      "scope": "/usr/local/lib/python3.13/site-packages/**/*.pyc, inspected in read-only network-none containers"
+    },
+    "config_digest_match": false,
+    "dependency_lock": "Direct top-level requirements are pinned, transitive Python dependencies are not lockfile- or hash-pinned; pip selected the same observed package versions in both builds. A later Git installation uses live Debian indexes.",
+    "full_rootfs_match": false,
+    "image_config_timestamp": "SOURCE_DATE_EPOCH normalized image Created to 2023-11-14T22:13:20Z in both builds. Visible Config fields (Env, User, WorkingDir) match; image config digest still differs because RootFS diff_ids differ.",
+    "image_id_match": false,
+    "mismatching_layer_indexes_zero_based": [
+      4,
+      5,
+      6,
+      7,
+      8,
+      12
+    ],
+    "mismatching_layer_indexes_zero_based_labels": {
+      "12": "final git config layer",
+      "4": "pinned Debian snapshot tmux/asciinema installation",
+      "5": "Git apt installation",
+      "6": "useradd layer",
+      "7": "requirements-file copy layer",
+      "8": "pip installation with wheel metadata/bytecode"
+    },
+    "source_mtime_normalization": "Files and symlinks touched to epoch 1700000000, then directories touched in deepest-first order to the same epoch. A metadata manifest confirmed every path had the same mtime in both independent contexts; public file-content manifests also match."
+  },
+  "input_manifest_copies_identical": true,
+  "input_manifest_path": "public-input-manifest.json",
+  "input_manifest_sha256": "093f692186159cd47d7b589da3c23c07e3737abb0021fccb3c9b5d1fbb955cce",
+  "pins_updated": false,
+  "prior_evidence_8150aa3_preserved": true,
+  "public_smoke": {
+    "container_cleanup": "runner returned normally; docker ps -a showed no containers for smoke image",
+    "draws": [
+      0
+    ],
+    "episodes": 4,
+    "episodes_per_instance": 4,
+    "failure_rate": 0.0,
+    "image_id": "sha256:f5a55a13ca4ecc41f13539e737f83ca29ca67e3e896d02b6cad77f173d157f21",
+    "image_tag": "bl044-sopcc-canonical-20261205:a",
+    "instances_per_draw": 1,
+    "mean_delivered_reward": 3.3136,
+    "metric": 3.3136,
+    "provider_calls": 0,
+    "result": "GRADED; four episodes; mean reward 3.3136; failure rate 0",
+    "status": "GRADED",
+    "workers": 1
+  },
+  "runner_bytes_sha256": "ebaa669d4c23137cb50cb656e361e7c22c6fc8aa9e40513d9471559d88ad7b70",
+  "schema": "bl044-sopcc-public-build-followup-v1",
+  "scope": "public local build and DEV smoke only; no private grader or holdout accessed; no validation submission or provider calls",
+  "source_commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+  "task_id": "sopcc-online-chance-constrained-policy"
+}
