@@ -58,6 +58,7 @@ _PROTOCOL_CHECKS = {
     "protocol_identity", "evaluator_bundle_review", "metric_contract", "tier_manifests",
     "frozen_case_scope", "no_hidden_data_dependency", "fair_comparison", "error_semantics",
 }
+_SAFE_PHASES = {"EXPLORATION", "METRIC_DISCOVERY", "OPTIMIZATION", "VERIFICATION", "CONSOLIDATION"}
 _REJECTION_REASON_TERMS = {
     "protocol_identity": ("protocol", "identity", "source snapshot"),
     "evaluator_bundle_review": ("bundle", "entrypoint", "executable", "evaluator source"),
@@ -151,13 +152,31 @@ def _export_live_evidence(*, path: str, source_sha: str, parent: dict, child: di
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", source_sha):
         raise ValueError("live evidence export requires a full source SHA")
     milestones = []
+    receipt_digests = []
     for campaign in (parent, child):
+        lifecycle = campaign.get("lifecycle", {})
+        for kind, field, decision in (
+            ("independent_verifier", "verifier_receipts", "APPROVE"),
+            ("evaluator", "integration_receipts", "PASS"),
+        ):
+            for receipt in lifecycle.get(field, ()):
+                digest = receipt.get("receipt_digest")
+                if receipt.get("decision") == decision and isinstance(digest, str) and _DIGEST_RE.fullmatch(digest):
+                    receipt_digests.append({"kind": kind, "decision": decision,
+                                            "receipt_sha256": digest})
         for node in campaign.get("graph", {}).get("nodes", ()):
             if node.get("status") == "COMPLETED":
                 refs = sorted(ref for ref in node.get("completion_evidence_refs", ())
-                              if isinstance(ref, str) and ref.startswith("artifact://sha256/"))
-                milestones.append({"phase": node.get("phase"), "status": "COMPLETED",
+                              if isinstance(ref, str) and re.fullmatch(r"evidence:sha256:[0-9a-f]{64}", ref))
+                phase = node.get("phase")
+                if phase not in _SAFE_PHASES:
+                    continue
+                milestones.append({"phase": phase, "status": "COMPLETED",
                                    "evidence_refs": refs})
+    receipt_digests.sort(key=lambda item: (item["kind"], item["receipt_sha256"]))
+    if not milestones or not any(item["kind"] == "independent_verifier" for item in receipt_digests) \
+            or not any(item["kind"] == "evaluator" for item in receipt_digests):
+        raise ValueError("PASS export requires completed milestones and verified approval/pass receipts")
     milestones.sort(key=lambda item: (item["phase"] or "", item["evidence_refs"]))
     milestone_digest = hashlib.sha256(json.dumps(
         milestones, sort_keys=True, separators=(",", ":"),
@@ -169,30 +188,45 @@ def _export_live_evidence(*, path: str, source_sha: str, parent: dict, child: di
         "result": "PASS",
         "milestones": milestones,
         "milestones_sha256": milestone_digest,
+        "receipt_digests": receipt_digests,
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as stream:
         stream.write(encoded)
 
 
 def test_live_evidence_export_is_allowlisted_and_bound_to_source_sha(tmp_path):
     target = tmp_path / "private" / "evidence.json"
+    parent = {"graph": {"nodes": [{
+        "phase": "EXPLORATION", "status": "COMPLETED",
+        "completion_evidence_refs": ["evidence:sha256:" + "b" * 64, "private://secret"],
+    }]}, "lifecycle": {"verifier_receipts": [{"decision": "APPROVE", "receipt_digest": "c" * 64}]}}
+    child = {"graph": {"nodes": [{"phase": "CONSOLIDATION", "status": "COMPLETED",
+                                  "completion_evidence_refs": ["evidence:sha256:" + "d" * 64]}]},
+             "lifecycle": {"integration_receipts": [{"decision": "PASS", "receipt_digest": "e" * 64}]}}
     _export_live_evidence(
-        path=str(target), source_sha="a" * 40,
-        parent={"graph": {"nodes": [{
-            "phase": "EXPLORATION", "status": "COMPLETED",
-            "completion_evidence_refs": ["artifact://sha256/" + "b" * 64, "private://secret"],
-        }]}},
-        child={"graph": {"nodes": []}},
+        path=str(target), source_sha="a" * 40, parent=parent, child=child,
     )
     exported = json.loads(target.read_text(encoding="utf-8"))
     assert exported["source_sha"] == "a" * 40
-    assert exported["milestones"][0]["evidence_refs"] == ["artifact://sha256/" + "b" * 64]
+    assert [item["evidence_refs"] for item in exported["milestones"]] == [
+        ["evidence:sha256:" + "d" * 64], ["evidence:sha256:" + "b" * 64],
+    ]
+    assert {item["kind"] for item in exported["receipt_digests"]} == {"independent_verifier", "evaluator"}
     assert "private://secret" not in target.read_text(encoding="utf-8")
-    assert target.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert target.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(FileExistsError):
+        _export_live_evidence(path=str(target), source_sha="a" * 40, parent=parent, child=child)
+
+
+def test_live_evidence_export_rejects_empty_or_unverified_pass(tmp_path):
+    with pytest.raises(ValueError, match="requires completed milestones"):
+        _export_live_evidence(path=str(tmp_path / "empty.json"), source_sha="a" * 40,
+                              parent={"graph": {"nodes": []}}, child={"graph": {"nodes": []}})
 
 
 def _api_json(url: str, *, method="GET", payload=None, key=None):
@@ -1262,6 +1296,16 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         assert cli["observability"]["scheduler"]["worker_event_cursor"] == api_observability["scheduler"]["worker_event_cursor"]
         assert cli["lifecycle"]["children"] == parent_lifecycle["children"]
         assert cli["lifecycle"]["protocol_handoffs"] == parent_lifecycle["protocol_handoffs"]
+        # Exercise the exporter against the actual API/CLI projection shape on
+        # the offline happy path, including persisted verifier and evaluator receipts.
+        offline_export = tmp_path / "offline-evidence.json"
+        _export_live_evidence(
+            path=str(offline_export), source_sha="a" * 40, parent=cli, child=child_cli,
+        )
+        offline_payload = json.loads(offline_export.read_text(encoding="utf-8"))
+        assert {item["kind"] for item in offline_payload["receipt_digests"]} == {
+            "independent_verifier", "evaluator",
+        }
         export_path = os.environ.get("BANANLOOP_RPDI13_EVIDENCE_EXPORT")
         if live_child_models and export_path:
             source_sha = subprocess.check_output(

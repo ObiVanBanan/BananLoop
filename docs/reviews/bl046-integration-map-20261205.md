@@ -84,8 +84,10 @@ worktree's combined SHA until confirmed against it.
 `BANANLOOP_RPDI13_EVIDENCE_EXPORT=/private/path/export.json` opts the integrated
 test into a mode-0600 JSON export, and only when its live child-model run
 completes successfully. It contains the full source SHA, declared SIWC test
-path, completed phase names, allowlisted `artifact://sha256/...` references,
-and a SHA-256 over the milestone list. It exports no prompts, credentials,
+path, completed phase names, allowlisted `evidence:sha256:<64 hex>` references,
+and a SHA-256 over the milestone list. The export validates completed graph
+phases and binds allowlisted independent-verifier APPROVE and evaluator PASS
+receipt digests from the persisted lifecycle projections. It exports no prompts, credentials,
 provider output, raw receipt, campaign identifiers, or HOLDOUT data. Offline
 tests and default runs do not write this file. The milestone and log hashes can
 detect byte changes when independently recomputed; they are not signatures and
