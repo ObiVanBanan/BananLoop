@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -27,6 +28,7 @@ IMAGE_ID = "sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3
 IMAGE_CONFIG = "sha256:982e54b58632efd2d910b2b20a9fa108b8204eb89f75a60b1d47e5758f055978"
 IMAGE_MANIFEST = "sha256:bfc289513b7b4da0586a6e2acea4f334e30178c3cf7b186a642fc6b3b2fecb3f"
 PUBLIC_SOURCE_REVISION = "23c0d92e11af1dea821f972b5f0a739060958002"
+PINNED_RUNTIME_BASE = "f9d182d02907da13305212a9288ed18df6d3efec"
 
 
 def sha(raw: bytes) -> str:
@@ -63,8 +65,28 @@ def _image_check(tag: str, expected_id: str) -> None:
         raise ValueError("local patched SOPCC image ID does not match the frozen pin")
 
 
+def _exact_checkout(repo: Path, expected_source_sha: str) -> str:
+    if re.fullmatch(r"[0-9a-f]{40}", expected_source_sha) is None:
+        raise ValueError("expected source SHA must be a full lowercase Git SHA")
+    if repo != Path(__file__).resolve().parents[2]:
+        raise ValueError("run the producer from the checkout being verified")
+    git = ["git", "-C", str(repo)]
+    head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
+                          text=True).stdout.strip()
+    if head != expected_source_sha:
+        raise ValueError("repository HEAD differs from the expected source SHA")
+    if subprocess.run([*git, "status", "--porcelain", "--untracked-files=all"],
+                      check=True, capture_output=True, text=True).stdout.strip():
+        raise ValueError("repository checkout must be clean")
+    if subprocess.run([*git, "merge-base", "--is-ancestor", PINNED_RUNTIME_BASE, head],
+                      check=False, capture_output=True).returncode:
+        raise ValueError("repository must descend from the pinned BL-044 runtime base")
+    return head
+
+
 def produce(*, repo: Path, source_task: Path, contract_path: Path,
-            verified_runtime_root: Path, output_root: Path, image_tag: str = IMAGE_TAG,
+            verified_runtime_root: Path, output_root: Path, expected_source_sha: str,
+            image_tag: str = IMAGE_TAG,
             image_id: str = IMAGE_ID) -> dict[str, Any]:
     repo = repo.expanduser()
     if repo.is_symlink():
@@ -78,10 +100,7 @@ def produce(*, repo: Path, source_task: Path, contract_path: Path,
         raise ValueError("SOPCC descriptor roots and inputs must not be symlinks")
     if output_root.exists():
         raise ValueError("runtime output must be new; refusing overwrite")
-    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
-                          check=True, capture_output=True, text=True).stdout.strip()
-    if head != "f9d182d02907da13305212a9288ed18df6d3efec":
-        raise ValueError("repository is not the exact pinned BL-044 checkout")
+    head = _exact_checkout(repo, expected_source_sha)
     revision = subprocess.run(["git", "-C", str(source_task), "rev-parse", "HEAD"],
                               check=True, capture_output=True, text=True).stdout.strip()
     if revision != PUBLIC_SOURCE_REVISION:
@@ -222,6 +241,7 @@ def produce(*, repo: Path, source_task: Path, contract_path: Path,
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--expected-source-sha", required=True)
     parser.add_argument("--source-task", type=Path, required=True)
     parser.add_argument("--contract", type=Path, required=True)
     parser.add_argument("--verified-runtime-root", type=Path, required=True)
@@ -231,7 +251,8 @@ def main() -> int:
         result = produce(repo=args.repo, source_task=args.source_task,
                          contract_path=args.contract,
                          verified_runtime_root=args.verified_runtime_root,
-                         output_root=args.output_root)
+                         output_root=args.output_root,
+                         expected_source_sha=args.expected_source_sha)
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError,
             subprocess.CalledProcessError) as exc:
         parser.error(str(exc))

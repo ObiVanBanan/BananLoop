@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +13,8 @@ from benchmarks.autoresearchexam import prepare_sopcc_runtime as runtime
 from benchmarks.autoresearchexam.build_sopcc_fixture import _deterministic_archive
 
 
-ROOT = Path(__file__).parents[1]
+ROOT = Path(__file__).resolve().parents[1]
+EXPECTED_HEAD = "a" * 40
 
 
 def test_sopcc_fixture_archive_has_stable_member_order_and_metadata():
@@ -59,10 +61,9 @@ def test_runtime_generation_hashes_attestation_and_records_11_external_inputs(tm
         "contract_sha256": "c" * 64,
     })
 
-    def fake_run(args, **_kwargs):
-        revision = ("f9d182d02907da13305212a9288ed18df6d3efec"
-                    if args[2] == str(ROOT) else runtime.PUBLIC_SOURCE_REVISION)
-        return SimpleNamespace(stdout=revision + "\n")
+    monkeypatch.setattr(runtime, "_exact_checkout", lambda *_: EXPECTED_HEAD)
+    def fake_run(_args, **_kwargs):
+        return SimpleNamespace(stdout=runtime.PUBLIC_SOURCE_REVISION + "\n")
 
     monkeypatch.setattr(runtime.subprocess, "run", fake_run)
 
@@ -80,11 +81,13 @@ def test_runtime_generation_hashes_attestation_and_records_11_external_inputs(tm
     monkeypatch.setattr(runtime, "prepare_overlay", fake_overlay)
     monkeypatch.setattr(runtime, "validate_local_public_dev_overlay", lambda *_a, **_kw: None)
     result = runtime.produce(repo=ROOT, source_task=source, contract_path=contract,
-                             verified_runtime_root=stock, output_root=tmp_path / "generated")
+                             verified_runtime_root=stock, output_root=tmp_path / "generated",
+                             expected_source_sha=EXPECTED_HEAD)
     descriptor = json.loads((tmp_path / "generated" / f"{runtime.TASK_ID}.json").read_text())
     attestation = (ROOT / "benchmarks/autoresearchexam/public-evaluator-attestations/"
                    "sopcc-online-chance-constrained-policy.json").read_bytes()
     assert descriptor["protocol_review_attestation_sha256"] == hashlib.sha256(attestation).hexdigest()
+    assert result["source_commit"] == EXPECTED_HEAD
     assert len(result["descriptor_inputs"]) == 12
     assert result["other_descriptors_are_committed"] is False
     assert result["validated_task_count"] == 12
@@ -94,11 +97,16 @@ def test_runtime_generation_rejects_symlink_source_and_wrong_image(tmp_path, mon
     real_source = tmp_path / "real-source"
     real_source.mkdir()
     linked_source = tmp_path / "linked-source"
-    linked_source.symlink_to(real_source, target_is_directory=True)
+    try:
+        linked_source.symlink_to(real_source, target_is_directory=True)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            pytest.skip("permission to create symlinks is absent")
+        raise
     with pytest.raises(ValueError, match="must not be symlinks"):
         runtime.produce(repo=ROOT, source_task=linked_source,
                         contract_path=tmp_path / "contract", verified_runtime_root=tmp_path,
-                        output_root=tmp_path / "out")
+                        output_root=tmp_path / "out", expected_source_sha=EXPECTED_HEAD)
     with pytest.raises(ValueError, match="differs from the verified patched image"):
         runtime._image_check(runtime.IMAGE_TAG, "sha256:" + "0" * 64)
 
@@ -109,13 +117,37 @@ def test_runtime_generation_rejects_unpinned_public_source_revision(tmp_path, mo
     stock = tmp_path / "stock"
     stock.mkdir()
 
-    def fake_run(args, **_kwargs):
-        revision = ("f9d182d02907da13305212a9288ed18df6d3efec"
-                    if args[2] == str(ROOT) else "0" * 40)
-        return SimpleNamespace(stdout=revision + "\n")
+    monkeypatch.setattr(runtime, "_exact_checkout", lambda *_: EXPECTED_HEAD)
+    def fake_run(_args, **_kwargs):
+        return SimpleNamespace(stdout="0" * 40 + "\n")
 
     monkeypatch.setattr(runtime.subprocess, "run", fake_run)
     with pytest.raises(ValueError, match="public task source is not at its pinned revision"):
         runtime.produce(repo=ROOT, source_task=source,
                         contract_path=tmp_path / "contract", verified_runtime_root=stock,
-                        output_root=tmp_path / "out")
+                        output_root=tmp_path / "out", expected_source_sha=EXPECTED_HEAD)
+
+
+def test_exact_checkout_accepts_only_clean_pinned_descendant(monkeypatch):
+    state = {"head": EXPECTED_HEAD, "dirty": "", "ancestry": 0}
+
+    def fake_run(args, **_kwargs):
+        if args[3] == "rev-parse":
+            return SimpleNamespace(stdout=state["head"] + "\n")
+        if args[3] == "status":
+            return SimpleNamespace(stdout=state["dirty"])
+        assert args[3:] == ["merge-base", "--is-ancestor", runtime.PINNED_RUNTIME_BASE, EXPECTED_HEAD]
+        return SimpleNamespace(returncode=state["ancestry"])
+
+    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+    assert runtime._exact_checkout(ROOT, EXPECTED_HEAD) == EXPECTED_HEAD
+    with pytest.raises(ValueError, match="full lowercase Git SHA"):
+        runtime._exact_checkout(ROOT, "a" * 7)
+    with pytest.raises(ValueError, match="HEAD differs"):
+        runtime._exact_checkout(ROOT, "b" * 40)
+    state["dirty"] = "?? fixture.json"
+    with pytest.raises(ValueError, match="checkout must be clean"):
+        runtime._exact_checkout(ROOT, EXPECTED_HEAD)
+    state.update(dirty="", ancestry=1)
+    with pytest.raises(ValueError, match="descend from"):
+        runtime._exact_checkout(ROOT, EXPECTED_HEAD)
