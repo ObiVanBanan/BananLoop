@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import threading
@@ -51,6 +52,97 @@ from test_exploration_adapter import _role_registry, _source_repo
 
 
 TOKEN = "rpdi13-integrated-test-token"
+_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+_PROTOCOL_CHECKS = {
+    "protocol_identity", "evaluator_bundle_review", "metric_contract", "tier_manifests",
+    "frozen_case_scope", "no_hidden_data_dependency", "fair_comparison", "error_semantics",
+}
+_REJECTION_REASON_TERMS = {
+    "protocol_identity": ("protocol", "identity", "source snapshot"),
+    "evaluator_bundle_review": ("bundle", "entrypoint", "executable", "evaluator source"),
+    "metric_contract": ("metric", "aggregate", "direction", "score"),
+    "tier_manifests": ("tier", "manifest", "digest"),
+    "frozen_case_scope": ("frozen", "case scope", "input scope"),
+    "no_hidden_data_dependency": ("hidden", "grader", "private data", "leakage"),
+    "fair_comparison": ("fair", "comparison", "baseline"),
+    "error_semantics": ("error semantics", "failure semantics", "exception"),
+}
+
+
+def _rejection_reason_categories(review: dict) -> list[str]:
+    """Reduce model-authored review text to a fixed public category vocabulary."""
+    text = " ".join((str(review.get("rationale", "")), *(
+        str(item) for item in review.get("public_diagnostics", ())
+    ))).lower()[:8000]
+    categories = [
+        category for category, terms in _REJECTION_REASON_TERMS.items()
+        if any(term in text for term in terms)
+    ]
+    return categories or ["unspecified"]
+
+
+def _protocol_rejection_diagnostic(*, exploration: dict, graph, source_sha: str) -> dict:
+    """Build a small assertion payload without retaining raw provider-authored text."""
+    reviews = exploration.get("protocol_reviews", ())
+    rejected = next((item for item in reviews if item.get("decision") == "REJECT"), {})
+    proposal_digest = rejected.get("proposal_digest")
+    receipt = None
+    if isinstance(proposal_digest, str) and _DIGEST_RE.fullmatch(proposal_digest):
+        receipt = graph.conn.execute(
+            "SELECT receipt_digest, receipt_json, decision "
+            "FROM evaluator_verifier_receipts WHERE proposal_digest=?",
+            (proposal_digest,),
+        ).fetchone()
+    check_names = sorted(set(rejected.get("checks", ())) & _PROTOCOL_CHECKS)
+    call_history = [item for item in exploration.get("request_history", ())
+                    if isinstance(item, dict) and item.get("dispatched")]
+    calls_by_role = {
+        role: sum(item.get("role_id") == role for item in call_history)
+        for role in ("researcher", "independent_verifier")
+    }
+    caps = {
+        key: exploration.get(key) for key in (
+            "model_token_usage_known", "model_tokens_observed",
+            "per_call_model_token_limit", "campaign_model_token_limit",
+            "per_call_model_token_limit_breached", "campaign_model_token_limit_breached",
+            "budget_breached",
+        )
+    }
+    result = {
+        "stage": "EXPLORATION_PROTOCOL_REVIEW",
+        "status": exploration.get("status"),
+        "decision": "REJECT",
+        "source_sha": source_sha,
+        "proposal_digest": proposal_digest if isinstance(proposal_digest, str)
+        and _DIGEST_RE.fullmatch(proposal_digest) else None,
+        "verifier_digests": {},
+        "receipt_digest": None,
+        "checks_reported": check_names,
+        "reason_categories": _rejection_reason_categories(rejected),
+        "cap_accounting": {
+            "provider_calls_dispatched": len(call_history),
+            "calls_by_role": calls_by_role,
+            **caps,
+        },
+    }
+    if receipt is not None:
+        fields = dict(receipt)
+        if fields.get("decision") == "REJECT":
+            result["receipt_digest"] = fields["receipt_digest"]
+            try:
+                receipt_payload = json.loads(fields["receipt_json"])
+            except (TypeError, json.JSONDecodeError):
+                receipt_payload = {}
+            result["verifier_digests"] = {
+                name: receipt_payload.get(name) for name in (
+                    "verifier_binding_digest", "verifier_request_hash",
+                    "verifier_output_digest", "review_material_digest",
+                ) if isinstance(receipt_payload.get(name), str)
+                and _DIGEST_RE.fullmatch(receipt_payload[name])
+            }
+            stored_checks = receipt_payload.get("checks", ())
+            result["checks_reported"] = sorted(set(stored_checks) & _PROTOCOL_CHECKS)
+    return result
 
 
 def _api_json(url: str, *, method="GET", payload=None, key=None):
@@ -98,20 +190,22 @@ def _nested_bwrap_available(binary: str) -> bool:
 
 
 @pytest.mark.parametrize(
-    "real_isolation",
+    ("real_isolation", "force_protocol_reject"),
     [
-        pytest.param(False, id="test-runner"),
-        pytest.param(True, id="real-bwrap",
+        pytest.param(False, False, id="test-runner"),
+        pytest.param(True, False, id="real-bwrap",
                      marks=pytest.mark.skipif(os.name == "nt",
                                               reason="bubblewrap process isolation is Linux-only")),
+        pytest.param(False, True, id="test-runner-protocol-reject"),
     ],
 )
 def test_exploration_research_handoff_child_agrees_through_api_and_cli(
-    tmp_path, capsys, monkeypatch, real_isolation, offline_lease_supervision,
+    tmp_path, capsys, monkeypatch, real_isolation, force_protocol_reject,
+    offline_lease_supervision,
 ):
     from pathlib import Path
     live_child_models = os.environ.get("BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION") == "1"
-    if live_child_models and not real_isolation:
+    if live_child_models and (not real_isolation or force_protocol_reject):
         pytest.skip("live integrated mode uses the production bubblewrap evaluator")
     live_auth = None
     if live_child_models:
@@ -556,9 +650,19 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                     assert all(data.decode() not in public_review
                                for cases in tier_inputs.values() for _, data in cases)
                     output = ProtocolVerifierOutputV1(
-                        proposal_digest=request["proposal_digest"], decision="APPROVE",
+                        proposal_digest=request["proposal_digest"],
+                        decision="REJECT" if force_protocol_reject else "APPROVE",
                         checks=protocol_checks,
-                        rationale="Independent pinned review of the public protocol bundle.",
+                        rationale=(
+                            "The metric contract needs clarification. "
+                            "RAW_PROVIDER_SENTINEL_DO_NOT_RETAIN"
+                            if force_protocol_reject else
+                            "Independent pinned review of the public protocol bundle."
+                        ),
+                        public_diagnostics=(
+                            ("METRIC_CONTRACT_REVIEW", "RAW_DIAGNOSTIC_SENTINEL_DO_NOT_RETAIN")
+                            if force_protocol_reject else ()
+                        ),
                     ).model_dump(mode="json")
                     receipt = {"request_id": "offline-verifier", "status": "COMPLETED",
                                "dispatched": True, "usage": "UNKNOWN"}
@@ -587,6 +691,37 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         assert explore_args.func is cmd_v2_explore
         assert explore_args.func(explore_args) == 0
         exploration = json.loads(capsys.readouterr().out)
+        if exploration.get("status") == "PROTOCOL_REJECTED":
+            source_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"],
+                cwd=Path(__file__).resolve().parents[1], text=True,
+            ).strip()
+            diagnostic = _protocol_rejection_diagnostic(
+                exploration=exploration, graph=graph, source_sha=source_sha,
+            )
+            diagnostic_json = json.dumps(diagnostic, sort_keys=True)
+            assert "RAW_PROVIDER_SENTINEL_DO_NOT_RETAIN" not in diagnostic_json
+            assert "RAW_DIAGNOSTIC_SENTINEL_DO_NOT_RETAIN" not in diagnostic_json
+            assert TOKEN not in diagnostic_json
+            if live_child_models:
+                pytest.fail("BL046_PROTOCOL_REVIEW_DIAGNOSTIC " + diagnostic_json)
+            assert force_protocol_reject, diagnostic_json
+            assert diagnostic["stage"] == "EXPLORATION_PROTOCOL_REVIEW"
+            assert diagnostic["source_sha"] == source_sha
+            assert diagnostic["decision"] == "REJECT"
+            assert diagnostic["proposal_digest"] and diagnostic["receipt_digest"]
+            assert diagnostic["verifier_digests"]
+            assert "metric_contract" in diagnostic["reason_categories"]
+            assert diagnostic["checks_reported"] == sorted(protocol_checks)
+            assert diagnostic["cap_accounting"]["provider_calls_dispatched"] == 4
+            assert diagnostic["cap_accounting"]["calls_by_role"] == {
+                "researcher": 3, "independent_verifier": 1,
+            }
+            assert exploration["optimization_pivot"] == []
+            assert exploration["pending_protocol_proposals"] == []
+            assert _api_json(root_url + f"/{entry.campaign_id}/lifecycle")["children"] == []
+            return
+        assert not force_protocol_reject, exploration.get("status")
         assert exploration["iterations_this_call"] == 3
         assert len(observed_turns) == 3
         assert observed_turns[1]["role_context"]["evidence_refs"]
