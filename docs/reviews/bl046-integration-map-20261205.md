@@ -67,3 +67,35 @@ The full offline suite passed with the repository's isolated-home plugin: `PYTHO
 The RPDI-13 harness now emits a structured captured assertion immediately after a live `PROTOCOL_REJECTED` result, before downstream receipt assertions. It contains source SHA, review stage/status, proposal/verifier/receipt digests, the schema-enumerated check names, fixed-vocabulary reason categories derived from the review text, and dispatched-call/token-cap accounting. It excludes rationale text, provider response, prompts, credentials, and grader data. An offline valid `REJECT` exercises this diagnostic and confirms that no pivot or child is created; approval criteria are unchanged.
 
 **Bounded retest proposal:** after coordinator review and explicit owner authorization, run exactly once: `BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION=1 uv run pytest -q tests/test_rpdi13_integrated_acceptance.py -k real-bwrap`. This run is evidence-producing: a verifier rejection will fail with the sanitized structured diagnostic captured before later receipt assertions; stop there on `REJECT`, do not replay, and do not proceed to Optimization/HOLDOUT. This adds observability only and does not change approval criteria.
+
+## Independent RPDI-13 evidence export · 2026-12-05
+
+The exact live invocation retained at `/tmp/bananloop-bl046-live-d68503f-20261205`
+has exit code `0`, pytest log `1 passed, 2 deselected`, source SHA
+`d68503f20a381652e698f92b5c04200d02063577`, and log SHA-256
+`eabbfb2388e224e98d2f53718b2273ed8b648d86949e0857149667d61f30e0ea`. The
+retained directory has no raw signed receipt, so this is a successful live test
+record, not a signed provider receipt. The four green workflow run IDs supplied
+for `codex/bl046-platform-check` are tests `47551388881`, dashboard
+`47551388910`, role benchmark `47551738103`, and mutation `47551743289`; those
+workflow claims remain tied to their reported head and do not establish this
+worktree's combined SHA until confirmed against it.
+
+`BANANLOOP_RPDI13_EVIDENCE_EXPORT=/private/path/export.json` opts the integrated
+test into a mode-0600 JSON export, and only when its live child-model run
+completes successfully. It contains the full source SHA, declared SIWC test
+path, completed phase names, allowlisted `artifact://sha256/...` references,
+and a SHA-256 over the milestone list. It exports no prompts, credentials,
+provider output, raw receipt, campaign identifiers, or HOLDOUT data. Offline
+tests and default runs do not write this file. The milestone and log hashes can
+detect byte changes when independently recomputed; they are not signatures and
+do not establish who produced the evidence. Authenticity requires a separately
+retained allowed signed receipt verified against its trusted public key.
+
+Integration map decision: keep the previously recorded included foundation and
+runtime stack (#117–#146, #150) and the evidence-based exclusions/semantic
+supersessions (#125, #133, optional #134 UI, #141 final supervision commit,
+#142/#143 parallel work, #147/#148 superseded exact commits). The map's historic
+`4880e08` CI evidence is not silently carried forward to the supplied platform
+workflow runs; exact head association must be checked before using them as the
+combined-SHA gate.

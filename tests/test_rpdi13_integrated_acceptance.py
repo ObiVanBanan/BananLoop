@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import os
+from pathlib import Path
 import re
 import sqlite3
 import subprocess
@@ -143,6 +144,55 @@ def _protocol_rejection_diagnostic(*, exploration: dict, graph, source_sha: str)
             stored_checks = receipt_payload.get("checks", ())
             result["checks_reported"] = sorted(set(stored_checks) & _PROTOCOL_CHECKS)
     return result
+
+
+def _export_live_evidence(*, path: str, source_sha: str, parent: dict, child: dict) -> None:
+    """Write allowlisted live milestones to an explicitly requested private file."""
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", source_sha):
+        raise ValueError("live evidence export requires a full source SHA")
+    milestones = []
+    for campaign in (parent, child):
+        for node in campaign.get("graph", {}).get("nodes", ()):
+            if node.get("status") == "COMPLETED":
+                refs = sorted(ref for ref in node.get("completion_evidence_refs", ())
+                              if isinstance(ref, str) and ref.startswith("artifact://sha256/"))
+                milestones.append({"phase": node.get("phase"), "status": "COMPLETED",
+                                   "evidence_refs": refs})
+    milestones.sort(key=lambda item: (item["phase"] or "", item["evidence_refs"]))
+    milestone_digest = hashlib.sha256(json.dumps(
+        milestones, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    payload = {
+        "schema_version": 1,
+        "source_sha": source_sha,
+        "siwc_path": "ChatGPTPlanAuth -> SIWC Responses API (test harness)",
+        "result": "PASS",
+        "milestones": milestones,
+        "milestones_sha256": milestone_digest,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(encoded)
+
+
+def test_live_evidence_export_is_allowlisted_and_bound_to_source_sha(tmp_path):
+    target = tmp_path / "private" / "evidence.json"
+    _export_live_evidence(
+        path=str(target), source_sha="a" * 40,
+        parent={"graph": {"nodes": [{
+            "phase": "EXPLORATION", "status": "COMPLETED",
+            "completion_evidence_refs": ["artifact://sha256/" + "b" * 64, "private://secret"],
+        }]}},
+        child={"graph": {"nodes": []}},
+    )
+    exported = json.loads(target.read_text(encoding="utf-8"))
+    assert exported["source_sha"] == "a" * 40
+    assert exported["milestones"][0]["evidence_refs"] == ["artifact://sha256/" + "b" * 64]
+    assert "private://secret" not in target.read_text(encoding="utf-8")
+    assert target.stat().st_mode & 0o777 == 0o600
 
 
 def _api_json(url: str, *, method="GET", payload=None, key=None):
@@ -1212,6 +1262,15 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         assert cli["observability"]["scheduler"]["worker_event_cursor"] == api_observability["scheduler"]["worker_event_cursor"]
         assert cli["lifecycle"]["children"] == parent_lifecycle["children"]
         assert cli["lifecycle"]["protocol_handoffs"] == parent_lifecycle["protocol_handoffs"]
+        export_path = os.environ.get("BANANLOOP_RPDI13_EVIDENCE_EXPORT")
+        if live_child_models and export_path:
+            source_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"],
+                cwd=Path(__file__).resolve().parents[1], text=True,
+            ).strip()
+            _export_live_evidence(
+                path=export_path, source_sha=source_sha, parent=cli, child=child_cli,
+            )
     finally:
         server.shutdown()
         thread.join(timeout=3)
