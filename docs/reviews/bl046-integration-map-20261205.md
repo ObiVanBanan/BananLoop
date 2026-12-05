@@ -55,3 +55,13 @@ The local integration adds `v2 optimize --resume`, updates RPDI13 acceptance to 
 ## Single opt-in live attempt · 2026-12-05
 
 On committed code SHA `627e4c67313e4104e584cb4fd0dca30f02893658`, the only authorized live test invocation was `BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION=1 uv run pytest -q tests/test_rpdi13_integrated_acceptance.py -k real-bwrap`. It did not pass and is not acceptance evidence: the parent Exploration protocol gate returned `REJECT` (`PROTOCOL_REJECTED`) before the Optimization resume scenario began. The report shows four completed SIWC requests (three Researcher and one Independent Verifier); no child optimizer or holdout call occurred. The failing synthetic test's temporary campaign/repository artifacts were removed. No retry was made.
+
+## REJECT follow-up · 2026-12-05
+
+The retained evidence does **not** contain the verifier's rationale, check results, raw response, or durable receipt payload. It establishes only the independent verifier's `REJECT`, terminal `PROTOCOL_REJECTED`, and the four completed SIWC requests above. The original temporary campaign artifacts were removed, and no matching raw record was found in the repository; therefore the exact rejection cause is unavailable. Any claim that the test fixture caused the rejection is a hypothesis, not a finding.
+
+Offline reproduction on this worktree passed both RPDI-13 branches: `uv run pytest -q tests/test_rpdi13_integrated_acceptance.py -k 'test-runner'` and `uv run pytest -q tests/test_rpdi13_integrated_acceptance.py -k 'real-bwrap'`. Both exercise the protocol through the production verification authority and assert a separately bound verifier receipt; the offline stub itself approves the fixture protocol. No genuine fixture defect was reproduced, so no protocol was weakened and no fix to the acceptance fixture was justified by available evidence. Existing rejection tests remain in `tests/test_v2_campaign_cli.py` and `tests/test_evaluator_verification.py`.
+
+The full offline suite passed with the repository's isolated-home plugin: `PYTHONPATH=tests/plugins:tests:src:. uv run pytest -p isolate_home -q` (100%, two expected skips). Ruff passed with `uv run ruff check .`.
+
+**Bounded retest proposal:** first recover the original verifier receipt/rationale if an external copy exists. If it identifies a correctable public fixture defect, patch and cover that defect offline while retaining independent approval and rejection tests; then request coordinator review and one fresh, owner-approved run of `tests/test_rpdi13_integrated_acceptance.py -k real-bwrap` with live mode enabled. Stop on any new `REJECT`; do not replay the old proposal or start Optimization/HOLDOUT unless the fresh independent verifier approves.
