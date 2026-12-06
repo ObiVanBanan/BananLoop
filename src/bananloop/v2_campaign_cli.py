@@ -1167,15 +1167,21 @@ def _model_token_budget_status(
         if isinstance(item.get("usage"), dict) else None
         for item in records
     ]
-    known = bool(records) and all(type(value) is int and value >= 0 for value in token_counts)
-    total = sum(token_counts) if known else None
-    per_call_overrun = (
-        any(value > per_call_limit for value in token_counts)
-        if known and per_call_limit is not None else None
-    )
-    campaign_overrun = (
-        total > campaign_limit if total is not None and campaign_limit is not None else None
-    )
+    known_values = [value for value in token_counts if type(value) is int and value >= 0]
+    known = bool(records) and len(known_values) == len(token_counts)
+    total = sum(known_values) if known else None
+    per_call_overrun = None
+    if records and per_call_limit is not None:
+        if any(value > per_call_limit for value in known_values):
+            per_call_overrun = True
+        elif known:
+            per_call_overrun = False
+    campaign_overrun = None
+    if records and campaign_limit is not None:
+        if sum(known_values) > campaign_limit:
+            campaign_overrun = True
+        elif known:
+            campaign_overrun = False
     breached = (per_call_overrun is True or campaign_overrun is True)
     return {
         "model_token_usage_known": known,
