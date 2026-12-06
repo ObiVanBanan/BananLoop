@@ -822,6 +822,41 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert pivot_table is None or graph.conn.execute(
                 "SELECT COUNT(*) FROM v2_pivot_proposals",
             ).fetchone()[0] == 0
+
+            second_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "4"])
+            assert second_args.func is cmd_v2_explore
+            second_status = second_args.func(second_args)
+            second_report = json.loads(capsys.readouterr().out)
+            assert second_status == 0
+            assert second_report["status"] == "BUDGET_BREACHED"
+            assert second_report["per_call_model_token_limit_breached"] is True
+            assert second_report["model_token_usage_known"] is False
+            assert second_report["model_tokens_observed"] is None
+            assert second_report["usage"] == "UNKNOWN"
+            assert second_report["request_history"] == []
+            assert second_report["live_model_called"] is False
+            assert second_report["automatic_replay"] is False
+            assert second_report["optimization_pivot"] == []
+            second_saved = json.loads(
+                Path(second_report["report_path"]).read_text(encoding="utf-8"),
+            )
+            assert second_saved["status"] == "BUDGET_BREACHED"
+            assert second_saved["automatic_replay"] is False
+            assert _api_json(root_url + f"/{entry.campaign_id}/lifecycle")["children"] == []
+            assert graph.conn.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type='V2_PROVIDER_CALL'",
+            ).fetchone()[0] == 2
+            assert graph.conn.execute(
+                "SELECT COUNT(*) FROM evaluator_verifier_receipts "
+                "WHERE campaign_id=? AND decision='APPROVE'",
+                (entry.campaign_id,),
+            ).fetchone()[0] == 1
+            pivot_table = graph.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v2_pivot_proposals'",
+            ).fetchone()
+            assert pivot_table is None or graph.conn.execute(
+                "SELECT COUNT(*) FROM v2_pivot_proposals",
+            ).fetchone()[0] == 0
             return
         if protocol_fault is not None:
             expected_failure = {

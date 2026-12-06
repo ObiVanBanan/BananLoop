@@ -1018,6 +1018,31 @@ def _record_provider_call(database: Path, receipt: dict[str, Any]) -> None:
         conn.close()
 
 
+def _read_durable_provider_calls(database: Path) -> list[dict[str, Any]]:
+    """Read campaign-local dispatched receipts without treating absent usage as zero."""
+    conn = sqlite3.connect(database, timeout=30)
+    try:
+        rows = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type='V2_PROVIDER_CALL' ORDER BY rowid",
+        ).fetchall()
+    finally:
+        conn.close()
+    history: list[dict[str, Any]] = []
+    for (payload_json,) in rows:
+        try:
+            receipt = json.loads(payload_json)
+        except (TypeError, ValueError):
+            # A corrupt provider-call journal entry cannot make a partial
+            # history look complete or erase a known overrun.
+            history.append({"dispatched": True, "usage": "UNKNOWN"})
+            continue
+        if not isinstance(receipt, dict):
+            history.append({"dispatched": True, "usage": "UNKNOWN"})
+        elif receipt.get("dispatched") is True:
+            history.append(receipt)
+    return history
+
+
 def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: DurableWorkerQueue,
                                        campaign_id: str, published_root: Path,
                                        auth: ChatGPTPlanAuth, model: str, timeout_seconds: int,
@@ -1377,6 +1402,29 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
     entry, state_root, _created = registry.reserve(goal, args.request_id, activate=False)
     database = state_root / "campaign.sqlite3"
     _initialize_campaign(database, spec)
+    attempt_id = "a-" + hashlib.sha256(
+        f"{entry.campaign_id}:{args.request_id}:{utc_now()}".encode(),
+    ).hexdigest()[:24]
+    durable_call_history = _read_durable_provider_calls(database)
+    durable_token_budget = _model_token_budget_status(
+        durable_call_history,
+        per_call_limit=None if benchmark_time_only else args.max_model_tokens,
+        campaign_limit=spec.budget.max_model_tokens,
+    )
+    if durable_token_budget["budget_breached"]:
+        report = {
+            "attempt_id": attempt_id, "campaign_id": entry.campaign_id,
+            "status": "BUDGET_BREACHED", "mode": "EXPLORATION", "profile": "FULL",
+            "spec_hash": spec.approved_hash(), "base_commit": spec.base_commit,
+            "read_paths": list(paths), "optimization_write_paths": list(write_paths),
+            "provider": "chatgpt_plan", "model": args.model,
+            "request_id": args.request_id, "request_history": [],
+            "usage": _aggregate_reported_usage([]), "live_model_called": False,
+            "automatic_replay": False, "optimization_pivot": [],
+            **durable_token_budget,
+        }
+        report["report_path"] = _write_live_report(state_root, report)
+        return {**report, "state_dir": str(state_root)}
     trusted_public_evidence_digests = _stage_protocol_review_attestation(
         repo=repo, state_root=state_root, spec_hash=spec.approved_hash(),
         requested_path=getattr(args, "protocol_review_attestation", None),
@@ -1455,10 +1503,6 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
         auth = ChatGPTPlanAuth()
         if not auth.status()["connected"]:
             raise V2CampaignCLIError("ChatGPT is not connected; use bananloop-chatgpt status first")
-        attempt_id = "a-" + hashlib.sha256(
-            f"{entry.campaign_id}:{args.request_id}:{utc_now()}".encode(),
-        ).hexdigest()[:24]
-
         call_history: list[dict[str, Any]] = []
 
         def observe_call(role_id: str, receipt: dict[str, Any]) -> None:
