@@ -1,0 +1,152 @@
+--- a/sopcc-online-chance-constrained-policy/environment/app/harness/runner.py
++++ b/sopcc-online-chance-constrained-policy/environment/app/harness/runner.py
+@@ -352,6 +352,8 @@
+         "wall_seconds": 0.0,
+         "abort": None,
+         "stderr_tail": "",
++        "candidate_dispatched": False,
++        "abort_origin": None,
+     }
+     started = time.monotonic()
+     proc = None
+@@ -369,6 +371,7 @@
+                 start_new_session=bool(sandbox.new_session),
+                 **privilege,
+             )
++            report["candidate_dispatched"] = True
+             _WORKERS.add(proc.pid)
+         try:
+             resource.prlimit(proc.pid, resource.RLIMIT_CPU,
+@@ -427,8 +430,10 @@
+             report["episodes"].append(outcome)
+     except WorkerGone as exc:
+         report["abort"] = report["abort"] or str(exc)
++        report["abort_origin"] = "candidate"
+     except Exception as exc:
+         report["abort"] = f"{type(exc).__name__}: {exc}"
++        report["abort_origin"] = "evaluator"
+     finally:
+         if proc is not None:
+             report["cpu_seconds"] = max(report["cpu_seconds"], _end_instance(proc))
+@@ -482,14 +487,21 @@
+         if retry_budget <= 0:
+             break
+         abort = report["abort"] or ""
+-        infra = ("closed the channel" in abort) or ("is not reading" in abort)
+-        if not infra or report["wall_seconds"] > 0.25 * sandbox.timeout:
++        if report.get("candidate_dispatched") is not False or not abort:
+             continue
+         retry_budget -= 1
+         retries.append({"instance": i, "first_abort": abort})
+         reports[i] = run_instance(
+             sandbox, candidate_dir, worker_path, python_exe,
+             panel[i]["instance"], panel[i]["noise"], seed_base + i, episodes)
++
++    # A worker that never launched is an evaluator/setup failure, not a scored
++    # candidate outcome. Likewise, an exception from the harness after launch
++    # leaves the evaluation result UNKNOWN; neither case may produce a score.
++    if any(report.get("candidate_dispatched") is not True for report in reports):
++        raise RuntimeError("SOPCC candidate worker did not launch; DEV result is UNKNOWN")
++    if any(report.get("abort_origin") == "evaluator" for report in reports):
++        raise RuntimeError("SOPCC evaluator failed after candidate dispatch; DEV result is UNKNOWN")
+ 
+     delivered, failed, draws = [], [], []
+     for i, report in enumerate(reports):
+--- a/sopcc-online-chance-constrained-policy/tests/test_public_runner_retry.py
++++ b/sopcc-online-chance-constrained-policy/tests/test_public_runner_retry.py
+@@ -0,0 +1,95 @@
++"""Boundary tests for the proposed public runner retry policy."""
++from __future__ import annotations
++
++import sys
++from pathlib import Path
++
++import numpy as np
++import pytest
++
++TASK = Path(__file__).resolve().parents[1]
++sys.path.insert(0, str(TASK / "environment/app/harness"))
++import runner  # noqa: E402
++
++
++def _report(*, dispatched: bool, abort: str | None,
++            origin: str | None, failed: bool = False) -> dict:
++    return {
++        "seed": 7,
++        "episodes": ([{"delivered": 0.0 if failed else 1.0, "failed": failed,
++                       "reason": "candidate failure" if failed else "goal"}]
++                     if dispatched else []),
++        "cpu_seconds": 0.0,
++        "wall_seconds": 0.01,
++        "abort": abort,
++        "abort_origin": origin,
++        "stderr_tail": "",
++        "candidate_dispatched": dispatched,
++    }
++
++
++def _grade(monkeypatch: pytest.MonkeyPatch, responses: list[dict]):
++    calls = []
++
++    def fake_run_instance(*args, **kwargs):
++        calls.append(None)
++        return responses.pop(0)
++
++    monkeypatch.setattr(runner, "run_instance", fake_run_instance)
++    summary = runner.grade_panel(
++        [{"instance": {}, "noise": np.zeros(1), "draw": 0}],
++        runner.Sandbox(timeout=100), "candidate", "worker", episodes=1,
++    )
++    return calls, summary
++
++
++def test_pre_dispatch_failure_may_be_retried(monkeypatch: pytest.MonkeyPatch):
++    calls, summary = _grade(monkeypatch, [
++        _report(dispatched=False, abort="OSError: worker could not be launched",
++                origin="evaluator"),
++        _report(dispatched=True, abort=None, origin=None),
++    ])
++
++    assert len(calls) == 2
++    assert summary["retried_instances"] == [{
++        "instance": 0,
++        "first_abort": "OSError: worker could not be launched",
++    }]
++    assert summary["metric"] == 1.0
++
++
++@pytest.mark.parametrize("abort", [
++    "candidate process closed the channel",
++    "candidate process is not reading: BrokenPipeError",
++])
++def test_post_dispatch_candidate_pipe_failure_is_scored_once(
++    monkeypatch: pytest.MonkeyPatch, abort: str,
++):
++    calls, summary = _grade(monkeypatch, [
++        _report(dispatched=True, abort=abort, origin="candidate", failed=True),
++    ])
++
++    assert len(calls) == 1
++    assert summary["retried_instances"] == []
++    assert summary["aborted_instances"] == 1
++    assert summary["reports"][0]["episodes"][0]["failed"] is True
++    assert summary["metric"] == 0.0
++
++
++def test_post_dispatch_evaluator_error_remains_unknown_without_score(
++    monkeypatch: pytest.MonkeyPatch,
++):
++    calls = []
++
++    def fake_run_instance(*args, **kwargs):
++        calls.append(None)
++        return _report(dispatched=True, abort="RuntimeError: evaluator failure",
++                       origin="evaluator")
++
++    monkeypatch.setattr(runner, "run_instance", fake_run_instance)
++    with pytest.raises(RuntimeError, match="DEV result is UNKNOWN"):
++        runner.grade_panel(
++            [{"instance": {}, "noise": np.zeros(1), "draw": 0}],
++            runner.Sandbox(timeout=100), "candidate", "worker", episodes=1,
++        )
++    assert len(calls) == 1

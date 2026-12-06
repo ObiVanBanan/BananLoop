@@ -1000,15 +1000,124 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
     }
 
 
-def _record_provider_call(database: Path, receipt: dict[str, Any]) -> None:
+def _decode_provider_call_rows(rows) -> list[dict[str, Any]]:
+    """Decode the append-only provider call journal conservatively."""
+    history: list[dict[str, Any]] = []
+    for (payload_json,) in rows:
+        try:
+            receipt = json.loads(payload_json)
+        except (TypeError, ValueError):
+            # A corrupt provider-call journal entry cannot make a partial
+            # history look complete or erase a known overrun.
+            history.append({"dispatched": True, "usage": "UNKNOWN"})
+            continue
+        if not isinstance(receipt, dict):
+            history.append({"dispatched": True, "usage": "UNKNOWN"})
+        elif receipt.get("dispatched") is True:
+            history.append(receipt)
+    return history
+
+
+def _read_durable_provider_calls(database: Path) -> list[dict[str, Any]]:
+    """Read campaign-local dispatched receipts without treating absent usage as zero."""
+    conn = sqlite3.connect(database, timeout=30)
+    try:
+        rows = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type='V2_PROVIDER_CALL' ORDER BY rowid",
+        ).fetchall()
+        return _decode_provider_call_rows(rows)
+    finally:
+        conn.close()
+
+
+def _read_budget_breach_marker(database: Path) -> dict[str, Any] | None:
+    conn = sqlite3.connect(database, timeout=30)
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type='V2_MODEL_TOKEN_BUDGET_BREACHED' "
+            "ORDER BY rowid LIMIT 1",
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    try:
+        marker = json.loads(row[0])
+    except (TypeError, ValueError):
+        return {}
+    return marker if isinstance(marker, dict) else {}
+
+
+def _append_budget_breach_marker(
+    conn: sqlite3.Connection, token_budget: dict[str, Any], receipt_event_seq: int,
+    *, per_call_limit: int | None, campaign_limit: int | None,
+) -> None:
+    if conn.execute(
+        "SELECT 1 FROM events WHERE event_type='V2_MODEL_TOKEN_BUDGET_BREACHED' LIMIT 1",
+    ).fetchone() is not None:
+        return
+    conn.execute(
+        "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+        ("V2_MODEL_TOKEN_BUDGET_BREACHED", json.dumps({
+            "schema": "bananloop-model-token-budget-breach-v1",
+            "receipt_event_seq": receipt_event_seq,
+            "per_call_limit": per_call_limit,
+            "campaign_limit": campaign_limit,
+            "per_call_breached": token_budget[
+                "per_call_model_token_limit_breached"],
+            "campaign_breached": token_budget[
+                "campaign_model_token_limit_breached"],
+        }, sort_keys=True, separators=(",", ":")), utc_now()),
+    )
+
+
+def _record_provider_call(
+    database: Path, receipt: dict[str, Any], *, per_call_limit: int | None,
+    campaign_limit: int | None,
+) -> None:
     conn = sqlite3.connect(database, timeout=30)
     try:
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute(
+        provider_event = conn.execute(
             "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
             ("V2_PROVIDER_CALL", json.dumps(receipt, sort_keys=True, separators=(",", ":")),
              utc_now()),
         )
+        if per_call_limit is not None or campaign_limit is not None:
+            rows = conn.execute(
+                "SELECT payload_json FROM events WHERE event_type='V2_PROVIDER_CALL' ORDER BY rowid",
+            ).fetchall()
+            token_budget = _model_token_budget_status(
+                _decode_provider_call_rows(rows),
+                per_call_limit=per_call_limit, campaign_limit=campaign_limit,
+            )
+            if token_budget["budget_breached"]:
+                _append_budget_breach_marker(
+                    conn, token_budget, int(provider_event.lastrowid),
+                    per_call_limit=per_call_limit, campaign_limit=campaign_limit,
+                )
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def _recover_budget_breach_marker(database: Path, token_budget: dict[str, Any]) -> None:
+    conn = sqlite3.connect(database, timeout=30)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT rowid FROM events WHERE event_type='V2_PROVIDER_CALL' ORDER BY rowid DESC LIMIT 1",
+        ).fetchone()
+        if row is not None:
+            _append_budget_breach_marker(
+                conn, token_budget, int(row[0]),
+                per_call_limit=token_budget["per_call_model_token_limit"],
+                campaign_limit=token_budget["campaign_model_token_limit"],
+            )
         conn.commit()
     except Exception:
         if conn.in_transaction:
@@ -1167,15 +1276,21 @@ def _model_token_budget_status(
         if isinstance(item.get("usage"), dict) else None
         for item in records
     ]
-    known = bool(records) and all(type(value) is int and value >= 0 for value in token_counts)
-    total = sum(token_counts) if known else None
-    per_call_overrun = (
-        any(value > per_call_limit for value in token_counts)
-        if known and per_call_limit is not None else None
-    )
-    campaign_overrun = (
-        total > campaign_limit if total is not None and campaign_limit is not None else None
-    )
+    known_values = [value for value in token_counts if type(value) is int and value >= 0]
+    known = bool(records) and len(known_values) == len(token_counts)
+    total = sum(known_values) if known else None
+    per_call_overrun = None
+    if records and per_call_limit is not None:
+        if any(value > per_call_limit for value in known_values):
+            per_call_overrun = True
+        elif known:
+            per_call_overrun = False
+    campaign_overrun = None
+    if records and campaign_limit is not None:
+        if sum(known_values) > campaign_limit:
+            campaign_overrun = True
+        elif known:
+            campaign_overrun = False
     breached = (per_call_overrun is True or campaign_overrun is True)
     return {
         "model_token_usage_known": known,
@@ -1371,6 +1486,57 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
     entry, state_root, _created = registry.reserve(goal, args.request_id, activate=False)
     database = state_root / "campaign.sqlite3"
     _initialize_campaign(database, spec)
+    attempt_id = "a-" + hashlib.sha256(
+        f"{entry.campaign_id}:{args.request_id}:{utc_now()}".encode(),
+    ).hexdigest()[:24]
+    durable_breach_marker = _read_budget_breach_marker(database)
+    durable_per_call_limit = (
+        durable_breach_marker.get(
+            "per_call_limit", None if benchmark_time_only else args.max_model_tokens,
+        ) if durable_breach_marker is not None else
+        None if benchmark_time_only else args.max_model_tokens
+    )
+    durable_campaign_limit = (
+        durable_breach_marker.get("campaign_limit", spec.budget.max_model_tokens)
+        if durable_breach_marker is not None else spec.budget.max_model_tokens
+    )
+    durable_call_history = (
+        _read_durable_provider_calls(database)
+        if durable_breach_marker is not None
+        or durable_per_call_limit is not None or durable_campaign_limit is not None
+        else []
+    )
+    durable_token_budget = _model_token_budget_status(
+        durable_call_history,
+        per_call_limit=durable_per_call_limit,
+        campaign_limit=durable_campaign_limit,
+    )
+    if durable_breach_marker is not None:
+        if type(durable_breach_marker.get("per_call_breached")) is bool:
+            durable_token_budget["per_call_model_token_limit_breached"] = (
+                durable_breach_marker["per_call_breached"]
+            )
+        if type(durable_breach_marker.get("campaign_breached")) is bool:
+            durable_token_budget["campaign_model_token_limit_breached"] = (
+                durable_breach_marker["campaign_breached"]
+            )
+        durable_token_budget["budget_breached"] = True
+    if durable_token_budget["budget_breached"]:
+        if durable_breach_marker is None:
+            _recover_budget_breach_marker(database, durable_token_budget)
+        report = {
+            "attempt_id": attempt_id, "campaign_id": entry.campaign_id,
+            "status": "BUDGET_BREACHED", "mode": "EXPLORATION", "profile": "FULL",
+            "spec_hash": spec.approved_hash(), "base_commit": spec.base_commit,
+            "read_paths": list(paths), "optimization_write_paths": list(write_paths),
+            "provider": "chatgpt_plan", "model": args.model,
+            "request_id": args.request_id, "request_history": [],
+            "usage": _aggregate_reported_usage([]), "live_model_called": False,
+            "automatic_replay": False, "optimization_pivot": [],
+            **durable_token_budget,
+        }
+        report["report_path"] = _write_live_report(state_root, report)
+        return {**report, "state_dir": str(state_root)}
     trusted_public_evidence_digests = _stage_protocol_review_attestation(
         repo=repo, state_root=state_root, spec_hash=spec.approved_hash(),
         requested_path=getattr(args, "protocol_review_attestation", None),
@@ -1449,16 +1615,16 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
         auth = ChatGPTPlanAuth()
         if not auth.status()["connected"]:
             raise V2CampaignCLIError("ChatGPT is not connected; use bananloop-chatgpt status first")
-        attempt_id = "a-" + hashlib.sha256(
-            f"{entry.campaign_id}:{args.request_id}:{utc_now()}".encode(),
-        ).hexdigest()[:24]
-
         call_history: list[dict[str, Any]] = []
 
         def observe_call(role_id: str, receipt: dict[str, Any]) -> None:
             recorded = {"attempt_id": attempt_id, "role_id": role_id, **receipt}
             call_history.append(recorded)
-            _record_provider_call(database, recorded)
+            _record_provider_call(
+                database, recorded,
+                per_call_limit=None if benchmark_time_only else args.max_model_tokens,
+                campaign_limit=spec.budget.max_model_tokens,
+            )
 
         def observe_dispatch(role_id: str, deadline: float | None = None):
             def record(receipt: dict[str, Any]) -> None:
@@ -1474,6 +1640,15 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             return record
 
         def guard_dispatch(deadline: float | None = None) -> None:
+            token_budget = _model_token_budget_status(
+                call_history,
+                per_call_limit=None if benchmark_time_only else args.max_model_tokens,
+                campaign_limit=spec.budget.max_model_tokens,
+            )
+            if token_budget["budget_breached"]:
+                raise V2CampaignCLIError(
+                    "known model-token budget overrun; stopping before another dispatch",
+                )
             active_deadline = (runtime.adapter.campaign_deadline_epoch
                                if deadline is None else deadline)
             try:
@@ -1616,6 +1791,14 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 for source in (reviews_before, reviews_after)
                 for item in source.get("approved_protocols", ())
             }
+            token_budget = _model_token_budget_status(
+                call_history,
+                per_call_limit=None if benchmark_time_only else args.max_model_tokens,
+                campaign_limit=spec.budget.max_model_tokens,
+            )
+            if token_budget["budget_breached"]:
+                result["status"] = "BUDGET_BREACHED"
+                approval_digests.clear()
             for approval_digest in sorted(approval_digests):
                 result["optimization_pivot"].append(_record_verified_optimization_pivot(
                     repo=repo, state_root=state_root, campaign_id=entry.campaign_id,

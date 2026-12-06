@@ -96,6 +96,50 @@ def test_model_token_budget_keeps_missing_provider_usage_unknown():
     assert status["budget_breached"] is False
 
 
+def test_model_token_budget_retains_known_overrun_with_partial_receipts():
+    status = _model_token_budget_status([
+        {"role_id": "researcher", "dispatched": True, "usage": "UNKNOWN"},
+        {"role_id": "independent_verifier", "dispatched": True,
+         "usage": {"input_tokens": 3673, "output_tokens": 904, "total_tokens": 4577}},
+        {"dispatched": False, "usage": {"total_tokens": 99999}},
+    ], per_call_limit=2048, campaign_limit=5000)
+
+    assert status["model_token_usage_known"] is False
+    assert status["model_tokens_observed"] is None
+    assert status["per_call_model_token_limit_breached"] is True
+    assert status["campaign_model_token_limit_breached"] is None
+    assert status["budget_breached"] is True
+
+
+def test_partial_usage_cannot_claim_no_campaign_overrun_or_count_missing_as_zero():
+    status = _model_token_budget_status([
+        {"dispatched": True, "usage": {"total_tokens": 100}},
+        {"dispatched": True, "usage": "UNKNOWN"},
+    ], per_call_limit=2048, campaign_limit=200)
+    assert status["model_tokens_observed"] is None
+    assert status["campaign_model_token_limit_breached"] is None
+    assert status["budget_breached"] is False
+    assert status["per_call_model_token_limit_breached"] is None
+
+
+def test_partial_history_campaign_lower_bound_can_prove_overrun():
+    status = _model_token_budget_status([
+        {"dispatched": True, "usage": {"total_tokens": 300}},
+        {"dispatched": True, "usage": "UNKNOWN"},
+    ], per_call_limit=2048, campaign_limit=250)
+    assert status["model_token_usage_known"] is False
+    assert status["model_tokens_observed"] is None
+    assert status["campaign_model_token_limit_breached"] is True
+    assert status["budget_breached"] is True
+
+
+def test_equal_threshold_is_not_per_call_overrun():
+    status = _model_token_budget_status([
+        {"dispatched": True, "usage": {"total_tokens": 2048}},
+    ], per_call_limit=2048, campaign_limit=5000)
+    assert status["per_call_model_token_limit_breached"] is False
+
+
 def test_protocol_review_status_matches_durable_approval_or_rejection():
     assert _protocol_review_terminal_status(
         pending=[], reviews=[{"decision": "APPROVE"}],
