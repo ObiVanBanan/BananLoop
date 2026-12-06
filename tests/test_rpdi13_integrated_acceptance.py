@@ -807,6 +807,10 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert verifier_receipts[0]["usage"] == {
                 "input_tokens": 3673, "output_tokens": 904, "total_tokens": 4577,
             }
+            assert graph.conn.execute(
+                "SELECT COUNT(*) FROM events "
+                "WHERE event_type='V2_MODEL_TOKEN_BUDGET_BREACHED'",
+            ).fetchone()[0] == 1
             assert any(item.get("decision") == "APPROVE"
                        for item in exploration["protocol_reviews"])
             saved_report = json.loads(
@@ -823,6 +827,11 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 "SELECT COUNT(*) FROM v2_pivot_proposals",
             ).fetchone()[0] == 0
 
+            # Simulate the legacy 3d284df state: durable call receipts exist,
+            # but no typed breach latch was written at receipt time.
+            graph.conn.execute(
+                "DELETE FROM events WHERE event_type='V2_MODEL_TOKEN_BUDGET_BREACHED'",
+            )
             second_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "4"])
             assert second_args.func is cmd_v2_explore
             second_status = second_args.func(second_args)
@@ -847,6 +856,10 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 "SELECT COUNT(*) FROM events WHERE event_type='V2_PROVIDER_CALL'",
             ).fetchone()[0] == 2
             assert graph.conn.execute(
+                "SELECT COUNT(*) FROM events "
+                "WHERE event_type='V2_MODEL_TOKEN_BUDGET_BREACHED'",
+            ).fetchone()[0] == 1
+            assert graph.conn.execute(
                 "SELECT COUNT(*) FROM evaluator_verifier_receipts "
                 "WHERE campaign_id=? AND decision='APPROVE'",
                 (entry.campaign_id,),
@@ -857,6 +870,23 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert pivot_table is None or graph.conn.execute(
                 "SELECT COUNT(*) FROM v2_pivot_proposals",
             ).fetchone()[0] == 0
+
+            changed_cap_command = list(explore_command)
+            cap_index = changed_cap_command.index("--max-model-tokens") + 1
+            changed_cap_command[cap_index] = "6000"
+            third_args = parser().parse_args([*changed_cap_command, "--approve-up-to-calls", "4"])
+            assert third_args.func is cmd_v2_explore
+            third_status = third_args.func(third_args)
+            third_report = json.loads(capsys.readouterr().out)
+            assert third_status == 0
+            assert third_report["status"] == "BUDGET_BREACHED"
+            assert third_report["per_call_model_token_limit"] == 2048
+            assert third_report["per_call_model_token_limit_breached"] is True
+            assert third_report["request_history"] == []
+            assert third_report["automatic_replay"] is False
+            assert graph.conn.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type='V2_PROVIDER_CALL'",
+            ).fetchone()[0] == 2
             return
         if protocol_fault is not None:
             expected_failure = {

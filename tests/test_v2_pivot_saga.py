@@ -212,6 +212,32 @@ def _saga(setup, fault_hook=None):
     )
 
 
+def _record_known_token_budget_breach(setup, *, add_marker=True):
+    receipt = {
+        "attempt_id": "offline-attempt", "role_id": "independent_verifier",
+        "dispatched": True,
+        "usage": {"input_tokens": 3673, "output_tokens": 904, "total_tokens": 4577},
+    }
+    with sqlite3.connect(setup["parent_db"]) as conn:
+        cursor = conn.execute(
+            "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+            ("V2_PROVIDER_CALL", json.dumps(receipt), "2026-12-01T00:00:00Z"),
+        )
+        if add_marker:
+            conn.execute(
+                "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+                ("V2_MODEL_TOKEN_BUDGET_BREACHED", json.dumps({
+                    "schema": "bananloop-model-token-budget-breach-v1",
+                    "receipt_event_seq": cursor.lastrowid,
+                    "per_call_limit": 2048,
+                    "campaign_limit": None,
+                    "per_call_breached": True,
+                    "campaign_breached": None,
+                }), "2026-12-01T00:00:00Z"),
+            )
+    return receipt
+
+
 def _seed_parent_protocol_approval(setup):
     parent_spec = setup["parent_spec"]
     published = (
@@ -975,6 +1001,117 @@ def test_supervised_pivot_keeps_explicit_approval_requirement_and_receipt(tmp_pa
         assert child.parent.pivot_decision_id == "approval-request-1"
     finally:
         conn.close()
+
+
+def test_manual_v2_pivot_proposal_is_blocked_by_durable_usage_breach(tmp_path):
+    setup = _setup(tmp_path, mode="SUPERVISED")
+    _record_known_token_budget_breach(setup)
+    app = CampaignApplication(setup["repo"], campaign_id=setup["parent_id"])
+
+    with pytest.raises(PivotSagaError, match="model-token budget breach"):
+        app.v2_record_pivot_proposal(setup["proposal"])
+
+    with sqlite3.connect(setup["parent_db"]) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM v2_pivot_proposals").fetchone()[0] == 0
+
+
+def test_manual_v2_pivot_approval_is_blocked_but_rejection_remains_available(tmp_path):
+    setup = _setup(tmp_path, mode="SUPERVISED")
+    app = CampaignApplication(setup["repo"], campaign_id=setup["parent_id"])
+    app.v2_record_pivot_proposal(setup["proposal"])
+    _record_known_token_budget_breach(setup)
+    approval = PivotDecisionCommand(
+        campaign_id=setup["parent_id"], request_id="post-breach-approval",
+        proposal_id=setup["proposal"].proposal_id,
+        digest=setup["proposal"].digest, decision="approve",
+    )
+
+    with pytest.raises(PivotSagaError, match="model-token budget breach"):
+        app.v2_pivot_decision(approval)
+
+    rejection = PivotDecisionCommand(
+        campaign_id=setup["parent_id"], request_id="post-breach-rejection",
+        proposal_id=setup["proposal"].proposal_id,
+        digest=setup["proposal"].digest, decision="reject",
+        rejection_action="continue_old_plan",
+    )
+    assert app.v2_pivot_decision(rejection)["status"] == "REJECTED"
+
+
+def test_manual_execution_cannot_replay_preexisting_approval_after_breach(tmp_path):
+    setup = _setup(tmp_path, mode="SUPERVISED")
+    app = CampaignApplication(setup["repo"], campaign_id=setup["parent_id"])
+    app.v2_record_pivot_proposal(setup["proposal"])
+    approval = PivotDecisionCommand(
+        campaign_id=setup["parent_id"], request_id="preexisting-approval",
+        proposal_id=setup["proposal"].proposal_id,
+        digest=setup["proposal"].digest, decision="approve",
+    )
+    app.v2_pivot_decision(approval)
+    receipt = _record_known_token_budget_breach(setup, add_marker=False)
+    parent_dir, _ = setup["registry"].resolve(setup["parent_id"], activate=False)
+    report_dir = parent_dir / "reports"
+    report_dir.mkdir()
+    (report_dir / "v2-owner-run-legacy.json").write_text(json.dumps({
+        "campaign_id": setup["parent_id"], "budget_breached": True,
+        "per_call_model_token_limit": 2048,
+        "campaign_model_token_limit": None,
+        "request_history": [receipt],
+    }), encoding="utf-8")
+
+    with pytest.raises(PivotSagaError, match="model-token budget breach"):
+        CampaignApplication(
+            setup["repo"], campaign_id=setup["parent_id"],
+        ).v2_execute_pivot(
+            setup["proposal"].proposal_id, setup["proposal"].digest,
+            "post-breach-execute",
+        )
+
+    ledger = setup["registry"].budget_ledger()
+    assert ledger.conn.execute("SELECT COUNT(*) FROM child_allocations").fetchone()[0] == 0
+    ledger.close()
+    with sqlite3.connect(setup["parent_db"]) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM v2_pivot_sagas").fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT COUNT(*) FROM events "
+            "WHERE event_type='V2_MODEL_TOKEN_BUDGET_BREACHED'",
+        ).fetchone()[0] == 1
+        assert conn.execute(
+            "SELECT decision,status FROM v2_pivot_decisions WHERE request_id=?",
+            (approval.request_id,),
+        ).fetchone() == ("approve", "APPROVED")
+
+
+def test_legacy_receipt_recovery_latches_manual_pivot_fence(tmp_path):
+    from bananloop.v2_campaign_cli import (
+        _model_token_budget_status, _read_durable_provider_calls,
+        _recover_budget_breach_marker,
+    )
+
+    setup = _setup(tmp_path, mode="SUPERVISED")
+    app = CampaignApplication(setup["repo"], campaign_id=setup["parent_id"])
+    app.v2_record_pivot_proposal(setup["proposal"])
+    approval = PivotDecisionCommand(
+        campaign_id=setup["parent_id"], request_id="legacy-preexisting-approval",
+        proposal_id=setup["proposal"].proposal_id,
+        digest=setup["proposal"].digest, decision="approve",
+    )
+    app.v2_pivot_decision(approval)
+    _record_known_token_budget_breach(setup, add_marker=False)
+    token_budget = _model_token_budget_status(
+        _read_durable_provider_calls(setup["parent_db"]),
+        per_call_limit=2048, campaign_limit=None,
+    )
+    assert token_budget["per_call_model_token_limit_breached"] is True
+    _recover_budget_breach_marker(setup["parent_db"], token_budget)
+
+    with pytest.raises(PivotSagaError, match="model-token budget breach"):
+        CampaignApplication(
+            setup["repo"], campaign_id=setup["parent_id"],
+        ).v2_execute_pivot(
+            setup["proposal"].proposal_id, setup["proposal"].digest,
+            "legacy-post-breach-execute",
+        )
 
 
 def test_supervised_approved_plan_can_expand_scope_capabilities_and_funded_budget(tmp_path):
