@@ -275,19 +275,21 @@ def _nested_bwrap_available(binary: str) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("real_isolation", "force_protocol_reject", "protocol_fault"),
+    ("real_isolation", "force_protocol_reject", "protocol_fault", "partial_usage_breach"),
     [
-        pytest.param(False, False, None, id="test-runner"),
-        pytest.param(True, False, None, id="real-bwrap",
+        pytest.param(False, False, None, False, id="test-runner"),
+        pytest.param(True, False, None, False, id="real-bwrap",
                      marks=pytest.mark.skipif(os.name == "nt",
                                               reason="bubblewrap process isolation is Linux-only")),
-        pytest.param(False, True, None, id="test-runner-protocol-reject"),
-        pytest.param(False, False, "missing-intent", id="test-runner-missing-intent"),
-        pytest.param(False, False, "mismatched-binding", id="test-runner-mismatched-binding"),
+        pytest.param(False, True, None, False, id="test-runner-protocol-reject"),
+        pytest.param(False, False, "missing-intent", False, id="test-runner-missing-intent"),
+        pytest.param(False, False, "mismatched-binding", False, id="test-runner-mismatched-binding"),
+        pytest.param(False, False, None, True, id="test-runner-partial-usage-overrun"),
     ],
 )
 def test_exploration_research_handoff_child_agrees_through_api_and_cli(
     tmp_path, capsys, monkeypatch, real_isolation, force_protocol_reject, protocol_fault,
+    partial_usage_breach,
     offline_lease_supervision,
 ):
     from pathlib import Path
@@ -551,7 +553,7 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         "--optimization-write-path", "src/optimizer/model/ranker.py",
         "--evaluator-fixture", str(fixture_path),
         "--max-agent-calls", "20", "--max-model-tokens",
-        "2048" if live_child_models else "128",
+        "2048" if live_child_models or partial_usage_breach else "128",
         "--max-iterations", "3", "--timeout-seconds", "60",
     ]
     preflight_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "0"])
@@ -746,7 +748,10 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                         ),
                     ).model_dump(mode="json")
                     receipt = {"request_id": "offline-verifier", "status": "COMPLETED",
-                               "dispatched": True, "usage": "UNKNOWN"}
+                               "dispatched": True, "usage": (
+                                   {"input_tokens": 3673, "output_tokens": 904,
+                                    "total_tokens": 4577} if partial_usage_breach else "UNKNOWN"
+                               )}
                     self.request_history.append(receipt)
                     if self.call_observer:
                         self.call_observer(receipt)
@@ -787,6 +792,37 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         assert explore_args.func is cmd_v2_explore
         command_status = explore_args.func(explore_args)
         exploration = json.loads(capsys.readouterr().out)
+        if partial_usage_breach:
+            assert command_status == 0
+            assert exploration["status"] == "BUDGET_BREACHED"
+            assert exploration["per_call_model_token_limit"] == 2048
+            assert exploration["per_call_model_token_limit_breached"] is True
+            assert exploration["budget_breached"] is True
+            assert exploration["automatic_replay"] is False
+            verifier_receipts = [
+                item for item in exploration["request_history"]
+                if item.get("role_id") == "independent_verifier"
+            ]
+            assert len(verifier_receipts) == 1
+            assert verifier_receipts[0]["usage"] == {
+                "input_tokens": 3673, "output_tokens": 904, "total_tokens": 4577,
+            }
+            assert any(item.get("decision") == "APPROVE"
+                       for item in exploration["protocol_reviews"])
+            saved_report = json.loads(
+                Path(exploration["report_path"]).read_text(encoding="utf-8"),
+            )
+            assert saved_report["status"] == "BUDGET_BREACHED"
+            assert saved_report["automatic_replay"] is False
+            assert exploration["optimization_pivot"] == []
+            assert _api_json(root_url + f"/{entry.campaign_id}/lifecycle")["children"] == []
+            pivot_table = graph.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v2_pivot_proposals'",
+            ).fetchone()
+            assert pivot_table is None or graph.conn.execute(
+                "SELECT COUNT(*) FROM v2_pivot_proposals",
+            ).fetchone()[0] == 0
+            return
         if protocol_fault is not None:
             expected_failure = {
                 "missing-intent": "V2RuntimeError",

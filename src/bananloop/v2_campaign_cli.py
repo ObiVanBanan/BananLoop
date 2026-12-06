@@ -1480,6 +1480,15 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             return record
 
         def guard_dispatch(deadline: float | None = None) -> None:
+            token_budget = _model_token_budget_status(
+                call_history,
+                per_call_limit=None if benchmark_time_only else args.max_model_tokens,
+                campaign_limit=spec.budget.max_model_tokens,
+            )
+            if token_budget["budget_breached"]:
+                raise V2CampaignCLIError(
+                    "known model-token budget overrun; stopping before another dispatch",
+                )
             active_deadline = (runtime.adapter.campaign_deadline_epoch
                                if deadline is None else deadline)
             try:
@@ -1622,6 +1631,14 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 for source in (reviews_before, reviews_after)
                 for item in source.get("approved_protocols", ())
             }
+            token_budget = _model_token_budget_status(
+                call_history,
+                per_call_limit=None if benchmark_time_only else args.max_model_tokens,
+                campaign_limit=spec.budget.max_model_tokens,
+            )
+            if token_budget["budget_breached"]:
+                result["status"] = "BUDGET_BREACHED"
+                approval_digests.clear()
             for approval_digest in sorted(approval_digests):
                 result["optimization_pivot"].append(_record_verified_optimization_pivot(
                     repo=repo, state_root=state_root, campaign_id=entry.campaign_id,
