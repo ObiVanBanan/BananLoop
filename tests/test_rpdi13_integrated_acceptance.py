@@ -31,13 +31,14 @@ from bananloop.chatgpt_responses import (
 )
 from bananloop.contracts import (
     AutonomyScopeV2, CapabilityPolicyV2, ExplorationCampaignSpecV2,
-    ProtocolCase, ProtocolManifest,
 )
 from bananloop.evaluator_verification import (
-    EvaluatorProtocolAuthority, EvaluatorProtocolDraftV1, EvaluatorProtocolV1,
-    EvaluatorTierManifestV1, EvaluatorVerificationAdapter, IntegrationVerifierOutputV1,
+    EvaluatorProtocolAuthority, EvaluatorProtocolDraftV1, EvaluatorProtocolIntentV1,
+    EvaluatorVerificationAdapter,
+    IntegrationVerifierOutputV1,
     ProtocolVerifierOutputV1,
 )
+from bananloop.evaluator_fixture import EvaluatorFixtureV1
 from bananloop.graph_store import GraphRepository
 from bananloop.registry import CampaignRegistry
 from bananloop.research_ledger import ResearchLedger
@@ -46,7 +47,7 @@ from bananloop.roles import (
     PinnedRoleExecutorV1, RoleDefinitionV1, RoleRegistryV1, TeamManifestAuthority,
 )
 from bananloop.trusted_evaluator import (
-    TrustedEvaluatorAdapter, TrustedEvaluatorRunner, _case_protocol_digest,
+    TrustedEvaluatorAdapter, TrustedEvaluatorRunner,
 )
 
 from test_exploration_adapter import _role_registry, _source_repo
@@ -274,17 +275,19 @@ def _nested_bwrap_available(binary: str) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("real_isolation", "force_protocol_reject"),
+    ("real_isolation", "force_protocol_reject", "protocol_fault"),
     [
-        pytest.param(False, False, id="test-runner"),
-        pytest.param(True, False, id="real-bwrap",
+        pytest.param(False, False, None, id="test-runner"),
+        pytest.param(True, False, None, id="real-bwrap",
                      marks=pytest.mark.skipif(os.name == "nt",
                                               reason="bubblewrap process isolation is Linux-only")),
-        pytest.param(False, True, id="test-runner-protocol-reject"),
+        pytest.param(False, True, None, id="test-runner-protocol-reject"),
+        pytest.param(False, False, "missing-intent", id="test-runner-missing-intent"),
+        pytest.param(False, False, "mismatched-binding", id="test-runner-mismatched-binding"),
     ],
 )
 def test_exploration_research_handoff_child_agrees_through_api_and_cli(
-    tmp_path, capsys, monkeypatch, real_isolation, force_protocol_reject,
+    tmp_path, capsys, monkeypatch, real_isolation, force_protocol_reject, protocol_fault,
     offline_lease_supervision,
 ):
     from pathlib import Path
@@ -375,73 +378,26 @@ def test_exploration_research_handoff_child_agrees_through_api_and_cli(
         version=1, allowed_paths=("src/optimizer",),
         max_child_depth=2, max_child_campaigns=1,
     )
-    spec = ExplorationCampaignSpecV2.model_validate({
-        "schema_version": 2,
-        "mode": "EXPLORATION",
-        "goal": "Collect a bounded observation, then hand off frozen optimization.",
-        "source_repo": str(repo),
-        "base_commit": base_commit,
-        "autonomy": {
-            "mode": "SUPERVISED", "scope_digest": scope.content_digest(),
-            "scope_version": scope.version, "scope": scope.model_dump(mode="json"),
-            "capability_policy": policy.model_dump(mode="json"),
-        },
-        "budget": {"max_agent_calls": 20, "max_evaluator_calls": 20,
-                   "max_experiments": 5, "max_attempts": 8},
-        "role_registry_digest": roles.digest(),
-        "evaluation": None,
-    })
-
-    monkeypatch.setattr(
-        "bananloop.v2_campaign_cli._build_spec",
-        lambda *args, **kwargs: (spec, roles, policy),
-    )
-    registry = CampaignRegistry(repo)
-    explore_command = [
-        "v2", "explore", "--repo", str(repo), "--request-id", "rpdi13-integrated",
-        "--goal", spec.goal, "--read-path", "README.md",
-        "--read-path", "src/optimizer/model/ranker.py",
-        "--optimization-write-path", "src/optimizer/model/ranker.py",
-        "--max-agent-calls", "20", "--max-model-tokens",
-        "2048" if live_child_models else "128",
-        "--max-iterations", "3", "--timeout-seconds", "60",
-    ]
-    preflight_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "0"])
-    assert preflight_args.func is not None and preflight_args.func(preflight_args) == 0
-    preflight = json.loads(capsys.readouterr().out)
-    assert preflight["status"] == "READY_FOR_OWNER_APPROVAL"
-    assert preflight["live_model_called"] is False
-    entry, state_root, created = registry.reserve(spec.goal, "rpdi13-integrated")
-    assert not created and entry.campaign_id == preflight["campaign_id"]
-    database = state_root / "campaign.sqlite3"
-    queue = registry.worker_queue()
-    graph = GraphRepository.open(str(database), campaign_id=entry.campaign_id)
-    server = create_server(str(repo), port=0, token=TOKEN, poll_seconds=0.05)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    root_url = f"http://127.0.0.1:{server.server_port}/v1/campaigns"
-
-    try:
-        tier_inputs = {
-            "dev": (
-                ("dev-boundary", b'{"value":1,"target":1,"tier":"dev"}'),
-                ("dev-positive", b'{"value":3,"target":1,"tier":"dev"}'),
-            ),
-            "validation": (
-                ("validation-boundary", b'{"value":1,"target":1,"tier":"validation"}'),
-                ("validation-positive", b'{"value":3,"target":1,"tier":"validation"}'),
-            ),
-            "holdout": (
-                ("holdout-boundary", b'{"value":1,"target":1,"tier":"holdout"}'),
-                ("holdout-positive", b'{"value":3,"target":1,"tier":"holdout"}'),
-            ),
-        }
-        all_input_digests = {
-            hashlib.sha256(data).hexdigest()
-            for cases in tier_inputs.values() for _, data in cases
-        }
-        bundle_buffer = io.BytesIO()
-        evaluator = b'''import json, os, subprocess
+    tier_inputs = {
+        "dev": (
+            ("dev-boundary", b'{"value":1,"target":1,"tier":"dev"}'),
+            ("dev-positive", b'{"value":3,"target":1,"tier":"dev"}'),
+        ),
+        "validation": (
+            ("validation-boundary", b'{"value":1,"target":1,"tier":"validation"}'),
+            ("validation-positive", b'{"value":3,"target":1,"tier":"validation"}'),
+        ),
+        "holdout": (
+            ("holdout-boundary", b'{"value":1,"target":1,"tier":"holdout"}'),
+            ("holdout-positive", b'{"value":3,"target":1,"tier":"holdout"}'),
+        ),
+    }
+    all_input_digests = {
+        hashlib.sha256(data).hexdigest()
+        for cases in tier_inputs.values() for _, data in cases
+    }
+    bundle_buffer = io.BytesIO()
+    evaluator = b'''import json, os, subprocess
 from pathlib import Path
 tier = Path(os.environ["BANANLOOP_TIER"])
 manifest = json.loads((tier / "manifest.json").read_text())
@@ -502,7 +458,7 @@ print(json.dumps({
     } for item in cases],
 }))
 '''
-        candidate_worker = b'''import contextlib, importlib.util, json, sys
+    candidate_worker = b'''import contextlib, importlib.util, json, sys
 from pathlib import Path
 ranker_path = Path("/workspace/candidate/src/optimizer/model/ranker.py")
 if not ranker_path.is_file():
@@ -528,69 +484,92 @@ if type(prediction) is not int or prediction not in (0, 1):
     raise SystemExit("candidate ranker must return integer label 0 or 1")
 sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
 '''
-        with zipfile.ZipFile(bundle_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("evaluate.py", evaluator)
-            archive.writestr("candidate_worker.py", candidate_worker)
-        bundle_bytes = bundle_buffer.getvalue()
-        bundle_digest = hashlib.sha256(bundle_bytes).hexdigest()
-        preliminary = EvaluatorProtocolV1(
-            protocol_id="integrated-quality", version=1,
-            source_snapshot_id=base_commit,
-            evaluator_bundle_sha256=bundle_digest,
-            entrypoint=("python3", "{evaluator}/evaluate.py"),
-            metric_id="quality", metric_field="quality", direction="MAXIMIZE",
-            aggregation="MEAN",
-            timeout_seconds=120,
-            tiers=(
-                EvaluatorTierManifestV1(tier="dev", manifest_sha256="0" * 64, case_count=2),
-                EvaluatorTierManifestV1(tier="holdout", manifest_sha256="0" * 64, case_count=2),
-                EvaluatorTierManifestV1(tier="validation", manifest_sha256="0" * 64, case_count=2),
-            ),
-            repeatability_runs=2,
-        )
-        tier_manifest_data = {}
-        for tier, items in tier_inputs.items():
-            manifest = ProtocolManifest(
-                protocol_sha256=_case_protocol_digest(preliminary),
-                cases=tuple(ProtocolCase(
-                    case_id=case_id, repetition=0,
-                    input_sha256=hashlib.sha256(case_bytes).hexdigest(),
-                ) for case_id, case_bytes in items),
-            )
-            manifest_bytes = json.dumps(
-                manifest.model_dump(mode="json"), sort_keys=True, separators=(",", ":"),
-            ).encode()
-            tier_manifest_data[tier] = (
-                manifest_bytes, hashlib.sha256(manifest_bytes).hexdigest(),
-            )
-        manifest_bytes, manifest_digest = tier_manifest_data["dev"]
-        validation_manifest_bytes, validation_manifest_digest = tier_manifest_data["validation"]
-        holdout_manifest_bytes, holdout_manifest_digest = tier_manifest_data["holdout"]
-        protocol = preliminary.model_copy(update={
-            "tiers": (
-                EvaluatorTierManifestV1(tier="dev", manifest_sha256=manifest_digest, case_count=2),
-                EvaluatorTierManifestV1(tier="holdout", manifest_sha256=holdout_manifest_digest, case_count=2),
-                EvaluatorTierManifestV1(tier="validation", manifest_sha256=validation_manifest_digest, case_count=2),
-            ),
-        })
-        protocol_artifacts = {
-            "bundle.dat": bundle_bytes,
-            "tier1_manifest.json": manifest_bytes,
-            "tier2_manifest.json": validation_manifest_bytes,
-            "tier3_manifest.json": holdout_manifest_bytes,
-        }
-        for tier_name, tier_number in (("dev", 1), ("validation", 2), ("holdout", 3)):
-            for index, (_case_id, case_bytes) in enumerate(tier_inputs[tier_name]):
-                protocol_artifacts[f"tier{tier_number}_input_{index}.json"] = case_bytes
-        protocol_artifact_digests = {
-            name: hashlib.sha256(content).hexdigest()
-            for name, content in protocol_artifacts.items()
-        }
-        protocol_evidence_refs = tuple(
-            f"artifact://sha256/{protocol_artifact_digests[name]}"
-            for name in ("bundle.dat", "tier1_manifest.json", "tier1_input_0.json",
-                         "tier1_input_1.json")
-        )
+    with zipfile.ZipFile(bundle_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("evaluate.py", evaluator)
+        archive.writestr("candidate_worker.py", candidate_worker)
+    bundle_bytes = bundle_buffer.getvalue()
+    fixture = EvaluatorFixtureV1.model_validate({
+        "schema_version": 1,
+        "evaluator_bundle_base64": base64.b64encode(bundle_bytes).decode("ascii"),
+        "entrypoint": ["python3", "{evaluator}/evaluate.py"],
+        "tiers": [{
+            "tier": tier,
+            "cases": [{
+                "case_id": case_id,
+                "input_base64": base64.b64encode(case_bytes).decode("ascii"),
+            } for case_id, case_bytes in tier_inputs[tier]],
+        } for tier in ("dev", "holdout", "validation")],
+    })
+    protocol_intent = EvaluatorProtocolIntentV1(
+        protocol_id="integrated-quality", version=1,
+        metric_id="quality", metric_field="quality", direction="MAXIMIZE",
+        aggregation="MEAN", repeatability_runs=2, timeout_seconds=120,
+    )
+    protocol_draft, fixture_artifacts = fixture.bind(
+        protocol_intent, source_snapshot_id=base_commit,
+    )
+    protocol = protocol_draft.protocol
+    manifest_bytes = fixture_artifacts["core-assets/manifests/tier-0.json"]
+    holdout_manifest_digest = next(
+        item.manifest_sha256 for item in protocol.tiers if item.tier == "holdout"
+    )
+    intent_digest = hashlib.sha256(json.dumps(
+        protocol_intent.model_dump(mode="json"), sort_keys=True,
+        separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
+    fixture_path = tmp_path / "synthetic-evaluator-fixture.json"
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    fixture_path.chmod(0o600)
+
+    spec = ExplorationCampaignSpecV2.model_validate({
+        "schema_version": 2,
+        "mode": "EXPLORATION",
+        "goal": "Collect a bounded observation, then hand off frozen optimization.",
+        "source_repo": str(repo),
+        "base_commit": base_commit,
+        "autonomy": {
+            "mode": "SUPERVISED", "scope_digest": scope.content_digest(),
+            "scope_version": scope.version, "scope": scope.model_dump(mode="json"),
+            "capability_policy": policy.model_dump(mode="json"),
+        },
+        "budget": {"max_agent_calls": 20, "max_evaluator_calls": 20,
+                   "max_experiments": 5, "max_attempts": 8},
+        "role_registry_digest": roles.digest(),
+        "evaluation": None,
+        "evaluator_fixture_digest": fixture.content_digest(),
+    })
+
+    monkeypatch.setattr(
+        "bananloop.v2_campaign_cli._build_spec",
+        lambda *args, **kwargs: (spec, roles, policy),
+    )
+    registry = CampaignRegistry(repo)
+    explore_command = [
+        "v2", "explore", "--repo", str(repo), "--request-id", "rpdi13-integrated",
+        "--goal", spec.goal, "--read-path", "README.md",
+        "--read-path", "src/optimizer/model/ranker.py",
+        "--optimization-write-path", "src/optimizer/model/ranker.py",
+        "--evaluator-fixture", str(fixture_path),
+        "--max-agent-calls", "20", "--max-model-tokens",
+        "2048" if live_child_models else "128",
+        "--max-iterations", "3", "--timeout-seconds", "60",
+    ]
+    preflight_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "0"])
+    assert preflight_args.func is not None and preflight_args.func(preflight_args) == 0
+    preflight = json.loads(capsys.readouterr().out)
+    assert preflight["status"] == "READY_FOR_OWNER_APPROVAL"
+    assert preflight["live_model_called"] is False
+    entry, state_root, created = registry.reserve(spec.goal, "rpdi13-integrated")
+    assert not created and entry.campaign_id == preflight["campaign_id"]
+    database = state_root / "campaign.sqlite3"
+    queue = registry.worker_queue()
+    graph = GraphRepository.open(str(database), campaign_id=entry.campaign_id)
+    server = create_server(str(repo), port=0, token=TOKEN, poll_seconds=0.05)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    root_url = f"http://127.0.0.1:{server.server_port}/v1/campaigns"
+
+    try:
         observed_turns = []
 
         def mock_researcher(public_input, **_pinned):
@@ -600,7 +579,7 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             artifact_digest = hashlib.sha256(content.encode()).hexdigest()
             finding_key = "ranker:threshold"
             if turn == 1:
-                return {
+                response = {
                     "hypotheses": [
                         {
                             "id": "matched-control", "hypothesis": "The effect survives a matched control.",
@@ -616,20 +595,31 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                             "falsification_condition": "The unrelated condition does not change the outcome.",
                             "expected_evidence": "A public outcome for the unrelated condition.",
                         },
+                        {
+                            "id": "improve-ranker",
+                            "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+                            "rationale": "The synthetic boundary observation supports testing the lower threshold.",
+                            "next_experiment": "test ranker threshold 1 on the public boundary case",
+                            "falsification_condition": "The boundary case remains negative at threshold 1.",
+                            "expected_evidence": "A bounded boundary-case prediction at the lower threshold.",
+                        },
                     ],
-                    "selected_hypothesis_id": "matched-control",
+                    "selected_hypothesis_id": "improve-ranker",
                     "artifact_text": {"observation.txt": content},
                     "limitations": ["one deterministic public observation"],
                     "research_findings": [{
                         "claim_key": finding_key,
-                        "statement": "The baseline ranker threshold misses the boundary case.",
-                        "stance": "REFUTES", "kind": "CAUSAL_INFERENCE", "confidence": 0.4,
+                        "statement": "A lower threshold may improve the public boundary prediction.",
+                        "stance": "SUPPORTS", "kind": "CAUSAL_INFERENCE", "confidence": 0.4,
                         "intervention_type": "threshold",
                         "algorithmic_layer": "inference",
                         "affected_paths": ["src/optimizer/ranker.py"],
                         "evidence_refs": [f"artifact://sha256/{artifact_digest}"],
                     }],
                 }
+                if protocol_fault != "missing-intent":
+                    response["protocol_intent"] = protocol_intent.model_dump(mode="json")
+                return response
             evidence_id = public_input["role_context"]["evidence_refs"][0]
             response = {
                 "hypotheses": [
@@ -668,14 +658,6 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 }]
             else:
                 response.update({
-                    "artifact_base64": {
-                        name: base64.b64encode(data).decode("ascii")
-                        for name, data in protocol_artifacts.items()
-                    },
-                    "protocol_draft": {
-                        "protocol": protocol.model_dump(mode="json"),
-                        "evidence_refs": protocol_evidence_refs,
-                    },
                     "research_findings": [{
                         "claim_key": finding_key,
                         "statement": "The public boundary evidence supports the lower-threshold hypothesis.",
@@ -729,10 +711,25 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 def dispatch(request, gateway, **_pinned):
                     assert gateway is None
                     public_review = json.dumps(request["role_context"].get("public_task", ""))
+                    review_material = json.loads(
+                        request["role_context"]["public_task"],
+                    )
+                    assert review_material["researcher_protocol_intent"] == (
+                        protocol_intent.model_dump(mode="json")
+                    )
+                    assert hashlib.sha256(json.dumps(
+                        review_material["researcher_protocol_intent"],
+                        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                    ).encode("utf-8")).hexdigest() == intent_digest
+                    assert review_material["protocol_binding"][
+                        "researcher_intent_bound_by_core"
+                    ] is True
+                    assert review_material["protocol"]["direction"] == "MAXIMIZE"
                     assert all(case_id not in public_review
                                for cases in tier_inputs.values() for case_id, _ in cases)
                     assert all(data.decode() not in public_review
                                for cases in tier_inputs.values() for _, data in cases)
+                    assert all(digest not in public_review for digest in all_input_digests)
                     output = ProtocolVerifierOutputV1(
                         proposal_digest=request["proposal_digest"],
                         decision="REJECT" if force_protocol_reject else "APPROVE",
@@ -768,13 +765,52 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 "bananloop.v2_campaign_cli.ChatGPTPlanProtocolVerifier",
                 OfflineSIWCProtocolVerifier,
             )
+        if protocol_fault == "mismatched-binding":
+            original_bind = EvaluatorFixtureV1.bind
+
+            def mismatched_bind(self, intent, *, source_snapshot_id):
+                draft, artifacts = original_bind(
+                    self, intent, source_snapshot_id=source_snapshot_id,
+                )
+                changed_protocol = draft.protocol.model_copy(update={
+                    "direction": "MINIMIZE",
+                })
+                return EvaluatorProtocolDraftV1(
+                    protocol=changed_protocol, evidence_refs=draft.evidence_refs,
+                ), artifacts
+
+            monkeypatch.setattr(EvaluatorFixtureV1, "bind", mismatched_bind)
         monkeypatch.setattr(
             "bananloop.v2_campaign_cli.ChatGPTPlanResearcher", OfflineSIWCResearcher,
         )
         explore_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "4"])
         assert explore_args.func is cmd_v2_explore
-        assert explore_args.func(explore_args) == 0
+        command_status = explore_args.func(explore_args)
         exploration = json.loads(capsys.readouterr().out)
+        if protocol_fault is not None:
+            expected_failure = {
+                "missing-intent": "V2RuntimeError",
+                "mismatched-binding": "EvaluatorVerificationError",
+            }[protocol_fault]
+            assert command_status == 2
+            assert exploration["status"] == "RUN_FAILED"
+            assert exploration["failure_type"] == expected_failure
+            assert exploration["automatic_replay"] is False
+            assert exploration.get("optimization_pivot", []) == []
+            assert exploration.get("pending_protocol_proposals", []) == []
+            assert not any(
+                item.get("role_id") == "independent_verifier"
+                for item in exploration.get("request_history", ())
+            )
+            assert _api_json(root_url + f"/{entry.campaign_id}/lifecycle")["children"] == []
+            pivot_table = graph.conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v2_pivot_proposals'",
+            ).fetchone()
+            assert pivot_table is None or graph.conn.execute(
+                "SELECT COUNT(*) FROM v2_pivot_proposals",
+            ).fetchone()[0] == 0
+            return
+        assert command_status == 0
         if exploration.get("status") == "PROTOCOL_REJECTED":
             source_sha = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"],
@@ -797,45 +833,32 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert diagnostic["verifier_digests"]
             assert "metric_contract" in diagnostic["reason_categories"]
             assert diagnostic["checks_reported"] == sorted(protocol_checks)
-            assert diagnostic["cap_accounting"]["provider_calls_dispatched"] == 4
+            assert diagnostic["cap_accounting"]["provider_calls_dispatched"] == 2
             assert diagnostic["cap_accounting"]["calls_by_role"] == {
-                "researcher": 3, "independent_verifier": 1,
+                "researcher": 1, "independent_verifier": 1,
             }
             assert exploration["optimization_pivot"] == []
             assert exploration["pending_protocol_proposals"] == []
             assert _api_json(root_url + f"/{entry.campaign_id}/lifecycle")["children"] == []
             return
         assert not force_protocol_reject, exploration.get("status")
-        assert exploration["iterations_this_call"] == 3
-        assert len(observed_turns) == 3
-        assert observed_turns[1]["role_context"]["evidence_refs"]
-        assert "ranker:threshold" in observed_turns[1]["role_context"]["dev_summary"]
-        assert observed_turns[1]["role_context"]["public_task"] == "run a matched control observation"
-        assert "REFUTES" in observed_turns[1]["role_context"]["dev_summary"]
-        assert observed_turns[2]["role_context"]["public_task"] == (
-            "test ranker threshold 1 on the public boundary case"
-        )
-        assert "REFUTES" in observed_turns[2]["role_context"]["dev_summary"]
-        assert observed_turns[2]["role_context"]["evidence_refs"]
+        assert exploration["iterations_this_call"] == 1
+        assert len(observed_turns) == 1
         portfolio_files = (state_root / "rpdi05" / "artifacts").rglob("*")
         portfolios = [
             json.loads(path.read_text(encoding="utf-8")) for path in portfolio_files
             if path.is_file() and b'"core_selection"' in path.read_bytes()
         ]
-        assert any(item["researcher_preferred_hypothesis_id"] == "alternative-threshold"
-                   and item["selected_hypothesis_id"] == "improve-ranker"
+        assert any(item["selected_hypothesis_id"] == "improve-ranker"
                    for item in portfolios)
         job_id = exploration["completed"][-1]["job_id"]
         job = queue.get_job(job_id)
-        artifact_digest = hashlib.sha256(b"controlled observation 2\n").hexdigest()
+        artifact_digest = hashlib.sha256(b"controlled observation 1\n").hexdigest()
         ledger = ResearchLedger(graph.conn)
         role_binding = job["request"]["role_binding"]
         protocol_digest = ledger.protocol_digest_for_binding(role_binding)
         evidence_ids = exploration["completed"][-1]["research_evidence_ids"]
         assert len(evidence_ids) == 1
-        refutation_ids = exploration["completed"][0]["research_evidence_ids"]
-        second_refutation_ids = exploration["completed"][1]["research_evidence_ids"]
-        assert len(refutation_ids) == len(second_refutation_ids) == 1
 
         scope_index = _api_json(root_url + f"/{entry.campaign_id}/research?limit=50")
         assert scope_index["source"] == "PERSISTED"
@@ -848,16 +871,6 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             item for item in public_knowledge["evidence"]
             if item["evidence_id"] in evidence_ids
         )
-        refutation = next(
-            item for item in public_knowledge["evidence"]
-            if item["evidence_id"] in refutation_ids
-        )
-        second_refutation = next(
-            item for item in public_knowledge["evidence"]
-            if item["evidence_id"] in second_refutation_ids
-        )
-        assert refutation["stance"] == "REFUTES"
-        assert second_refutation["stance"] == "REFUTES"
         assert current_evidence["stance"] == "SUPPORTS"
         assert current_evidence["verification_status"] == "UNVERIFIED_ROLE_FINDING"
         assert current_evidence["causal_status"] == "UNVERIFIED_INFERENCE"
@@ -867,6 +880,7 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             graph, queue, job_id,
         )
         assert protocol_proposal.protocol == protocol
+        assert protocol_proposal.researcher_intent == protocol_intent
         assert protocol_proposal.proposer_role_instance_id == job["request"]["role_binding"][
             "role_instance_id"
         ]
@@ -877,6 +891,15 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         )
         verifier_job = verification.enqueue_verifier(protocol_proposal.proposal_digest)
         public_review = verifier_job["request"]["role_context"]["public_task"]
+        projected_review = json.loads(public_review)
+        assert projected_review["researcher_protocol_intent"] == (
+            protocol_intent.model_dump(mode="json")
+        )
+        assert projected_review["protocol_binding"]["researcher_intent_bound_by_core"] is True
+        assert hashlib.sha256(json.dumps(
+            projected_review["researcher_protocol_intent"], sort_keys=True,
+            separators=(",", ":"), ensure_ascii=False,
+        ).encode("utf-8")).hexdigest() == intent_digest
         assert all(case_id not in public_review
                    for cases in tier_inputs.values() for case_id, _ in cases)
         assert all(data.decode() not in public_review
@@ -1190,7 +1213,7 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert final_report["exploration_report"]["status"] == "PROTOCOL_APPROVED"
             assert final_report["exploration_report"]["status_at_exploration_stop"] == "PROTOCOL_REVIEW_PENDING"
             assert final_report["exploration_report"]["protocol_review"]["status"] == "APPROVED"
-            assert len(final_report["exploration_report"]["completed_experiments"]) == 3
+            assert len(final_report["exploration_report"]["completed_experiments"]) == 1
             assert final_report["optimization_report"]["champion"]["snapshot_id"] == candidate[
                 "candidate_snapshot_id"
             ]
