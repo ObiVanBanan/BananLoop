@@ -1479,7 +1479,7 @@ def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(
         queue.close()
 
 
-def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, monkeypatch):
+def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, monkeypatch, capsys):
     repo = _repo(tmp_path)
     state_dir = tmp_path / "state"
 
@@ -1505,18 +1505,16 @@ def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, m
         def __call__(self, *_args, **_kwargs):
             return {}
 
-    def fail_campaign(self, **_kwargs):
-        raise ValueError("invalid researcher reply")
-
     monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", MockAuth)
     monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanResearcher", MockResearcher)
-    monkeypatch.setattr("bananloop.v2_campaign_cli.V2ResearchRuntime.run_campaign", fail_campaign)
-    result = run_v2_explore(_args(repo, state_dir, approve_up_to_calls=1))
+    exit_code = cmd_v2_explore(_args(repo, state_dir, approve_up_to_calls=1))
+    result = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
     assert result["status"] == "RUN_FAILED"
-    assert result["failure_type"] == "ValueError", result
+    assert result["failure_type"] == "V2RuntimeError", result
     assert result["automatic_replay"] is False
     report = json.loads(__import__("pathlib").Path(result["report_path"]).read_text())
-    assert report["failure_type"] == "ValueError"
+    assert report["failure_type"] == "V2RuntimeError"
     assert "invalid researcher reply" not in json.dumps(report)
     assert report["request_history"][0]["request_id"] == "resp_schema_rejected"
     assert report.get("optimization_pivot", []) == []
@@ -1531,6 +1529,15 @@ def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, m
         conn.close()
     published = __import__("pathlib").Path(result["state_dir"]) / "rpdi05" / "published"
     assert not published.exists() or not list(published.iterdir())
+    conn = __import__("sqlite3").connect(campaign_db)
+    try:
+        evidence_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_evidence'",
+        ).fetchone()
+        if evidence_table is not None:
+            assert conn.execute("SELECT COUNT(*) FROM research_evidence").fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize("path", ["../outside.txt", ".env", "tests/evaluator.py", "/etc/passwd"])
