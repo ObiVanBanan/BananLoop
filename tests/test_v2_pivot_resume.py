@@ -201,6 +201,7 @@ def test_public_resume_recovers_active_child_without_original_handoff(tmp_path, 
         assert calls == [] and _evidence(setup, child_dir) == before
 
 
+@pytest.mark.skipif(os.name == "nt", reason="trusted lease workers require Linux cgroup v2 process scopes")
 def test_public_resume_spends_only_original_remaining_allowance(tmp_path, monkeypatch, capsys):
     setup, pivot, child_dir, command = _pivot(tmp_path)
     calls = _transport_edges(monkeypatch)
@@ -260,6 +261,7 @@ def test_time_only_public_resume_inherits_unlimited_grant(tmp_path, monkeypatch,
         queue.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="trusted lease workers require Linux cgroup v2 process scopes")
 def test_manual_full_auto_pivot_keeps_explicit_call_approval(tmp_path, monkeypatch, capsys):
     setup, _, child_dir, command = _pivot(tmp_path, manual=True)
     calls = _transport_edges(monkeypatch)
@@ -269,6 +271,7 @@ def test_manual_full_auto_pivot_keeps_explicit_call_approval(tmp_path, monkeypat
     assert len(calls) == 1 and not _evidence(setup, child_dir)[0]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="trusted lease workers require Linux cgroup v2 process scopes")
 def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monkeypatch, capsys):
     repo = _source_repo(tmp_path)
     bundle = io.BytesIO()
