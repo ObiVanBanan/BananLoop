@@ -1,0 +1,43 @@
+# BL-046 offline candidate integration · 2026-12-07
+
+## Branch and integration map
+
+Prepared a separate stacked branch `ObiVanBanan/bl046-offline-resume-followup` from exact PR #152 head `45c8bd750238d9f87e9975115d50893e2ed8295f`. The existing clean offline candidate `c94159e196f9ebf06ec4bd082f085e3c9bf39eac` is a descendant of that head. In this branch it was integrated by fast-forward, preserving its seven commits and leaving PR #152 untouched:
+
+| Source commit | Decision and scope |
+|---|---|
+| `bd883df650874bda71b4a2d970d22605034b1792` | Include offline `v2 run` composer for existing Exploration → Optimization entrypoints. |
+| `fb7ced8327b0270eb2dd3e26a10fe6e0721d97d7` | Include preflight bounds and parent/child status gates. |
+| `c9f4d7ae0d0b6d978a8efab1244854b41c41d4dd` | Include durable child/proposal/attempt lineage verification. |
+| `1337e5b9a7003b82a8bcae7da47e9e5b2d560a83` | Include same-parent replay guard; composer does not auto-resume an old active child. |
+| `ec33f0c9403592ec5eab182a655e2a42ddc64f95` | Include durable activation and approval proof verification. |
+| `22f1b556cdacfca5759b49befeb18e4babf570d1` | Include active-pivot crash replay regression coverage. |
+| `c94159e196f9ebf06ec4bd082f085e3c9bf39eac` | Include direct resume bound to the original durable handoff. |
+
+This supplements the source-PR ancestry and exclusion map in `docs/reviews/bl046-integration-map-20261205.md`; it does not rewrite that historical report. There is no cherry-pick or rebase in the prepared branch, and `git diff --check origin/pr-152-head...HEAD` is clean before this report commit.
+
+## Offline proof reviewed
+
+- `test_public_run_creates_and_uses_original_fresh_pivot_handoff` executes public `v2 run` with offline transports and a public evaluator fixture. It creates the actual Core verifier approval and durable saga, then checks the final child spec hash, allocation, protocol approval and original handoff against one another. It explicitly asserts that the draft child spec hash differs from the activated child hash, covering the earlier draft-vs-activation mismatch.
+- Public `v2 optimize --resume` tests reject missing handoff, wrong deadline, expired grant, exhausted allowance, budget breach and UNKNOWN dispatched usage before transport; a positive resume inherits the original absolute deadline and remaining shared call allowance. A second invocation after allowance exhaustion adds no provider call or evidence mutation.
+- `test_stop_between_claim_and_dispatch` uses the queue's supported claim, owner-control and dispatch APIs. If STOP commits after claim but before dispatch, dispatch is rejected and no `JOB_DISPATCHED` event or call usage is recorded. If the durable dispatch boundary commits first, expiration records UNKNOWN and does not replay the request.
+- Existing explicit/manual pivot approval remains on its original call-approval path. Time Only retains an unbounded numeric call allowance while keeping the original absolute deadline.
+
+These are deterministic offline proofs with mocked SIWC transport; they establish lifecycle and binding behavior, not a live campaign outcome or provider-enforced cap.
+
+## Local checks
+
+All commands below ran at `c94159e196f9ebf06ec4bd082f085e3c9bf39eac` in the prepared integration branch. Live API keys and live opt-in variables were removed from the test process.
+
+| Command | Result |
+|---|---|
+| `env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION -u BANANLOOP_LIVE_TRANSPORT_FAULT PYTHONPATH=tests/plugins:tests:src:. uv run --extra test pytest -q -r a tests/test_v2_run_cli.py tests/test_v2_pivot_resume.py tests/test_v2_pivot_saga.py tests/test_v2_campaign_cli.py` | Exit 0 |
+| `env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION -u BANANLOOP_LIVE_TRANSPORT_FAULT PYTHONPATH=tests/plugins:tests:src:. uv run --extra test pytest -p isolate_home -q` | Exit 0, complete suite reached 100% |
+| `uv run ruff check .` | PASS |
+| `git diff --check origin/pr-152-head...HEAD` | PASS |
+
+The first full-suite attempt omitted the project's optional `test` extra and exited 2 because `pytest` was not installed in the new worktree environment. It was rerun with `uv run --extra test` and completed successfully; the setup failure is not counted as a test pass.
+
+## Acceptance status
+
+This prepares a technical integration candidate; it does not close BL-046 or BL-011/012/013. Exact Linux/Windows GitHub CI is still required on the resulting branch SHA. The remaining multi-epoch/stop-resume acceptance criteria and BL-004/006 dependency decisions remain open in their cards. No live/provider call was made: BL-013 explicitly prohibits one for this offline follow-up, and the historical `e417d8d` live result does not transfer to this candidate. PR #152 and the shared kanban board were not modified; BL-044 remains HOLD.
