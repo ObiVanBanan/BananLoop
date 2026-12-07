@@ -87,4 +87,13 @@ The independent ChatGPT review correctly called out that unique IDs alone were w
 
 Full Auto finalization regression coverage now exercises a valid frozen saga with `benchmark_integration_tier="validation"` plus negative stale-saga and mismatched-proposal cases. The negative cases assert rejection before the parent terminal event/status is written. This directly covers the branch condition changed for production finalization.
 
-The comparison and settlement assertions described above were first published in `f0264713ba0a78ea5c53df23d8a5a923cd373132`; exact-SHA CI for that commit is recorded below. A follow-up assertion now also verifies that each subsequent optimizer input cites the preceding candidate's durable integration receipt, including a failed decision; its final SHA still requires full exact-SHA CI.
+The comparison and settlement assertions described above were first published in `f0264713ba0a78ea5c53df23d8a5a923cd373132`; exact-SHA CI for that commit is recorded below. Commit `3210afe75f81e6a8e12378f91f9fc062c94820a8` adds a follow-up assertion that each subsequent optimizer input cites the preceding candidate's durable integration receipt, including a failed decision; all four workflows passed on that code-bearing commit.
+
+## Exact-SHA CI for epoch evidence handoff · `3210afe75f81e6a8e12378f91f9fc062c94820a8`
+
+- [tests matrix 47814132551](https://github.com/ObiVanBanan/BananLoop/actions/runs/47814132551): Ubuntu Python 3.11/3.12/3.13 and Windows Python 3.12 PASS. Windows: 1,580 passed, 77 skipped, 7 subtests passed. The added public pivot-resume test is Linux-only because it needs trusted lease workers with crash-survivable cgroup v2 process scopes; Linux runs it. The RPDI-13 real-bwrap parameter and three existing cgroup-dependent lease-worker cases are also skipped on Windows under their Linux-only runtime contracts.
+- [dashboard browser 47814132509](https://github.com/ObiVanBanan/BananLoop/actions/runs/47814132509) PASS.
+- [offline role matrix 47814201724](https://github.com/ObiVanBanan/BananLoop/actions/runs/47814201724) PASS.
+- [critical rule mutation smoke 47814207545](https://github.com/ObiVanBanan/BananLoop/actions/runs/47814207545) PASS.
+
+The optimizer-context assertion checks that the two later epoch inputs contain the matching previous candidate's durable integration-receipt URI, for both prior FAIL decisions. In the successful path the frozen `dev_summary` records the public DEV receipt; the failed-candidate path instead carries the independent integration decision that explains why the next epoch runs. No live/provider call was made. This does not close BL-046 or BL-011/012/013; BL-013's live boundary and BL-011/012's dependency decisions remain outside offline evidence.
