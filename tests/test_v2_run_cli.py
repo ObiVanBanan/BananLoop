@@ -23,25 +23,50 @@ def _durable_parent(tmp_path, *, attempt_id="attempt-current", request_id="stabl
     proposal_id = "pivot-" + proposal_digest[:24]
     child_id = "child-durable"
     child_spec_hash = "c" * 64
-    approval_digest = "d" * 64
+    protocol_digest = "f" * 64
+    protocol_proposal_content = {"campaign_id": campaign_id, "spec_hash": spec_hash,
+        "protocol": {"protocol_id": "protocol-test", "version": 1,
+                     "content_sha256": protocol_digest}}
+    protocol_proposal_digest = hashlib.sha256(json.dumps(
+        protocol_proposal_content, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
+    receipt_content = {"proposal_digest": protocol_proposal_digest, "campaign_id": campaign_id,
+        "spec_hash": spec_hash, "protocol_digest": protocol_digest, "decision": "APPROVE"}
+    receipt_digest = hashlib.sha256(json.dumps(
+        receipt_content, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
+    approval_digest = hashlib.sha256(json.dumps({
+        "receipt_digest": receipt_digest, "protocol_digest": protocol_digest,
+    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
     key = f"benchmark-auto-{proposal_id}"
+    request_hash = "8" * 64
     proposal = {"proposal_id": proposal_id, "digest": proposal_digest, **proposal_fields}
-    child_spec = {"evaluation": {"approval_digest": approval_digest}}
+    child_spec = {"evaluation": {"approval_digest": approval_digest,
+        "protocol_id": "protocol-test", "version": 1, "content_sha256": protocol_digest}}
     with sqlite3.connect(database) as conn:
         conn.executescript("""
             CREATE TABLE v2_pivot_proposals(proposal_id TEXT,digest TEXT,spec_hash TEXT,proposal_json TEXT);
-            CREATE TABLE v2_pivot_sagas(idempotency_key TEXT,parent_campaign_id TEXT,parent_spec_hash TEXT,proposal_json TEXT,
+            CREATE TABLE v2_pivot_sagas(idempotency_key TEXT,request_hash TEXT,parent_campaign_id TEXT,parent_spec_hash TEXT,proposal_json TEXT,
                 child_id TEXT,child_spec_hash TEXT,child_spec_json TEXT,allocation_id TEXT,state TEXT);
-            CREATE TABLE v2_pivot_saga_control(idempotency_key TEXT,state TEXT);
+            CREATE TABLE v2_pivot_saga_control(idempotency_key TEXT,state TEXT,control_digest TEXT);
             CREATE TABLE events(event_type TEXT,payload_json TEXT,created_at TEXT);
+            CREATE TABLE evaluator_verifier_receipts(receipt_digest TEXT,approval_digest TEXT,proposal_digest TEXT,
+                campaign_id TEXT,spec_hash TEXT,protocol_digest TEXT,decision TEXT,receipt_json TEXT);
+            CREATE TABLE evaluator_protocol_proposals(proposal_digest TEXT,campaign_id TEXT,
+                spec_hash TEXT,protocol_digest TEXT,proposal_json TEXT);
         """)
         conn.execute("INSERT INTO v2_pivot_proposals VALUES(?,?,?,?)",
                      (proposal_id, proposal_digest, spec_hash, json.dumps(proposal)))
-        conn.execute("INSERT INTO v2_pivot_sagas VALUES(?,?,?,?,?,?,?,?,?)", (
-            key, saga_parent_id or campaign_id, spec_hash, json.dumps(proposal), child_id,
+        conn.execute("INSERT INTO v2_pivot_sagas VALUES(?,?,?,?,?,?,?,?,?,?)", (
+            key, request_hash, saga_parent_id or campaign_id, spec_hash, json.dumps(proposal), child_id,
             child_spec_hash, json.dumps(child_spec), "allocation-1", "ACTIVE",
         ))
-        conn.execute("INSERT INTO v2_pivot_saga_control VALUES(?, 'ACTIVE')", (key,))
+        from bananloop.v2_pivot_saga import _activation_digest_for_saga
+        saga = {"idempotency_key": key, "request_hash": request_hash,
+            "allocation_id": "allocation-1", "child_id": child_id}
+        activation_digest = _activation_digest_for_saga(saga)
+        conn.execute("INSERT INTO v2_pivot_saga_control VALUES(?, 'ACTIVE', ?)",
+                     (key, activation_digest))
         conn.execute("INSERT INTO events VALUES(?,?,?)", (
             "PIVOT_CHILD_ACTIVE", json.dumps({"campaign_id": saga_parent_id or campaign_id,
                 "child_id": child_id, "child_spec_hash": child_spec_hash,
@@ -54,9 +79,22 @@ def _durable_parent(tmp_path, *, attempt_id="attempt-current", request_id="stabl
                 "child_campaign_id": child_id, "child_spec_hash": child_spec_hash,
             }), "now",
         ))
+        protocol_proposal = {"proposal_digest": protocol_proposal_digest, **protocol_proposal_content}
+        conn.execute("INSERT INTO evaluator_protocol_proposals VALUES(?,?,?,?,?)", (
+            protocol_proposal_digest, campaign_id, spec_hash, protocol_digest,
+            json.dumps(protocol_proposal),
+        ))
+        conn.execute("INSERT INTO evaluator_verifier_receipts VALUES(?,?,?,?,?,?,?,?)", (
+            receipt_digest, approval_digest, protocol_proposal_digest, campaign_id, spec_hash,
+            protocol_digest, "APPROVE", json.dumps({
+                **receipt_content, "receipt_digest": receipt_digest,
+                "approval_digest": approval_digest,
+            }),
+        ))
     from bananloop.budget_ledger import BudgetLedger
 
     ledger = BudgetLedger(state_dir / "campaign-registry.sqlite3")
+    ledger.create_root(child_id, {"agent_calls": 1})
     ledger.conn.execute(
         "INSERT INTO child_allocations(allocation_id,idempotency_key,parent_id,child_id,"
         "spec_hash,state,created_at) VALUES(?,?,?,?,?,?,?)",
@@ -65,7 +103,11 @@ def _durable_parent(tmp_path, *, attempt_id="attempt-current", request_id="stabl
     )
     ledger.conn.execute(
         "INSERT INTO child_allocation_gates(allocation_id,state,activation_digest,updated_at) "
-        "VALUES(?,?,?,?)", ("allocation-1", gate_state, "activation", "now"),
+        "VALUES(?,?,?,?)", ("allocation-1", gate_state, activation_digest, "now"),
+    )
+    ledger.conn.execute(
+        "INSERT INTO child_allocation_resources(allocation_id,resource,cap) VALUES(?,?,?)",
+        ("allocation-1", "agent_calls", 1),
     )
     ledger.conn.commit()
     ledger.close()
@@ -233,18 +275,80 @@ def test_v2_run_rejects_closed_durable_child_allocation(monkeypatch, tmp_path):
     assert calls == []
 
 
-@pytest.mark.parametrize("tamper", ["allocation_parent", "approval_digest"])
+def test_close_between_pivot_read_and_worker_admission_blocks_provider_dispatch(tmp_path):
+    from bananloop.v2_run_cli import _confirmed_current_pivot
+    from bananloop.worker_queue import DurableWorkerQueue, WorkerQueueError
+
+    parent, pivot = _durable_parent(tmp_path)
+    args = type("Args", (), {"repo": ".", "state_dir": str(tmp_path / "state")})()
+    queue = DurableWorkerQueue(tmp_path / "state" / "campaign-registry.sqlite3")
+    # This fixture has no complete campaign registry lineage, so seed the
+    # already verified ACTIVE allocation after queue startup reconciliation.
+    with queue.ledger.conn:
+        from bananloop.v2_pivot_saga import _activation_digest_for_saga
+
+        with sqlite3.connect(tmp_path / "state" / "campaign.sqlite3") as conn:
+            conn.row_factory = sqlite3.Row
+            saga = conn.execute("SELECT * FROM v2_pivot_sagas").fetchone()
+        activation_digest = _activation_digest_for_saga(saga)
+        queue.ledger.conn.execute(
+            "UPDATE child_allocations SET state='ACTIVE' WHERE allocation_id='allocation-1'",
+        )
+        queue.ledger.conn.execute(
+            "UPDATE child_allocation_gates SET state='ACTIVE',activation_digest=? "
+            "WHERE allocation_id='allocation-1'", (activation_digest,),
+        )
+    assert _confirmed_current_pivot(parent, pivot, args)
+    queue.enqueue(
+        job_id="close-race-job", enqueue_key="close-race-job",
+        campaign_id=pivot["child_campaign_id"], action_id="optimizer:one",
+        resource="agent_calls", upper_bound=1, request={},
+    )
+    with sqlite3.connect(tmp_path / "state" / "campaign-registry.sqlite3") as conn:
+        conn.execute("UPDATE child_allocations SET state='CLOSED' WHERE allocation_id='allocation-1'")
+        conn.execute("UPDATE child_allocation_gates SET state='CLOSED' WHERE allocation_id='allocation-1'")
+    provider_calls = []
+    try:
+        with pytest.raises(WorkerQueueError, match="child campaign allocation is not active"):
+            lease = queue.claim("close-race-job", "optimizer", lease_seconds=60,
+                                campaign_id=pivot["child_campaign_id"])
+            queue.mark_dispatched("close-race-job", "optimizer", lease["fence"],
+                                  campaign_id=pivot["child_campaign_id"])
+            provider_calls.append("dispatched")
+    finally:
+        queue.close()
+    assert provider_calls == []
+
+
+@pytest.mark.parametrize("tamper", [
+    "allocation_parent", "approval_digest", "activation_digest", "durable_approval",
+    "malformed_proposal_json",
+])
 def test_v2_run_rejects_tampered_durable_allocation_or_approval(
         monkeypatch, tmp_path, tamper):
     from bananloop import v2_campaign_cli, v2_optimization_cli
     from bananloop.v2_run_cli import run_v2_campaign
 
     parent, pivot = _durable_parent(tmp_path)
+    with sqlite3.connect(tmp_path / "state" / "campaign.sqlite3") as conn:
+        original_handoffs = conn.execute(
+            "SELECT payload_json FROM events WHERE event_type='V2_RUN_VERIFIED_PIVOT_HANDOFF'",
+        ).fetchall()
     if tamper == "allocation_parent":
         with sqlite3.connect(tmp_path / "state" / "campaign-registry.sqlite3") as conn:
             conn.execute("UPDATE child_allocations SET parent_id='different-parent'")
+    elif tamper == "activation_digest":
+        with sqlite3.connect(tmp_path / "state" / "campaign-registry.sqlite3") as conn:
+            conn.execute("UPDATE child_allocation_gates SET activation_digest=?", ("0" * 64,))
+    elif tamper == "durable_approval":
+        with sqlite3.connect(tmp_path / "state" / "campaign.sqlite3") as conn:
+            conn.execute("DELETE FROM evaluator_verifier_receipts")
+    elif tamper == "malformed_proposal_json":
+        with sqlite3.connect(tmp_path / "state" / "campaign.sqlite3") as conn:
+            conn.execute("UPDATE v2_pivot_proposals SET proposal_json='[]'")
     else:
         pivot["protocol_approval_digest"] = "e" * 64
+    unchanged_pivot = dict(pivot)
     calls = []
     monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: parent)
     monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize",
@@ -256,6 +360,11 @@ def test_v2_run_rejects_tampered_durable_allocation_or_approval(
 
     assert result["stages"]["optimization"] == "NOT_STARTED"
     assert calls == []
+    assert pivot == unchanged_pivot
+    with sqlite3.connect(tmp_path / "state" / "campaign.sqlite3") as conn:
+        assert conn.execute(
+            "SELECT payload_json FROM events WHERE event_type='V2_RUN_VERIFIED_PIVOT_HANDOFF'",
+        ).fetchall() == original_handoffs
 
 
 def test_v2_run_rejects_child_from_prior_attempt_or_parent(monkeypatch, tmp_path):

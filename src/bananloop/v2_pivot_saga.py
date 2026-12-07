@@ -140,6 +140,16 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
 
 
+def _activation_digest_for_saga(saga: sqlite3.Row | dict[str, Any]) -> str:
+    """Return the immutable ledger activation binding for one saga row."""
+    return _digest({
+        "key": saga["idempotency_key"],
+        "request_hash": saga["request_hash"],
+        "allocation_id": saga["allocation_id"],
+        "child_id": saga["child_id"],
+    })
+
+
 def _spec_json(spec: Any) -> str:
     return _canonical(spec.model_dump(mode="json"))
 
@@ -1132,12 +1142,7 @@ class V2PivotSaga:
                 (saga["allocation_id"],),
             ).fetchone()
             expected_gate = {"ACTIVE", "CLOSED"} if require_active_event else {"BOUND", "ACTIVE"}
-            activation_digest = _digest({
-                "key": saga["idempotency_key"],
-                "request_hash": saga["request_hash"],
-                "allocation_id": saga["allocation_id"],
-                "child_id": saga["child_id"],
-            })
+            activation_digest = _activation_digest_for_saga(saga)
             if (
                 allocation is None
                 or gate is None or gate["state"] not in expected_gate
