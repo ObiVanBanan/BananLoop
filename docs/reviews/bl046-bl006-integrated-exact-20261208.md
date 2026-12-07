@@ -12,7 +12,7 @@ Published as a separate review branch from the current target of PR #152, withou
 | BL-004 follow-up | `59056c8a4471a09e0eeb1b90f2962f2b5d6e45ca` | Included as the commit atop #153: remove the reaper's 1-second SQLite `busy_timeout` override and add two lock-contention lifecycle regressions. It preserves UNKNOWN/no-retry and transition behavior. This is deterministic offline evidence, not a new live lease acceptance. |
 | BL-006 replacement series | `1316e08`, `f73c82b`, `3b64669` | Included as safe, non-historical experiment code/receipts. Report scope corrected below; raw private logs, venvs, SQLite state and unrelated dirty worktree content are excluded. |
 
-The candidate was formed by a no-fast-forward integration merge of `3b6466937f688c3dbf1cea2619426b4aabcde249` onto exact #152 base `2acd4d10c33877aa03ef861bc8b5634c1bafa11f`. Since `3b64669` descends from #153 head `8ebeb75`, #152 head `45c8bd7`, and includes `59056c8`, there were no content conflicts. Source PRs #152 and #153 were not rewritten, force-pushed, or merged; this branch is a review candidate only.
+The candidate was formed by a no-fast-forward integration merge of `3b6466937f688c3dbf1cea2619426b4aabcde249` onto exact #152 base `2acd4d10c33877aa03ef861bc8b5634c1bafa11f`. Since `3b64669` descends from #153 head `8ebeb75`, #152 head `45c8bd7`, and includes `59056c8`, there were no content conflicts. Source PRs #152 and #153 were not rewritten, force-pushed, or merged; this branch is a review candidate only. A separate PR #154 is open and marked ready for review solely to obtain platform CI; it remains unmerged.
 
 ## BL-006 evidence interpretation
 
