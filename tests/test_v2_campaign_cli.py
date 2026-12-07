@@ -1479,6 +1479,10 @@ def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(
         queue.close()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="full v2 exploration lease supervision requires Linux cgroup v2 process scopes",
+)
 def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, monkeypatch, capsys):
     repo = _repo(tmp_path)
     state_dir = tmp_path / "state"
