@@ -80,3 +80,11 @@ The follow-up commit is pushed to Draft PR #153. All four requested CI workflows
 - [critical rule mutation smoke 47807136417](https://github.com/ObiVanBanan/BananLoop/actions/runs/47807136417) PASS.
 
 This completes exact-SHA offline CI and the requested offline multi-epoch proof. PR #153 stays Draft and BL-046 stays «В работе»: BL-013's live/provider gate and remaining BL-011/012/013/BL-004/006 review/owner decisions are not inferred from offline tests. No live call was made and the card was not closed.
+
+## Independent-review evidence gap closure · 2026-12-07
+
+The independent ChatGPT review correctly called out that unique IDs alone were weaker than logical-operation/idempotency evidence and that BL-013 expects comparison with an uninterrupted control. The multi-epoch E2E now compares the resumed run with a fresh uninterrupted public `v2 run`, normalizing campaign-specific IDs while comparing the full status sequence, candidate iteration/rationale/changed-path history, FAIL/FAIL/PASS integration decisions, three distinct DEV-evaluated candidates, and equal agent/evaluator ledger spend. It also checks durable queue `job_id`/`action_id` uniqueness, six role-call job IDs for the six child model dispatches, no duplicated `(action_id, resource)` reservations, and that all reservations are dispatched and settled exactly once with zero reserved/unknown agent-call balance.
+
+Full Auto finalization regression coverage now exercises a valid frozen saga with `benchmark_integration_tier="validation"` plus negative stale-saga and mismatched-proposal cases. The negative cases assert rejection before the parent terminal event/status is written. This directly covers the branch condition changed for production finalization.
+
+These additions are local edits after `842a534`; they have not yet been published or CI-verified. PR #153 must stay Draft until they are tested and exact-SHA CI completes.

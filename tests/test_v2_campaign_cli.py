@@ -1061,11 +1061,18 @@ def test_v2_optimization_cli_preflight_uses_frozen_spec_without_provider_auth(tm
         terminal_conn.close()
 
 
-@pytest.mark.parametrize("full_auto", [False, True])
-def test_completed_pivot_child_finalizes_parent_from_frozen_approval_lineage(tmp_path, full_auto):
+@pytest.mark.parametrize(
+    ("full_auto", "saga_mutation"),
+    [(False, None), (True, None), (True, "inactive"), (True, "proposal")],
+)
+def test_completed_pivot_child_finalizes_parent_from_frozen_approval_lineage(
+    tmp_path, full_auto, saga_mutation,
+):
     from types import SimpleNamespace
 
-    from bananloop.v2_optimization_cli import _mark_parent_campaign_complete
+    from bananloop.v2_optimization_cli import (
+        V2OptimizationCLIError, _mark_parent_campaign_complete,
+    )
 
     repo = _repo(tmp_path)
     state_dir = tmp_path / "registry-state"
@@ -1107,9 +1114,14 @@ def test_completed_pivot_child_finalizes_parent_from_frozen_approval_lineage(tmp
                 child_id TEXT, child_spec_hash TEXT, state TEXT, decision_json TEXT, proposal_json TEXT
             )""")
             conn.execute("INSERT INTO v2_pivot_sagas VALUES(?,?,?,?,?,?,?,?)", (
-                "allocation-1", parent.campaign_id, parent_spec_hash, child_id, child_spec_hash, "ACTIVE",
+                "allocation-1", parent.campaign_id, parent_spec_hash, child_id, child_spec_hash,
+                "STALE" if saga_mutation == "inactive" else "ACTIVE",
                 json.dumps({"authorization": "FULL_AUTO_SCOPE", "approval": None, "decision_id": decision_id}),
-                json.dumps({"proposal_id": proposal_id, "digest": proposal_digest, "spec_hash": parent_spec_hash}),
+                json.dumps({
+                    "proposal_id": proposal_id,
+                    "digest": "0" * 64 if saga_mutation == "proposal" else proposal_digest,
+                    "spec_hash": parent_spec_hash,
+                }),
             ))
         else:
             conn.execute(
@@ -1162,14 +1174,33 @@ def test_completed_pivot_child_finalizes_parent_from_frozen_approval_lineage(tmp
 
     class ChildSpec:
         parent = parent_ref
-        benchmark_integration_tier = "dev" if full_auto else None
+        benchmark_integration_tier = "validation" if full_auto else None
 
         def approved_hash(self):
             return child_spec_hash
 
-    result = _mark_parent_campaign_complete({
+    result_payload = {
         "campaign_id": child_id, "status": "ALL_NODES_COMPLETE",
-    }, spec=ChildSpec(), database=child_state / "campaign.sqlite3", registry=registry)
+    }
+    if saga_mutation is not None:
+        with pytest.raises(V2OptimizationCLIError, match="frozen child lineage"):
+            _mark_parent_campaign_complete(
+                result_payload, spec=ChildSpec(),
+                database=child_state / "campaign.sqlite3", registry=registry,
+            )
+        parent_conn = __import__("sqlite3").connect(parent_db)
+        try:
+            assert parent_conn.execute("SELECT status FROM campaigns WHERE id=1").fetchone()[0] == "READY"
+            assert parent_conn.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type='V2_CAMPAIGN_TERMINAL'",
+            ).fetchone()[0] == 0
+        finally:
+            parent_conn.close()
+        return
+
+    result = _mark_parent_campaign_complete(
+        result_payload, spec=ChildSpec(), database=child_state / "campaign.sqlite3", registry=registry,
+    )
     assert result["parent_campaign_terminal_status"] == "GOAL_MET"
     final_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert final_report["campaign_terminal_status"] == "GOAL_MET"

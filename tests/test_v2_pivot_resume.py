@@ -539,12 +539,11 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
         child_queue.close()
         child_graph.close()
 
-    monkeypatch.setattr(
-        v2_optimization_cli, "TrustedEvaluatorAdapter",
-        lambda **kwargs: TrustedEvaluatorAdapter(
-            **kwargs, runner=DeterministicRunner(approved_protocols[0]),
-        ),
-    )
+    def deterministic_adapter(**kwargs):
+        runner = kwargs.pop("runner", None) or DeterministicRunner(approved_protocols[0])
+        return TrustedEvaluatorAdapter(**kwargs, runner=runner)
+
+    monkeypatch.setattr(v2_optimization_cli, "TrustedEvaluatorAdapter", deterministic_adapter)
 
     def resume_child(*, max_steps, approved_calls):
         resume_args = parser().parse_args([
@@ -611,16 +610,119 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
             final_ledger.close()
         assert final_budget["agent_calls"]["spent"] - before_budget["agent_calls"]["spent"] == 1
         assert final_budget["evaluator_calls"]["spent"] > middle_budget["evaluator_calls"]["spent"]
+        assert final_budget["agent_calls"]["reserved"] == 0
+        assert final_budget["agent_calls"]["unknown"] == 0
         assert child.parent.allocation_id == pivot["allocation_id"]
         with sqlite3.connect(registry.path) as conn:
             allocation_rows = conn.execute(
                 "SELECT state FROM child_allocations WHERE allocation_id=?",
                 (pivot["allocation_id"],),
             ).fetchall()
+            worker_rows = conn.execute(
+                "SELECT job_id,action_id,state FROM worker_jobs WHERE campaign_id=? ORDER BY created_at",
+                (child_id,),
+            ).fetchall()
+            call_job_ids = [row[0] for row in conn.execute(
+                "SELECT job_id FROM team_role_call_jobs WHERE campaign_id=? ORDER BY job_id",
+                (child_id,),
+            )]
+            reservation_rows = conn.execute(
+                "SELECT action_id,resource,state,actual,dispatch_state FROM budget_reservations "
+                "WHERE campaign_id=? ORDER BY created_at",
+                (child_id,),
+            ).fetchall()
         assert [row[0] for row in allocation_rows] == ["CLOSED"]
+        assert len(worker_rows) == len({row[0] for row in worker_rows})
+        assert len(worker_rows) == len({row[1] for row in worker_rows})
+        assert all(row[2] == "COMPLETED" for row in worker_rows)
+        assert len(call_job_ids) == 6 and len(call_job_ids) == len(set(call_job_ids))
+        assert len(reservation_rows) == len({(row[0], row[1]) for row in reservation_rows})
+        assert all(
+            row[2] == "SETTLED" and row[3] is not None and row[4] == "DISPATCHED"
+            for row in reservation_rows
+        )
     finally:
         child_queue.close()
         child_graph.close()
+
+    # Compare the resumed semantic trace and accounting with a fresh, uninterrupted
+    # control run using the same deterministic transports and frozen public fixture.
+    optimizer_calls.clear()
+    parent_calls.clear()
+    control_state = tmp_path / "control-state"
+    control_args = parser().parse_args([
+        "v2", "run", "--repo", str(repo), "--state-dir", str(control_state),
+        "--request-id", "uninterrupted-control", "--goal", "Improve the public ranker",
+        "--read-path", SOURCE, "--optimization-write-path", SOURCE,
+        "--evaluator-fixture", str(fixture_path), "--benchmark-auto-pivot",
+        "--task-deadline-epoch", str(time.time() + 3600), "--max-agent-calls", "8",
+        "--max-iterations", "1", "--max-candidate-iterations", "3",
+        "--max-optimization-steps", "20", "--approve-up-to-calls", "8",
+    ])
+    control_args.evaluator_runner_factory = evaluator_runner_factory
+    control_code = control_args.func(control_args)
+    control_result = json.loads(capsys.readouterr().out)
+    assert control_code == 0, json.dumps(control_result, indent=2)
+    assert control_result["optimization"]["status"] == "ALL_NODES_COMPLETE"
+    assert parent_calls == ["researcher", "independent_verifier"]
+    assert [kind for kind, _ in optimizer_calls] == [
+        "optimizer", "integration_verifier", "optimizer", "integration_verifier",
+        "optimizer", "integration_verifier",
+    ]
+    resumed_statuses = [step["status"] for step in result["optimization"]["steps"]]
+    resumed_statuses.extend(step["status"] for step in first_resume["steps"])
+    resumed_statuses.extend(step["status"] for step in second_resume["steps"])
+    assert resumed_statuses == [step["status"] for step in control_result["optimization"]["steps"]]
+    control_child_id = control_result["optimization_campaign_id"]
+    control_db = control_state / "campaigns" / control_child_id / "campaign.sqlite3"
+    control_graph = GraphRepository.open(str(control_db), campaign_id=control_child_id)
+    resumed_graph = GraphRepository.open(str(child_db), campaign_id=child_id)
+    try:
+        control_candidates = [
+            json.loads(row[0]) for row in control_graph.conn.execute(
+                "SELECT payload_json FROM research_nodes WHERE phase='OPTIMIZATION' "
+                "AND json_extract(payload_json,'$.candidate_snapshot_id') IS NOT NULL "
+                "ORDER BY json_extract(payload_json,'$.candidate_iteration'),created_at",
+            )
+        ]
+        resumed_candidates = [
+            json.loads(row[0]) for row in resumed_graph.conn.execute(
+                "SELECT payload_json FROM research_nodes WHERE phase='OPTIMIZATION' "
+                "AND json_extract(payload_json,'$.candidate_snapshot_id') IS NOT NULL "
+                "ORDER BY json_extract(payload_json,'$.candidate_iteration'),created_at",
+            )
+        ]
+        stable_candidate_fields = ("candidate_iteration", "candidate_rationale", "changed_paths")
+        assert [[row.get(key) for key in stable_candidate_fields] for row in resumed_candidates] == [
+            [row.get(key) for key in stable_candidate_fields] for row in control_candidates
+        ]
+        control_integrations = control_graph.conn.execute(
+            "SELECT decision FROM evaluator_integration_receipts WHERE campaign_id=? "
+            "ORDER BY rowid", (control_child_id,),
+        ).fetchall()
+        assert [row[0] for row in control_integrations] == [row[1] for row in final_integrations]
+        assert [row[0] for row in control_integrations] == ["FAIL", "FAIL", "PASS"]
+        control_dev_candidates = [row[0] for row in control_graph.conn.execute(
+            "SELECT candidate_snapshot_id FROM evaluator_run_receipts "
+            "WHERE campaign_id=? AND json_extract(receipt_json,'$.tier')='dev' ORDER BY rowid",
+            (control_child_id,),
+        )]
+        assert len(control_dev_candidates) == 3
+        assert len(set(control_dev_candidates)) == 3
+        control_ledger = CampaignRegistry(
+            repo, paths=RuntimePaths.for_repo(repo, control_state),
+        ).budget_ledger()
+        try:
+            control_budget = control_ledger.snapshot(control_child_id)
+        finally:
+            control_ledger.close()
+        assert control_budget["agent_calls"]["spent"] == final_budget["agent_calls"]["spent"]
+        assert control_budget["evaluator_calls"]["spent"] == final_budget["evaluator_calls"]["spent"]
+        assert control_budget["agent_calls"]["reserved"] == 0
+        assert control_budget["agent_calls"]["unknown"] == 0
+    finally:
+        control_graph.close()
+        resumed_graph.close()
 
 
 @pytest.mark.parametrize("reason", ["expired", "breach", "unknown"])
