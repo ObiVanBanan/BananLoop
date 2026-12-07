@@ -20,11 +20,18 @@ def run_v2_campaign(args: Any, *, evaluator_runner_factory: Any | None = None) -
         return {"status": "RUN_FAILED",
                 "failure_detail": "v2 run requires a stable --request-id for durable resume",
                 "automatic_replay": False}
+    max_steps = getattr(args, "max_optimization_steps", 100)
+    if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= 100:
+        return {"status": "RUN_FAILED",
+                "failure_detail": "--max-optimization-steps must be from 1 to 100",
+                "automatic_replay": False}
 
     from .v2_campaign_cli import run_v2_explore
     parent = run_v2_explore(args)
     parent_status = parent.get("status")
     if parent_status in _STOP_STATUSES:
+        return {**parent, "stages": {"exploration": parent_status, "optimization": "NOT_STARTED"}}
+    if parent_status != "BENCHMARK_AUTO_CHILD_CREATED":
         return {**parent, "stages": {"exploration": parent_status, "optimization": "NOT_STARTED"}}
 
     pivots = parent.get("optimization_pivot", ())
@@ -35,10 +42,6 @@ def run_v2_campaign(args: Any, *, evaluator_runner_factory: Any | None = None) -
         return {**parent, "stages": {"exploration": parent_status, "optimization": "NOT_STARTED"}}
 
     child_id = pivot["child_campaign_id"]
-    max_steps = getattr(args, "max_optimization_steps", 100)
-    if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not 1 <= max_steps <= 100:
-        return {**parent, "status": "RUN_FAILED",
-                "failure_detail": "--max-optimization-steps must be from 1 to 100"}
     used = sum(bool(item.get("dispatched")) for item in parent.get("request_history", ())
                if isinstance(item, dict))
     allowance = getattr(args, "approve_up_to_calls", 0)
@@ -55,7 +58,9 @@ def run_v2_campaign(args: Any, *, evaluator_runner_factory: Any | None = None) -
         resume=True,
         task_deadline_epoch=pivot.get("inherited_deadline_epoch", getattr(args, "task_deadline_epoch", None)),
         benchmark_time_only=getattr(args, "benchmark_time_only", False),
-        approve_up_to_calls=(100 if remaining is None else remaining),
+        # Time Only ignores this finite allowance; zero communicates that no
+        # numeric call cap was approved or introduced by the composer.
+        approve_up_to_calls=(0 if remaining is None else remaining),
         timeout_seconds=args.timeout_seconds,
     )
     optimization = run_v2_optimize(child_args, evaluator_runner_factory=evaluator_runner_factory)

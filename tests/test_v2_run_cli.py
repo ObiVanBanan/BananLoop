@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from bananloop.cli import parser
 
 
@@ -45,6 +47,79 @@ def test_v2_run_requires_explicit_pivot_authorization(monkeypatch):
     result = run_v2_campaign(type("Args", (), {"benchmark_auto_pivot": False})())
     assert result["status"] == "PENDING_OWNER_PIVOT_DECISION"
     assert result["automatic_replay"] is False
+
+
+@pytest.mark.parametrize("max_steps", [0, 101])
+def test_v2_run_rejects_invalid_step_bounds_before_any_durable_work(
+        tmp_path, monkeypatch, max_steps):
+    from bananloop import v2_optimization_cli
+    from bananloop.v2_run_cli import run_v2_campaign
+
+    calls = []
+    monkeypatch.setattr("bananloop.v2_campaign_cli.run_v2_explore",
+                        lambda _args: calls.append("explore"))
+    monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize",
+                        lambda *_a, **_kw: calls.append("optimize"))
+    state_dir = tmp_path / "state"
+    args = type("Args", (), {
+        "benchmark_auto_pivot": True, "request_id": "stable", "max_optimization_steps": max_steps,
+        "repo": str(tmp_path), "state_dir": str(state_dir),
+    })()
+
+    result = run_v2_campaign(args)
+
+    assert result["status"] == "RUN_FAILED"
+    assert calls == []
+    assert not state_dir.exists()
+
+
+@pytest.mark.parametrize("parent_status", [
+    "READY_FOR_OWNER_APPROVAL", "PROTOCOL_REJECTED", "BUDGET_BREACHED",
+    "STOP_REQUESTED", "DEADLINE_REACHED", "UNKNOWN_STATUS",
+])
+def test_v2_run_requires_successful_parent_and_confirmed_pivot(
+        monkeypatch, parent_status):
+    from bananloop import v2_campaign_cli, v2_optimization_cli
+    from bananloop.v2_run_cli import run_v2_campaign
+
+    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: {
+        "status": parent_status,
+        "optimization_pivot": [{"status": "BENCHMARK_AUTO_CHILD_CREATED",
+            "child_campaign_id": "stale-child", "role_registry_path": "/state/roles.json",
+            "changed_paths": ["src/target.py"]}],
+    })
+    monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("child must not start")))
+    args = type("Args", (), {"benchmark_auto_pivot": True, "request_id": "stable"})()
+
+    result = run_v2_campaign(args)
+
+    assert result["status"] == parent_status
+    assert result["stages"]["optimization"] == "NOT_STARTED"
+
+
+def test_v2_run_time_only_preserves_unbounded_call_allowance(monkeypatch):
+    from bananloop import v2_campaign_cli, v2_optimization_cli
+    from bananloop.v2_run_cli import run_v2_campaign
+
+    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: {
+        "status": "BENCHMARK_AUTO_CHILD_CREATED", "request_history": [],
+        "optimization_pivot": [{"status": "BENCHMARK_AUTO_CHILD_CREATED",
+            "child_campaign_id": "child", "role_registry_path": "/state/roles.json",
+            "changed_paths": ["src/target.py"]}],
+    })
+    seen = []
+
+    def optimize(args, *, evaluator_runner_factory=None):
+        seen.append(args.approve_up_to_calls)
+        return {"status": "ALL_NODES_COMPLETE"}
+
+    monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize", optimize)
+    args = type("Args", (), {"benchmark_auto_pivot": True, "request_id": "stable",
+        "repo": ".", "timeout_seconds": 60, "benchmark_time_only": True,
+        "approve_up_to_calls": 0})()
+    assert run_v2_campaign(args)["status"] == "ALL_NODES_COMPLETE"
+    assert seen == [0]
 
 
 def test_v2_run_does_not_start_child_after_failed_or_breached_parent(monkeypatch):
