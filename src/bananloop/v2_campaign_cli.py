@@ -979,7 +979,7 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
         "STALE": "STALE_PIVOT_REQUIRES_REVIEW",
     }[pivot_status[0]]
     if auto_child is not None:
-        status = "BENCHMARK_AUTO_CHILD_CREATED" if auto_child.get("state") == "ACTIVE" else "BENCHMARK_AUTO_CHILD_PENDING"
+        status = _auto_child_pivot_status(auto_child)
     return {
         "status": status, "proposal_id": pivot.proposal_id,
         "proposal_digest": pivot.digest, "protocol_approval_digest": receipt.approval_digest,
@@ -994,10 +994,69 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
             "child_agent_call_ceiling": child.budget.max_agent_calls,
             "child_evaluator_call_ceiling": child.budget.max_evaluator_calls}
            if benchmark_binding is not None else {}),
-        **({"child_campaign_id": auto_child.get("child_campaign_id"),
-            "pivot_authorization": "FROZEN_BENCHMARK_FULL_AUTO_SCOPE"}
+        **({"child_campaign_id": auto_child["child_campaign_id"],
+            "child_spec_hash": auto_child["child_spec_hash"], "allocation_id": auto_child["allocation_id"],
+            "pivot_authorization": "FROZEN_BENCHMARK_FULL_AUTO_SCOPE",
+            "child_replayed": auto_child.get("replayed", False)}
            if auto_child is not None else {}),
     }
+
+
+def _auto_child_pivot_status(auto_child: dict[str, Any]) -> str:
+    """Never turn an idempotent saga replay into a new run handoff."""
+    if auto_child.get("replayed"):
+        return "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+    return ("BENCHMARK_AUTO_CHILD_CREATED" if auto_child.get("state") == "ACTIVE"
+            else "BENCHMARK_AUTO_CHILD_PENDING")
+
+
+def _record_current_run_pivot_handoffs(*, database: Path, campaign_id: str,
+                                       attempt_id: str, request_id: str,
+                                       pivots: list[dict[str, Any]], deadline_epoch: float,
+                                       approved_calls: int | None) -> None:
+    """Issue a single immutable grant at the fresh-child boundary."""
+    from .v2_pivot_handoff import PivotHandoff
+
+    for pivot in pivots:
+        if pivot.get("status") != "BENCHMARK_AUTO_CHILD_CREATED" or pivot.get("child_replayed"):
+            continue
+        with sqlite3.connect(database, timeout=30) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT payload_json FROM events WHERE event_type='V2_PROVIDER_CALL' "
+                "AND json_extract(payload_json,'$.attempt_id')=?", (attempt_id,),
+            ).fetchall()
+            history = _decode_provider_call_rows(rows)
+            admitted = conn.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type='V2_PROVIDER_DISPATCH_ADMITTED' "
+                "AND json_extract(payload_json,'$.attempt_id')=?", (attempt_id,),
+            ).fetchone()[0]
+            known = _model_token_budget_status(history, per_call_limit=None, campaign_limit=None)
+            if admitted > len(history) or (history and not known["model_token_usage_known"]):
+                raise V2CampaignCLIError("unresolved parent provider usage blocks Optimization handoff")
+            grant = PivotHandoff(
+                campaign_id=campaign_id, attempt_id=attempt_id, request_id=request_id,
+                proposal_id=pivot["proposal_id"], proposal_digest=pivot["proposal_digest"],
+                child_campaign_id=pivot["child_campaign_id"], child_spec_hash=pivot["child_spec_hash"],
+                allocation_id=pivot["allocation_id"], deadline_epoch=deadline_epoch,
+                approved_calls=approved_calls, parent_calls=len(history),
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS verified_pivot_child_once "
+                "ON events(json_extract(payload_json,'$.child_campaign_id')) "
+                "WHERE event_type='V2_RUN_VERIFIED_PIVOT_HANDOFF'"
+            )
+            for operation in ("UPDATE", "DELETE"):
+                conn.execute(
+                    f"CREATE TRIGGER IF NOT EXISTS verified_pivot_no_{operation} BEFORE {operation} "
+                    "ON events WHEN OLD.event_type='V2_RUN_VERIFIED_PIVOT_HANDOFF' "
+                    "BEGIN SELECT RAISE(ABORT,'original pivot handoff is immutable'); END"
+                )
+            conn.execute(
+                "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+                ("V2_RUN_VERIFIED_PIVOT_HANDOFF", grant.model_dump_json(), utc_now()),
+            )
+        pivot["run_attempt_id"] = attempt_id
 
 
 def _decode_provider_call_rows(rows) -> list[dict[str, Any]]:
@@ -1484,6 +1543,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
     )
     registry = CampaignRegistry(repo, paths=runtime_paths)
     entry, state_root, _created = registry.reserve(goal, args.request_id, activate=False)
+    owner_request_id = args.request_id if args.request_id is not None else entry.request_key
     database = state_root / "campaign.sqlite3"
     _initialize_campaign(database, spec)
     attempt_id = "a-" + hashlib.sha256(
@@ -1813,9 +1873,18 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             if any(item.get("status") == "PENDING_OWNER_PIVOT_DECISION"
                    for item in result["optimization_pivot"]):
                 result["status"] = "PENDING_OWNER_PIVOT_DECISION"
-            if any(item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"
+            if any(item.get("status") == "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+                   for item in result["optimization_pivot"]):
+                result["status"] = "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+            elif any(item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"
                    for item in result["optimization_pivot"]):
                 result["status"] = "BENCHMARK_AUTO_CHILD_CREATED"
+            _record_current_run_pivot_handoffs(
+                database=database, campaign_id=entry.campaign_id,
+                attempt_id=attempt_id, request_id=owner_request_id,
+                pivots=result.get("optimization_pivot", []), deadline_epoch=deadline_epoch,
+                approved_calls=None if benchmark_time_only else args.approve_up_to_calls,
+            )
         except Exception as exc:
             token_budget = _model_token_budget_status(
                 call_history,
@@ -1856,6 +1925,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             "provider": "chatgpt_plan", "model": args.model,
             "live_model_called": any(item.get("dispatched") for item in call_history),
             "usage": _aggregate_reported_usage(call_history),
+            "owner_request_id": owner_request_id,
             "request_id": researcher.last_request_id,
             "request_history": call_history,
             "attempt_id": attempt_id,

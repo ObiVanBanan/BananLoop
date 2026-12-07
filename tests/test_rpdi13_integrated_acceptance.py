@@ -335,7 +335,7 @@ def test_exploration_research_handoff_child_agrees_through_api_and_cli(
             network_access=False,
         ),
         context_fields=("campaign_goal", "public_task"), priority=1,
-        min_instances=0, max_instances=1, calls_per_instance=2,
+        min_instances=0, max_instances=1, calls_per_instance=3,
         tokens_per_instance=6000,
     )
     protocol_verifier_role = RoleDefinitionV1(
@@ -365,7 +365,7 @@ def test_exploration_research_handoff_child_agrees_through_api_and_cli(
         context_fields=("campaign_goal", "node_id", "node_phase", "public_task",
                         "constraints", "evidence_refs", "dev_summary"),
         priority=1, min_instances=0, max_instances=1,
-        calls_per_instance=2, tokens_per_instance=6000,
+        calls_per_instance=3, tokens_per_instance=6000,
     )
     roles = RoleRegistryV1(
         registry_id="rpdi13-integrated-roles", version=1,
@@ -534,9 +534,10 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             "scope_version": scope.version, "scope": scope.model_dump(mode="json"),
             "capability_policy": policy.model_dump(mode="json"),
         },
-        "budget": {"max_agent_calls": 20, "max_evaluator_calls": 20,
-                   "max_experiments": 5, "max_attempts": 8},
+        "budget": {"max_agent_calls": 20, "max_evaluator_calls": 30,
+                   "max_experiments": 8, "max_attempts": 8},
         "role_registry_digest": roles.digest(),
+        "max_candidate_iterations": 3,
         "evaluation": None,
         "evaluator_fixture_digest": fixture.content_digest(),
     })
@@ -555,6 +556,7 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         "--max-agent-calls", "20", "--max-model-tokens",
         "2048" if live_child_models or partial_usage_breach else "128",
         "--max-iterations", "3", "--timeout-seconds", "60",
+        "--max-candidate-iterations", "3",
     ]
     preflight_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "0"])
     assert preflight_args.func is not None and preflight_args.func(preflight_args) == 0
@@ -788,7 +790,7 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         monkeypatch.setattr(
             "bananloop.v2_campaign_cli.ChatGPTPlanResearcher", OfflineSIWCResearcher,
         )
-        explore_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "4"])
+        explore_args = parser().parse_args([*explore_command, "--approve-up-to-calls", "8"])
         assert explore_args.func is cmd_v2_explore
         command_status = explore_args.func(explore_args)
         exploration = json.loads(capsys.readouterr().out)
@@ -911,7 +913,7 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 "SELECT COUNT(*) FROM v2_pivot_proposals",
             ).fetchone()[0] == 0
             return
-        assert command_status == 0
+        assert command_status == 0, json.dumps(exploration, indent=2)
         if exploration.get("status") == "PROTOCOL_REJECTED":
             source_sha = subprocess.check_output(
                 ["git", "rev-parse", "HEAD"],
@@ -1137,6 +1139,8 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                     })(),
                 )
 
+            optimizer_epochs = []
+
             class MockOptimizer:
                 def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer,
                              dispatch_observer=None, dispatch_guard=None,
@@ -1149,6 +1153,8 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                     return None
 
                 def __call__(self, public_input, **_pin):
+                    epoch = len(optimizer_epochs) + 1
+                    assert epoch <= 3
                     assert set(public_input) == {
                         "protocol", "role_context", "selected_hypothesis_id", "visible_documents",
                         "writable_paths", "instruction",
@@ -1163,21 +1169,25 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                     assert all(data.decode() not in rendered_input
                                for cases in tier_inputs.values() for _, data in cases)
                     receipt = {
-                        "request_id": "resp_integrated_optimizer", "status": "COMPLETED",
+                        "request_id": f"resp_integrated_optimizer_{epoch}", "status": "COMPLETED",
                         "dispatched": True, "usage": {"total_tokens": 31},
                     }
                     self.last_usage = receipt["usage"]
                     self.request_history.append(receipt)
                     self.call_observer(receipt)
+                    optimizer_epochs.append(epoch)
+                    threshold = (98 if epoch == 1 else 99 if epoch == 2 else 1)
                     return {
                         "hypothesis_id": "improve-ranker",
-                        "rationale": "Apply the research-selected ranker improvement.",
+                        "rationale": f"Deterministic epoch {epoch} candidate.",
                         "changes": {"src/optimizer/model/ranker.py": (
-                            "THRESHOLD = 1\n\n"
+                            f"THRESHOLD = {threshold}\n\n"
                             "def ranker(case):\n"
                             "    return int(case['value'] >= THRESHOLD)\n"
                         )},
                     }
+
+            integration_epochs = []
 
             class MockVerifier:
                 def __init__(self, _auth, *, approved_model, timeout_seconds, call_observer,
@@ -1207,12 +1217,14 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                         ),
                     ).model_dump(mode="json")
                     receipt = {
-                        "request_id": "resp_integrated_verifier", "status": "COMPLETED",
+                        "request_id": f"resp_integrated_verifier_{len(integration_epochs) + 1}",
+                        "status": "COMPLETED",
                         "dispatched": True, "usage": {"total_tokens": 19},
                     }
                     self.last_usage = receipt["usage"]
                     self.request_history.append(receipt)
                     self.call_observer(receipt)
+                    integration_epochs.append(public_evidence["decision"])
                     return output
 
             if not live_child_models:
@@ -1279,20 +1291,24 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert child_queue.set_campaign_control(
                 child_id, "PAUSED", reason="acceptance resume gate",
             )["state"] == "PAUSED"
-            optimized = run_optimization(max_steps=8, approved_calls=2, resume=True)
+            optimized = run_optimization(max_steps=20, approved_calls=6, resume=True)
 
             assert optimized["status"] == "ALL_NODES_COMPLETE"
             assert optimized["campaign_terminal_status"] == "GOAL_MET"
             assert optimized["child_allocation_closed"] is True
             assert optimized["live_model_called"] is True
             assert optimized["provider"] == "chatgpt_plan"
-            assert optimized["provider_call_attempts"] == 2
+            assert optimized["provider_call_attempts"] == 6
             assert [step["status"] for step in optimized["steps"]] == [
+                "CANDIDATE_CREATED", "DEV_EVALUATED", "INDEPENDENT_VERIFICATION_FAIL",
+                "CANDIDATE_CREATED", "DEV_EVALUATED", "INDEPENDENT_VERIFICATION_FAIL",
                 "CANDIDATE_CREATED", "DEV_EVALUATED", "INDEPENDENT_VERIFICATION_PASS",
             ]
-            candidate = next(
-                step for step in optimized["steps"] if step["status"] == "CANDIDATE_CREATED"
-            )
+            candidates = [step for step in optimized["steps"] if step["status"] == "CANDIDATE_CREATED"]
+            assert len({step["candidate_snapshot_id"] for step in candidates}) == 3
+            candidate = candidates[-1]
+            assert optimizer_epochs == [1, 2, 3]
+            assert integration_epochs == ["FAIL", "FAIL", "PASS"]
             assert optimized["steps"][-1]["champion"]["snapshot_id"] == candidate[
                 "candidate_snapshot_id"
             ]

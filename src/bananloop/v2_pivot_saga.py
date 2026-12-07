@@ -140,6 +140,16 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
 
 
+def _activation_digest_for_saga(saga: sqlite3.Row | dict[str, Any]) -> str:
+    """Return the immutable ledger activation binding for one saga row."""
+    return _digest({
+        "key": saga["idempotency_key"],
+        "request_hash": saga["request_hash"],
+        "allocation_id": saga["allocation_id"],
+        "child_id": saga["child_id"],
+    })
+
+
 def _spec_json(spec: Any) -> str:
     return _canonical(spec.model_dump(mode="json"))
 
@@ -754,7 +764,7 @@ class V2PivotSaga:
                 child_spec=child_spec, approval=approval, parent_conn=conn,
                 parent_published_root=parent_dir / "rpdi05" / "published",
             )
-            self._record_intent(conn, plan)
+            intent_created = self._record_intent(conn, plan)
             while True:
                 row = conn.execute(
                     "SELECT * FROM v2_pivot_sagas WHERE idempotency_key=?",
@@ -788,7 +798,7 @@ class V2PivotSaga:
                         "allocation_id": row["allocation_id"],
                         "child_spec_hash": row["child_spec_hash"],
                         "state": "ACTIVE",
-                        "replayed": True,
+                        "replayed": not intent_created,
                     }
                 if state == "INTENT":
                     ledger.reserve_child(
@@ -1132,12 +1142,7 @@ class V2PivotSaga:
                 (saga["allocation_id"],),
             ).fetchone()
             expected_gate = {"ACTIVE", "CLOSED"} if require_active_event else {"BOUND", "ACTIVE"}
-            activation_digest = _digest({
-                "key": saga["idempotency_key"],
-                "request_hash": saga["request_hash"],
-                "allocation_id": saga["allocation_id"],
-                "child_id": saga["child_id"],
-            })
+            activation_digest = _activation_digest_for_saga(saga)
             if (
                 allocation is None
                 or gate is None or gate["state"] not in expected_gate
@@ -1282,7 +1287,7 @@ class V2PivotSaga:
         except Exception as exc:
             raise PivotSagaError("active pivot child could not be verified across durable stores") from exc
 
-    def _record_intent(self, conn: sqlite3.Connection, plan: dict[str, Any]) -> None:
+    def _record_intent(self, conn: sqlite3.Connection, plan: dict[str, Any]) -> bool:
         conn.execute("BEGIN IMMEDIATE")
         try:
             parent_dir, _ = self._parent_location()
@@ -1297,7 +1302,7 @@ class V2PivotSaga:
                 if old["request_hash"] != plan["request_hash"]:
                     raise PivotSagaError("pivot saga idempotency key was reused with different content")
                 conn.commit()
-                return
+                return False
             # Serialize capacity authorization with intent persistence. This prevents
             # concurrent requests from both observing the same final child slot.
             current_child_count = self._active_child_count(
@@ -1367,6 +1372,7 @@ class V2PivotSaga:
                 "child_spec_hash": plan["child_spec_hash"],
             })
             conn.commit()
+            return True
         except Exception:
             if conn.in_transaction:
                 conn.rollback()

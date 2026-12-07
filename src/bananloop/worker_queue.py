@@ -804,6 +804,8 @@ class DurableWorkerQueue:
                         ) from startup_error
                 raise
         with self._transaction():
+            if now is None:
+                effective_now = time.time()  # sampled after reaper startup and lock acquisition
             job = self._owned_job(job_id, worker_id, fence, state="LEASED",
                                   now=effective_now, campaign_id=campaign_id)
             self._require_before_campaign_deadline(job["campaign_id"], float(effective_now))
