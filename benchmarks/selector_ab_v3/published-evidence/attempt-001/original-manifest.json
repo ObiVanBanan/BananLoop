@@ -1,0 +1,186 @@
+{
+  "authorization": {
+    "additional_model_diagnostics": 0,
+    "allowed_runs": [
+      "run-01",
+      "run-02"
+    ],
+    "authorization_reference": "The user directed this worker to use only equivalent or stricter isolation, record the selected environment in the manifest, and proceed with two authorized clean runs if a suitable environment is found. Native Linux/Bubblewrap is selected; Docker is not used.",
+    "provider_token_cap": null,
+    "provider_token_cap_basis": "provider-enforced Codex subscription quota; no separately billed API use",
+    "separate_api_cost_usd": 0,
+    "status": "AUTHORIZED_REPLACEMENT_NOT_HISTORICAL"
+  },
+  "design": {
+    "agent_timeout_seconds": 60,
+    "arm_order_by_label": {
+      "503": [
+        "llm",
+        "deterministic"
+      ],
+      "607": [
+        "deterministic",
+        "llm"
+      ],
+      "709": [
+        "deterministic",
+        "llm"
+      ],
+      "811": [
+        "llm",
+        "deterministic"
+      ],
+      "919": [
+        "deterministic",
+        "llm"
+      ]
+    },
+    "campaign_deadline_seconds": 1200,
+    "campaigns_per_run": 10,
+    "evaluator_timeout_seconds": 10,
+    "execution_order": "Sequential by frozen arm_order_by_label; each task root and campaign state is fresh per slot.",
+    "max_agent_calls_per_campaign": 2,
+    "max_attempts_per_campaign": 2,
+    "max_evaluator_calls_per_campaign": 2,
+    "max_experiments_per_campaign": 1,
+    "no_winner_claim": true,
+    "paired_labels": [
+      503,
+      607,
+      709,
+      811,
+      919
+    ],
+    "run_deadline_seconds": 3600,
+    "run_ids": [
+      "run-01",
+      "run-02"
+    ],
+    "selector_mode": "portfolio-selected",
+    "total_campaigns": 20
+  },
+  "environment": {
+    "admission_sha256": "2c4c220ce013e3be6cfcdc5bcb059d6c7dd77cf5c2c8d8851e55160ce864a1c4",
+    "agent_profile_sha256": "c56f00804d5ed27b16456905fd34ce0f918efb324a3bee41ff368dc866ada464",
+    "architecture": "x86_64",
+    "auth_link_target": "/home/sonik/.codex/auth.json",
+    "bwrap_path": "/usr/bin/bwrap",
+    "bwrap_sha256": "d9498f8b15b1c69e09791badee317d56f33abd359a306d6e96534f136381ad74",
+    "bwrap_version": "bubblewrap 0.13.0",
+    "codex_cli_version": "codex-cli 0.174.0",
+    "codex_executable_sha256": "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f",
+    "codex_home_policy": "Each role uses a distinct isolated CODEX_HOME with a digest-pinned config, auth.json symlink for trusted CLI transport only, and the standalone packages symlink; no host configuration or CODEX_PROFILE is inherited.",
+    "codex_home_ro_config_sha256": "f35f2221d2ee48c810ac6c63bc8326f5f445d1c354e1151ce6aa5f0b0bdfee81",
+    "codex_home_rw_config_sha256": "bb79fa82ff0878a93005014393c061cc1cc56466c31e7cd60b5547de0e66db82",
+    "codex_official_binary_archive_sha256": "f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1",
+    "codex_path": "/home/sonik/.local/bin/codex",
+    "codex_release_source_commit": "2d42293d1d32079068f1e4ed8aa70fdbf146ec01",
+    "codex_release_tag": "rust-v0.174.0",
+    "codex_release_tag_object": "1aa9d8b4d3737552402b954ea6cd8a83e8307605",
+    "codex_source_archive_sha256": "e0348cac37dcd3bf0edb6802c24516f79121e80f0fc65f9ca2fba3fc3b5d5e53",
+    "host_fingerprint_sha256": "0bd9cb1f7e97f5417e7b26adaaac3d495e2e4f1910b58af7197270156a889d43",
+    "host_id": "local",
+    "hostname": "sonik-a520mpro4",
+    "image_id": null,
+    "kernel": "7.2.9-1-MANJARO",
+    "manifest_gates_sha256": "43312fe727e04726dddf093f2e09c07c6f46c9d69ba06faa463cbab6def8ab80",
+    "native_runtime_attestation_sha256": "44f9e2f47dc2ee0d787a76e3d4412a1c397f2a182f2e0d355b2d237c498964ba",
+    "os_release_sha256": "be93e4009d014ff061a582f3ff9a5bef567c25233e9c71ea4afd927ef802bdef",
+    "packages_link_target": "/home/sonik/.codex/packages",
+    "permission_selection": "Pinned Codex 0.174.0 exec resolves -c default_permissions through the SessionFlags named-profile selector. The wrapper strips only the adapter legacy --sandbox <role> and --ignore-user-config, injects the role profile, and preserves --disable multi_agent.",
+    "project_configuration_policy": "Task root is constructed from exactly the four frozen public inputs plus Git metadata; no project .codex folder or trusted project state. The wrapper rejects any .codex directory before each real Codex exec.",
+    "python_executable": "/home/sonik/orca/workspaces/BananLoop/bl046-offline-resume-followup/.venv/bin/python",
+    "python_executable_sha256": "0886fb76ceec8ff568d23079b5da6342bb41675e216e11525d4d6a9e65988d10",
+    "python_packages_sha256": "9d34d658b380ebcd78f475194dcf888d2bc735e669fc47a96527c9bca3e02ccf",
+    "python_version": "3.12.15",
+    "readonly_agent_profile_sha256": "f35f2221d2ee48c810ac6c63bc8326f5f445d1c354e1151ce6aa5f0b0bdfee81",
+    "runner_sha256": "575ae40a91b278c6a54cc48b02fdcb5ec5ebf7504c449885c481acca88e5acf0",
+    "runtime_kind": "native_linux",
+    "sandbox_policy": "Workspace-write profile for implementer; read-only profile for selector; agent subprocess network disabled; /tmp and /var/tmp denied; evaluator.py denied for both roles. :minimal still permits limited OS metadata reads such as /etc/hostname.",
+    "uv_lock_sha256": "f73bd1ee2ddc9446b5786ef53f7d2400f106e5450af0a7a9a58724d23501927f",
+    "workspace_write_profile_sha256": "bb79fa82ff0878a93005014393c061cc1cc56466c31e7cd60b5547de0e66db82",
+    "wrapper_sha256": "cb9a3f241897d0dc825395921ebdba7614cb2e74dffcae44bb357a04980b7752"
+  },
+  "experiment_id": "bl006-native-codex-bwrap-replacement-v1",
+  "historical_replay_claim": false,
+  "implementation_pins": {
+    "admission_sha256": "2c4c220ce013e3be6cfcdc5bcb059d6c7dd77cf5c2c8d8851e55160ce864a1c4",
+    "agent_profile_sha256": "c56f00804d5ed27b16456905fd34ce0f918efb324a3bee41ff368dc866ada464",
+    "codex_wrapper_sha256": "cb9a3f241897d0dc825395921ebdba7614cb2e74dffcae44bb357a04980b7752",
+    "manifest_gates_sha256": "43312fe727e04726dddf093f2e09c07c6f46c9d69ba06faa463cbab6def8ab80",
+    "native_runner_sha256": "575ae40a91b278c6a54cc48b02fdcb5ec5ebf7504c449885c481acca88e5acf0",
+    "read_only_profile_sha256": "f35f2221d2ee48c810ac6c63bc8326f5f445d1c354e1151ce6aa5f0b0bdfee81",
+    "workspace_write_profile_sha256": "bb79fa82ff0878a93005014393c061cc1cc56466c31e7cd60b5547de0e66db82"
+  },
+  "manifest_sha256": "2f58a7ae27948bdc294f909e9d75e419ca448877a3ca750f6d711adcec3fb48e",
+  "model": {
+    "alias": "gpt-6-luna",
+    "immutable_revision": null,
+    "revision_limit_owner_accepted": true,
+    "usage": "Codex subscription only; adapter does not expose provider token accounting, so tokens remain unknown."
+  },
+  "portfolio": {
+    "candidate_count": 3,
+    "path": "benchmarks/selector_ab_v3/frozen_portfolio.json",
+    "provenance": "Frozen public candidate portfolio for BL-006 replacement; earlier selector results are not merged or replayed.",
+    "sha256": "5a0f4a020d835520c613d15c2491271240c39cc8b7d2062f25ccf4923edc2be2",
+    "status": "FROZEN_REPLACEMENT_NOT_HISTORICAL"
+  },
+  "preflight": {
+    "campaigns_started": 0,
+    "codex_exec_model_invocations": 0,
+    "evaluator_invocations": 0,
+    "focused_offline_tests": "62 passed",
+    "invalid_profile": "fails closed",
+    "native_bwrap_profile_probes": "pass"
+  },
+  "resource_envelope": {
+    "additional_model_diagnostics": 0,
+    "automatic_wrapper_retries": false,
+    "max_campaigns_per_run": 10,
+    "max_codex_agent_invocations": 30,
+    "max_codex_invocations_per_run": 15,
+    "max_evaluator_calls_per_run": 20,
+    "max_total_campaigns": 20,
+    "max_total_evaluator_calls": 40,
+    "max_total_wall_clock_seconds": 7200,
+    "max_wall_clock_seconds_per_run": 3600,
+    "provider_token_cap": null,
+    "provider_token_cap_basis": "provider-enforced Codex subscription quota",
+    "separate_api_cost_usd": 0,
+    "unknown_dispatches_count_against_budget": true
+  },
+  "schema": "bananloop-selector-ab-v3-manifest-v1",
+  "source": {
+    "archive_sha256": "fa9eb57f0d26f90f37b557c32b574446eb73c6b25daffd0533bd4db666b1d5e5",
+    "revision": "59056c8a4471a09e0eeb1b90f2962f2b5d6e45ca",
+    "selector_implementation_sha256": {
+      "src/bananloop/agent_profiles.py": "32651715a4d6840d3a01ccf693075cd0ba80bd5b8b6586894cfe408ed0df548f",
+      "src/bananloop/agents/codex.py": "64c22131aec1e7aadcd158eb2b71e792d6bfc76ad4ce8e82bd02f05d8be683b6",
+      "src/bananloop/cli.py": "76fd0308ebe66e43d1d369ad8759cf5293350362cb9917818a75001530784eb2",
+      "src/bananloop/contracts.py": "5e7c4dbac0fc019bfacb317077e252126a0162db6a6d4cdf12b6716b49469dcc",
+      "src/bananloop/engine.py": "bf1531eb4c958c268092e9e5d293c74b3bce56fd7e78cbc926045435144b4182",
+      "src/bananloop/evaluators/command.py": "e4e3ad090543fbd977ad036951fe349c3332e0e7809418f2fed9ffcf78e048cc",
+      "src/bananloop/process.py": "f635ae5b7f762c277046a529ede2ba8ad1b2d3b0e6fd32bdbc15fed93d813168"
+    },
+    "tree_sha256": "a0487c821d9ed3137e1ff79b3eb536f91ca3331e6bd1535da9f72fc0247ec037"
+  },
+  "source_sha": "59056c8a4471a09e0eeb1b90f2962f2b5d6e45ca",
+  "status": "AUTHORIZED_REPLACEMENT_NOT_HISTORICAL",
+  "task": {
+    "dev_cases": 16,
+    "direction": "maximize",
+    "goal": "Implement exact DN/PN and material/joining-type analog matching with safe abstention.",
+    "holdout": "none; do not infer generalization beyond the 16 public DEV cases.",
+    "id": "bananloop-mini-matcher-calibration",
+    "input_sha256": {
+      "README.md": "f685ec24af2742b45e989453ce76c99cf88484de665ddae910aab32e008c4b5c",
+      "TASK.md": "03d5b78aac838ddcef46428817dabdc5e1fa23029f8f34cefbd7eb4bada008d7",
+      "evaluator.py": "8311cb1a34196e3b97282f5bfea3b1a63a93d2a482591bc610f1c03b447030eb",
+      "matcher.py": "9483c9a49f983c94d273d2f71b663c1a84d54d3fd574b8da44de1c86aed2800d"
+    },
+    "path": "examples/calibration/mini_matcher",
+    "primary_metric": "quality",
+    "version": "local-fixture-v1"
+  }
+}
