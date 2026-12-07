@@ -10,6 +10,14 @@ from types import SimpleNamespace
 import pytest
 
 
+# The published wrapper is deliberately a native-Linux adapter (Bubblewrap
+# profile and fcntl-backed invocation ledger). Windows CI still exercises the
+# rest of the supported runtime and must not try to import this Linux-only
+# executable.
+if os.name == "nt":
+    pytest.skip("BL-006 Codex wrapper is native Linux only", allow_module_level=True)
+
+
 WRAPPER_PATH = Path(__file__).parents[1] / "benchmarks/selector_ab_v3/codex-profiles/codex"
 LOADER = importlib.machinery.SourceFileLoader("bl006_codex_wrapper", str(WRAPPER_PATH))
 SPEC = importlib.util.spec_from_loader("bl006_codex_wrapper", LOADER)

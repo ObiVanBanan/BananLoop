@@ -31,6 +31,7 @@ It verifies both run roots against manifest `828fc619bdf1c45e9ba70159a6a1717e774
 
 - BL-004's reaper busy-timeout defect has a deterministic regression and fix on `59056c8`; the prior bounded live run on `852bb9e` remains `NOT_PASSED` for its full scenario and is not replaced by these unit/integration tests. A human must still confirm supported lease platforms (Linux/systemd/cgroup v2), UNKNOWN handling, and recovery limits after systemd manager loss/reboot. Windows trusted process scopes remain unsupported by this contract.
 - BL-046 needs full exact-SHA workflow results on this integrated branch, the merge map and source-PR dispositions above, and the remaining acceptance/dependency decisions for BL-011/012/013 and BL-004. Existing CI from #152 or #153 does not transfer to this new SHA.
+- The BL-006 wrapper suite is explicitly native-Linux-only because the pinned adapter uses `fcntl` and a Linux Bubblewrap profile; its Windows module-level skip is a test-scope declaration, not a sandbox fallback. Windows CI continues to run the supported platform tests.
 - Existing PR #152 and #153 remain Draft and unmerged by this task; BL-046 and related Obsidian statuses/shared board were not changed.
 
 ## Exact-SHA CI
