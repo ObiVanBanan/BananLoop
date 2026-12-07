@@ -874,6 +874,30 @@ def test_pivot_child_saga_reserves_before_create_and_resumes_once(tmp_path, cras
     assert result["state"] == "ACTIVE"
     assert result["replayed"] is True
     if crash_at == "AFTER_PARENT_ACTIVE":
+        from bananloop.v2_campaign_cli import (
+            _auto_child_pivot_status, _record_current_run_pivot_handoffs,
+        )
+
+        pivot = {
+            "status": _auto_child_pivot_status(result),
+            "proposal_id": setup["proposal"].proposal_id,
+            "proposal_digest": setup["proposal"].digest,
+            "child_campaign_id": result["child_campaign_id"],
+            "child_spec_hash": result["child_spec_hash"],
+        }
+        assert pivot["status"] == "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+        _record_current_run_pivot_handoffs(
+            database=setup["parent_db"], campaign_id=setup["parent_id"],
+            attempt_id="attempt-recovery", request_id="request-recovery", pivots=[pivot],
+        )
+        parent_conn = sqlite3.connect(setup["parent_db"])
+        try:
+            assert parent_conn.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type='V2_RUN_VERIFIED_PIVOT_HANDOFF'",
+            ).fetchone()[0] == 0
+        finally:
+            parent_conn.close()
+    if crash_at == "AFTER_PARENT_ACTIVE":
         ledger = setup["registry"].budget_ledger()
         try:
             assert ledger.conn.execute(
