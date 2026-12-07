@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Fail-closed Codex adapter for the frozen BL-006 native Linux profiles."""
+from __future__ import annotations
+
+import os
+import sys
+import hashlib
+import json
+import fcntl
+from datetime import datetime, timezone
+from pathlib import Path
+
+CODEX = Path("/home/sonik/.local/bin/codex")
+CODEX_SHA256 = "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f"
+ALIAS = "gpt-6-luna"
+HOME_KEYS = {
+    "workspace-write": (
+        "BL006_CODEX_HOME_RW",
+        "bb79fa82ff0878a93005014393c061cc1cc56466c31e7cd60b5547de0e66db82",
+    ),
+    "read-only": (
+        "BL006_CODEX_HOME_RO",
+        "f35f2221d2ee48c810ac6c63bc8326f5f445d1c354e1151ce6aa5f0b0bdfee81",
+    ),
+}
+VALUE_OPTIONS = {"--output-schema", "-o", "-m", "-c", "--disable"}
+FLAG_OPTIONS = {"--json", "--ephemeral", "--skip-git-repo-check"}
+
+
+class WrapperError(ValueError):
+    pass
+
+
+def _reserve_invocation(source_env: dict[str, str], mode: str) -> None:
+    """Durably reserve a logical Codex launch before handing off to the CLI."""
+    run_id = source_env.get("BL006_RUN_ID", "")
+    ledger_value = source_env.get("BL006_INVOCATION_LEDGER", "")
+    if run_id not in {"run-01", "run-02"} or not ledger_value:
+        raise WrapperError("a frozen run ID and invocation ledger are required")
+    ledger = Path(ledger_value)
+    if not ledger.is_absolute() or ledger.is_symlink() or not ledger.parent.is_dir():
+        raise WrapperError("invocation ledger path is missing or unsafe")
+    resolved = ledger.resolve()
+    workspace = Path.cwd().resolve()
+    if resolved == workspace or workspace in resolved.parents:
+        raise WrapperError("invocation ledger must be outside the task workspace")
+    try:
+        fd = os.open(ledger, os.O_CREAT | os.O_RDWR | os.O_APPEND, 0o600)
+        with os.fdopen(fd, "r+", encoding="utf-8") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            handle.seek(0)
+            raw = handle.read()
+            rows = [json.loads(line) for line in raw.splitlines() if line]
+            if any(not isinstance(row, dict) for row in rows):
+                raise WrapperError("invocation ledger contains invalid rows")
+            total = len(rows)
+            per_run = sum(row.get("run_id") == run_id for row in rows)
+            if total >= 30 or per_run >= 15:
+                raise WrapperError("frozen Codex invocation allowance is exhausted")
+            handle.seek(0, os.SEEK_END)
+            handle.write(json.dumps({
+                "ordinal": total + 1,
+                "run_id": run_id,
+                "role_profile": mode,
+                "reserved_utc": datetime.now(timezone.utc).isoformat(),
+            }, sort_keys=True, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise WrapperError("could not reserve the Codex invocation") from exc
+
+
+def build_invocation(argv: list[str], source_env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    """Map only CodexAdapter's fixed argv to an isolated profile config home."""
+    if argv == ["--version"]:
+        return [str(CODEX), "--version"], _child_env(source_env, None)
+    if not argv or argv[0] != "exec":
+        raise WrapperError("only --version and exec are accepted")
+
+    # Each trial workspace is a fresh task checkout. Project-local Codex
+    # configuration can add profile definitions, so refuse any workspace that
+    # has acquired a .codex directory before starting another trusted CLI.
+    # This also prevents an implementer call from influencing a later retry.
+    if (Path.cwd() / ".codex").exists() or (Path.cwd() / ".codex").is_symlink():
+        raise WrapperError("project-local Codex configuration is not permitted")
+
+    mode: str | None = None
+    output_parent: Path | None = None
+    seen_output = 0
+    seen_schema = 0
+    prompt_stdin = 0
+    ignore_user_config_count = 0
+    disabled_features: set[str] = set()
+    args: list[str] = []
+    index = 1
+    while index < len(argv):
+        value = argv[index]
+        if value == "--sandbox":
+            if mode is not None or index + 1 >= len(argv):
+                raise WrapperError("exactly one role sandbox is required")
+            mode = argv[index + 1]
+            if mode not in HOME_KEYS:
+                raise WrapperError("unsupported sandbox role")
+            index += 2
+            continue
+        if value.startswith(("--sandbox=", "--profile=", "--config=", "--add-dir=")):
+            raise WrapperError("sandbox/config overrides are rejected")
+        if value == "--ignore-user-config":
+            # The original user config is replaced by this wrapper's isolated,
+            # digest-pinned CODEX_HOME/config.toml. Forwarding this flag would
+            # suppress the frozen permission definitions themselves.
+            ignore_user_config_count += 1
+            if ignore_user_config_count > 1:
+                raise WrapperError("duplicate user-config isolation flag")
+            index += 1
+            continue
+        if value in VALUE_OPTIONS:
+            if index + 1 >= len(argv):
+                raise WrapperError(f"missing value for {value}")
+            option_value = argv[index + 1]
+            if value == "--disable":
+                if option_value != "multi_agent" or option_value in disabled_features:
+                    raise WrapperError("only one frozen multi_agent disable is accepted")
+                disabled_features.add(option_value)
+            if value == "-m" and option_value != ALIAS:
+                raise WrapperError("model alias differs from the frozen pin")
+            if value == "-c" and option_value != "model_reasoning_effort=medium":
+                raise WrapperError("only the frozen reasoning-effort config is accepted")
+            if value in {"-o", "--output-schema"}:
+                path = Path(option_value)
+                if path.name != ("result.json" if value == "-o" else "schema.json"):
+                    raise WrapperError("Codex output path is outside the expected temporary contract")
+                if not path.parent.name.startswith("bananloop-codex-"):
+                    raise WrapperError("Codex temporary directory does not match the frozen contract")
+                if output_parent is not None and path.parent != output_parent:
+                    raise WrapperError("Codex input/output paths must share one temporary directory")
+                output_parent = path.parent
+                if value == "-o":
+                    seen_output += 1
+                else:
+                    seen_schema += 1
+            args.extend((value, option_value))
+            index += 2
+            continue
+        if value in FLAG_OPTIONS:
+            args.append(value)
+            index += 1
+            continue
+        if value == "-":
+            prompt_stdin += 1
+            args.append(value)
+            index += 1
+            continue
+        raise WrapperError(f"unsupported Codex argument: {value.split('=', 1)[0]}")
+
+    if mode is None or seen_output != 1 or seen_schema != 1 or prompt_stdin != 1:
+        raise WrapperError("incomplete adapter invocation")
+    home_key, profile_sha256 = HOME_KEYS[mode]
+    home = Path(source_env.get(home_key, ""))
+    if not home.is_absolute() or home.is_symlink() or not home.is_dir():
+        raise WrapperError("isolated Codex home is missing or unsafe")
+    expected_profile = "workspace-write" if mode == "workspace-write" else "read-only"
+    config = home / "config.toml"
+    if config.is_symlink() or not config.is_file():
+        raise WrapperError("isolated permission config is missing or unsafe")
+    contents = config.read_text(encoding="utf-8")
+    if hashlib.sha256(contents.encode("utf-8")).hexdigest() != profile_sha256:
+        raise WrapperError("Codex permission profile digest differs from the frozen pin")
+    if f'default_permissions = "bl006-{expected_profile}"' not in contents:
+        raise WrapperError("Codex home default permission profile differs from role")
+    if "approval_policy = \"never\"" not in contents or "enabled = false" not in contents:
+        raise WrapperError("Codex profile must disable approvals and sandboxed network")
+    auth = home / "auth.json"
+    if not auth.is_symlink() or not auth.exists():
+        raise WrapperError("isolated Codex home must link the existing logged-in auth file")
+    package_link = home / "packages"
+    if not package_link.is_symlink() or not package_link.exists():
+        raise WrapperError("Codex standalone helper package link is missing")
+
+    env = _child_env(source_env, home)
+    permission_profile = "bl006-workspace-write" if mode == "workspace-write" else "bl006-read-only"
+    return [str(CODEX), "exec", "-c", f'default_permissions="{permission_profile}"', *args], env
+
+
+def _child_env(source_env: dict[str, str], home: Path | None) -> dict[str, str]:
+    """Keep only non-secret process settings; Codex auth comes from linked auth.json."""
+    allowed = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR")
+    env = {key: source_env[key] for key in allowed if key in source_env}
+    if home is not None:
+        env["HOME"] = str(home)
+        env["CODEX_HOME"] = str(home)
+    elif "HOME" in source_env:
+        env["HOME"] = source_env["HOME"]
+    return env
+
+
+def main() -> int:
+    try:
+        if not CODEX.is_file() or hashlib.sha256(CODEX.read_bytes()).hexdigest() != CODEX_SHA256:
+            raise WrapperError("pinned Codex executable digest mismatch")
+        command, env = build_invocation(sys.argv[1:], dict(os.environ))
+        if sys.argv[1:2] == ["exec"]:
+            mode = ("workspace-write" if 'default_permissions="bl006-workspace-write"' in command
+                    else "read-only")
+            _reserve_invocation(dict(os.environ), mode)
+    except (OSError, WrapperError) as exc:
+        print(f"bl006-codex-wrapper: {exc}", file=sys.stderr)
+        return 64
+    os.execvpe(command[0], command, env)
+    return 127
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

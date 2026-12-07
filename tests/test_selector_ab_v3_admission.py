@@ -86,6 +86,13 @@ def admission_case(tmp_path):
         },
         "resource_envelope": {
             "max_codex_agent_invocations": 30,
+            "max_codex_invocations_per_run": 15,
+            "max_campaigns_per_run": 10,
+            "max_total_campaigns": 20,
+            "max_evaluator_calls_per_run": 20,
+            "max_total_evaluator_calls": 40,
+            "max_wall_clock_seconds_per_run": 3600,
+            "max_total_wall_clock_seconds": 7200,
             "separate_api_cost_usd": 0,
         },
     }
@@ -122,10 +129,91 @@ def test_valid_admission_calls_dispatcher_once_after_pin_checks(admission_case):
     assert len(calls) == 1
 
 
+def _native_case(admission_case):
+    args = dict(admission_case)
+    manifest_path = args["manifest_path"]
+    manifest = json.loads(manifest_path.read_text())
+    profile_dir = manifest_path.parent
+    readonly_profile = profile_dir / "readonly.toml"
+    readonly_profile.write_text("read-only-profile\n")
+    workspace_write_profile = profile_dir / "workspace-write.toml"
+    workspace_write_profile.write_text("workspace-write-profile\n")
+    environment = manifest["environment"]
+    environment.update({
+        "runtime_kind": "native_linux",
+        "image_id": None,
+        "host_fingerprint_sha256": "host-fingerprint",
+        "bwrap_sha256": "bwrap-pin",
+        "codex_executable_sha256": "codex-pin",
+        "wrapper_sha256": "wrapper-pin",
+        "readonly_agent_profile_sha256": _sha(readonly_profile),
+        "workspace_write_profile_sha256": _sha(workspace_write_profile),
+    })
+    manifest["manifest_sha256"] = canonical_manifest_sha(manifest)
+    manifest_path.write_text(json.dumps(manifest, sort_keys=True))
+    args.update({
+        "expected_manifest_sha256": manifest["manifest_sha256"],
+        "actual_image_id": None,
+        "actual_runtime_kind": "native_linux",
+        "actual_host_fingerprint_sha256": "host-fingerprint",
+        "actual_bwrap_sha256": "bwrap-pin",
+        "actual_codex_executable_sha256": "codex-pin",
+        "actual_wrapper_sha256": "wrapper-pin",
+        "readonly_profile_path": readonly_profile,
+        "workspace_write_profile_path": workspace_write_profile,
+    })
+    return args
+
+
+def test_native_runtime_admission_requires_host_and_both_profile_pins(admission_case):
+    args = _native_case(admission_case)
+    calls = []
+    proof, result = execute_after_admission(
+        dispatcher=lambda admitted: calls.append(admitted) or "started",
+        admission_args=args,
+    )
+    assert proof["runtime_kind"] == "native_linux"
+    assert result == "started"
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("substitution", [
+    "runtime_kind", "host_fingerprint", "bwrap", "codex_binary", "wrapper",
+    "readonly_profile", "container_image",
+    "workspace_write_profile",
+])
+def test_native_runtime_substitutions_are_denied_before_dispatch(admission_case, substitution):
+    args = _native_case(admission_case)
+    if substitution == "runtime_kind":
+        args["actual_runtime_kind"] = "container"
+    elif substitution == "host_fingerprint":
+        args["actual_host_fingerprint_sha256"] = "different-host"
+    elif substitution == "bwrap":
+        args["actual_bwrap_sha256"] = "different-bwrap"
+    elif substitution == "codex_binary":
+        args["actual_codex_executable_sha256"] = "different-codex"
+    elif substitution == "wrapper":
+        args["actual_wrapper_sha256"] = "different-wrapper"
+    elif substitution == "readonly_profile":
+        args["readonly_profile_path"].write_text("changed\n")
+    elif substitution == "workspace_write_profile":
+        args["workspace_write_profile_path"].write_text("changed\n")
+    elif substitution == "container_image":
+        args["actual_image_id"] = "sha256:" + "a" * 64
+
+    calls = []
+    with pytest.raises(AdmissionError):
+        execute_after_admission(
+            dispatcher=lambda admitted: calls.append(admitted),
+            admission_args=args,
+        )
+    assert calls == [], f"native runtime substitution {substitution!r} reached dispatch"
+
+
 @pytest.mark.parametrize("substitution", [
     "manifest_digest", "source_sha", "dirty_source", "task", "evaluator",
     "portfolio", "profile", "image", "python", "codex", "model",
-    "slot", "nonempty_state", "missing_source_pin",
+    "slot", "nonempty_state", "missing_source_pin", "resource_budget",
 ])
 def test_every_pin_substitution_is_denied_before_dispatch(admission_case, substitution):
     args = dict(admission_case)
@@ -159,6 +247,10 @@ def test_every_pin_substitution_is_denied_before_dispatch(admission_case, substi
     elif substitution == "missing_source_pin":
         value = json.loads(args["manifest_path"].read_text())
         value["source"]["selector_implementation_sha256"].pop("src/selector.py")
+        args["manifest_path"].write_text(json.dumps(value))
+    elif substitution == "resource_budget":
+        value = json.loads(args["manifest_path"].read_text())
+        value["resource_envelope"]["max_total_evaluator_calls"] = 400
         args["manifest_path"].write_text(json.dumps(value))
 
     calls = []

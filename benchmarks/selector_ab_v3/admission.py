@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Callable
@@ -26,6 +27,30 @@ def sha256_file(path: Path) -> str:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as exc:
         raise AdmissionError(f"cannot read pinned file: {path.name}") from exc
+
+
+def source_tree_sha256(root: Path) -> str:
+    """Hash the extracted source tree, excluding only its separately pinned venv/marker."""
+    digest = hashlib.sha256()
+    try:
+        entries = sorted(root.rglob("*"), key=lambda item: item.relative_to(root).as_posix())
+        for path in entries:
+            relative = path.relative_to(root).as_posix()
+            if relative == ".source_sha" or relative == ".venv" or relative.startswith(".venv/"):
+                continue
+            if path.is_dir() and not path.is_symlink():
+                continue
+            if path.is_symlink():
+                kind, content = b"L", os.readlink(path).encode("utf-8")
+            elif path.is_file():
+                kind, content = b"F", path.read_bytes()
+            else:
+                raise AdmissionError(f"unexpected source filesystem object: {relative}")
+            digest.update(kind + b"\0" + relative.encode("utf-8") + b"\0")
+            digest.update(hashlib.sha256(content).digest())
+    except OSError as exc:
+        raise AdmissionError("source tree could not be hashed") from exc
+    return digest.hexdigest()
 
 
 def canonical_manifest_sha(value: dict[str, Any]) -> str:
@@ -95,6 +120,14 @@ def validate_admission(
     replicate_label: int,
     arm: str,
     run_state_root: Path,
+    actual_runtime_kind: str | None = None,
+    actual_host_fingerprint_sha256: str | None = None,
+    actual_bwrap_sha256: str | None = None,
+    actual_codex_executable_sha256: str | None = None,
+    actual_wrapper_sha256: str | None = None,
+    readonly_profile_path: Path | None = None,
+    workspace_write_profile_path: Path | None = None,
+    source_archive_path: Path | None = None,
 ) -> dict[str, Any]:
     """Validate all inputs and the reserved slot before dispatch is possible."""
     if Path(source_root).is_symlink() or not Path(source_root).is_dir():
@@ -114,6 +147,12 @@ def validate_admission(
     if dirty:
         raise AdmissionError("source checkout is dirty")
     _check_file_pins(Path(source_root), source.get("selector_implementation_sha256"), "source")
+    if source.get("tree_sha256"):
+        if source_tree_sha256(Path(source_root)) != source.get("tree_sha256"):
+            raise AdmissionError("extracted source tree differs from the frozen source archive")
+    if source.get("archive_sha256"):
+        if source_archive_path is None or sha256_file(Path(source_archive_path)) != source.get("archive_sha256"):
+            raise AdmissionError("source archive is missing or differs from its frozen pin")
 
     task = manifest.get("task")
     if not isinstance(task, dict) or set(task.get("input_sha256", {})) != TASK_INPUTS:
@@ -135,11 +174,38 @@ def validate_admission(
     environment = manifest.get("environment")
     if not isinstance(environment, dict):
         raise AdmissionError("runtime environment pins are missing")
-    expected_runtime = {
-        "image_id": actual_image_id,
-        "python_version": actual_python_version,
-        "codex_cli_version": actual_codex_version,
-    }
+    runtime_kind = environment.get("runtime_kind", "container")
+    if runtime_kind == "native_linux":
+        expected_runtime = {
+            "image_id": None,
+            "runtime_kind": actual_runtime_kind,
+            "host_fingerprint_sha256": actual_host_fingerprint_sha256,
+            "bwrap_sha256": actual_bwrap_sha256,
+            "codex_executable_sha256": actual_codex_executable_sha256,
+            "wrapper_sha256": actual_wrapper_sha256,
+            "python_version": actual_python_version,
+            "codex_cli_version": actual_codex_version,
+        }
+        if actual_image_id is not None or actual_runtime_kind != "native_linux":
+            raise AdmissionError("native runtime cannot be substituted with a container image")
+        if readonly_profile_path is None:
+            raise AdmissionError("both native permission profiles are required")
+        if workspace_write_profile_path is None:
+            raise AdmissionError("workspace-write profile is required for native execution")
+        if (sha256_file(Path(readonly_profile_path))
+                != environment.get("readonly_agent_profile_sha256")):
+            raise AdmissionError("read-only agent profile hash mismatch")
+        if (sha256_file(Path(workspace_write_profile_path))
+                != environment.get("workspace_write_profile_sha256")):
+            raise AdmissionError("workspace-write agent profile hash mismatch")
+    elif runtime_kind == "container":
+        expected_runtime = {
+            "image_id": actual_image_id,
+            "python_version": actual_python_version,
+            "codex_cli_version": actual_codex_version,
+        }
+    else:
+        raise AdmissionError("unsupported frozen runtime kind")
     for field, actual in expected_runtime.items():
         if environment.get(field) != actual:
             raise AdmissionError(f"runtime pin mismatch: {field}")
@@ -167,7 +233,16 @@ def validate_admission(
         raise AdmissionError("run state root is not empty")
 
     resources = manifest.get("resource_envelope")
-    if not isinstance(resources, dict) or resources.get("max_codex_agent_invocations") != 30:
+    if not isinstance(resources, dict) or any(resources.get(key) != expected for key, expected in {
+        "max_codex_agent_invocations": 30,
+        "max_codex_invocations_per_run": 15,
+        "max_campaigns_per_run": 10,
+        "max_total_campaigns": 20,
+        "max_evaluator_calls_per_run": 20,
+        "max_total_evaluator_calls": 40,
+        "max_wall_clock_seconds_per_run": 3600,
+        "max_total_wall_clock_seconds": 7200,
+    }.items()):
         raise AdmissionError("aggregate resource envelope is missing or inconsistent")
     if resources.get("separate_api_cost_usd") != 0:
         raise AdmissionError("separate API billing is outside the authorized resource envelope")
@@ -178,6 +253,7 @@ def validate_admission(
         "run_id": run_id,
         "replicate_label": replicate_label,
         "arm": arm,
+        "runtime_kind": runtime_kind,
         "image_id": actual_image_id,
         "model_alias": requested_model_alias,
     }
