@@ -318,9 +318,10 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
         protocol_id="ranker-quality", version=1, metric_id="quality", metric_field="quality",
         direction="MAXIMIZE", aggregation="MEAN", repeatability_runs=1, timeout_seconds=30,
     )
+    optimizer_inputs = []
     optimizer_calls = _transport_edges(
         monkeypatch,
-        optimizer_reply=lambda public_input: {
+        optimizer_reply=lambda public_input: (optimizer_inputs.append(public_input) or {
             "hypothesis_id": public_input["selected_hypothesis_id"],
             "rationale": f"Deterministic optimizer epoch {sum(c[0] == 'optimizer' for c in optimizer_calls) + 1}.",
             "changes": {SOURCE: (
@@ -328,7 +329,7 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
                 "def ranker(case):\n"
                 "    return int(case['value'] >= THRESHOLD)\n"
             )},
-        },
+        }),
         integration_reply=lambda request: IntegrationVerifierOutputV1(
             candidate_snapshot_id=request["candidate_snapshot_id"],
             protocol_digest=request["protocol_digest"],
@@ -516,6 +517,18 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
             return [receipt for candidate_snapshot, receipt in evaluator_rows()
                     if candidate_snapshot == snapshot_id and receipt.get("tier") == "dev"]
 
+        def assert_previous_epoch_handoff(inputs, previous_candidate_ids):
+            assert len(inputs) >= len(previous_candidate_ids) + 1
+            for input_index, candidate_snapshot_id in enumerate(previous_candidate_ids, start=1):
+                integration_receipts = child_graph.conn.execute(
+                    "SELECT receipt_digest FROM evaluator_integration_receipts "
+                    "WHERE campaign_id=? AND candidate_snapshot_id=? ORDER BY rowid",
+                    (child_id, candidate_snapshot_id),
+                ).fetchall()
+                assert len(integration_receipts) == 1
+                receipt_ref = f"integration://receipt/{integration_receipts[0][0]}"
+                assert receipt_ref in inputs[input_index]["role_context"]["evidence_refs"]
+
         def integration_rows():
             return child_graph.conn.execute(
                 "SELECT candidate_snapshot_id,decision FROM evaluator_integration_receipts "
@@ -523,6 +536,7 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
             ).fetchall()
 
         assert len(dev_rows(third_candidate)) == 0
+        assert_previous_epoch_handoff(optimizer_inputs, candidate_ids[:2])
         assert [step["status"] for step in result["optimization"]["steps"]
                 if step["status"].startswith("INDEPENDENT_VERIFICATION_")] == [
                     "INDEPENDENT_VERIFICATION_FAIL", "INDEPENDENT_VERIFICATION_FAIL",
@@ -648,6 +662,7 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
     # Compare the resumed semantic trace and accounting with a fresh, uninterrupted
     # control run using the same deterministic transports and frozen public fixture.
     optimizer_calls.clear()
+    optimizer_inputs.clear()
     parent_calls.clear()
     control_state = tmp_path / "control-state"
     control_args = parser().parse_args([

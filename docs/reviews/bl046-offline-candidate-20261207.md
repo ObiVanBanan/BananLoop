@@ -87,4 +87,4 @@ The independent ChatGPT review correctly called out that unique IDs alone were w
 
 Full Auto finalization regression coverage now exercises a valid frozen saga with `benchmark_integration_tier="validation"` plus negative stale-saga and mismatched-proposal cases. The negative cases assert rejection before the parent terminal event/status is written. This directly covers the branch condition changed for production finalization.
 
-These additions are local edits after `842a534`; they have not yet been published or CI-verified. PR #153 must stay Draft until they are tested and exact-SHA CI completes.
+The comparison and settlement assertions described above were first published in `f0264713ba0a78ea5c53df23d8a5a923cd373132`; exact-SHA CI for that commit is recorded below. A follow-up assertion now also verifies that each subsequent optimizer input cites the preceding candidate's durable integration receipt, including a failed decision; its final SHA still requires full exact-SHA CI.
