@@ -3,6 +3,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import sqlite3
 import subprocess
 import time
@@ -25,7 +26,7 @@ from bananloop.v2_campaign_cli import (
     _record_provider_call,
 )
 from bananloop.v2_pivot_saga import _budget_caps
-from bananloop.worker_queue import WorkerBudgetError, WorkerQueueError
+from bananloop.worker_queue import DurableWorkerQueue, WorkerBudgetError, WorkerQueueError
 from test_v2_campaign_cli import _repo
 from test_v2_pivot_saga import _proposal_for_child, _saga, _seed_parent_protocol_approval
 
@@ -114,6 +115,10 @@ def _pivot(tmp_path, *, crash=False, time_only=False, manual=False):
 
 def _transport_edges(monkeypatch, *, after_reply=None):
     calls = []
+    if os.name == "nt":
+        # These tests exercise queue claims and the durable dispatch boundary
+        # with fake transports, not the POSIX systemd lease supervisor.
+        monkeypatch.setattr(DurableWorkerQueue, "_start_lease_reaper", lambda self, job_id, fence: None)
 
     class Auth:
         def status(self):

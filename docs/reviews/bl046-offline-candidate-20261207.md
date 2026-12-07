@@ -38,6 +38,12 @@ All commands below ran at `c94159e196f9ebf06ec4bd082f085e3c9bf39eac` in the prep
 
 The first full-suite attempt omitted the project's optional `test` extra and exited 2 because `pytest` was not installed in the new worktree environment. It was rerun with `uv run --extra test` and completed successfully; the setup failure is not counted as a test pass.
 
+## Windows CI follow-up
+
+The first exact-SHA GitHub matrix on PR #153 head `9a7b12e0cff43abd10f599327cf72021fa1cd0ef` had Ubuntu 3.11/3.12/3.13 PASS, but Windows 3.12 failed four fake-transport tests (1,577 passed, 74 skipped, 7 subtests, 4 failed; exit 1). The captured failure site was `DurableWorkerQueue._start_lease_reaper`: Windows does not provide the POSIX `systemd-run` user service used by production lease supervision. No live model was called.
+
+The test helper now stubs only `_start_lease_reaper` under `os.name == "nt"` for the fake-transport resume tests. The queue's claim, control, durable dispatch, allowance and STOP-before-dispatch logic remains real; Linux still uses its real supervisor. After this test-only portability change, `tests/test_v2_pivot_resume.py` passed (11 tests, exit 0) and the full offline suite reached 100% with exit 0. A new exact-SHA GitHub matrix is required for the fixed head; the failed `9a7b12e` result remains historical and is not reported as PASS.
+
 ## Acceptance status
 
 This prepares a technical integration candidate; it does not close BL-046 or BL-011/012/013. Exact Linux/Windows GitHub CI is still required on the resulting branch SHA. The remaining multi-epoch/stop-resume acceptance criteria and BL-004/006 dependency decisions remain open in their cards. No live/provider call was made: BL-013 explicitly prohibits one for this offline follow-up, and the historical `e417d8d` live result does not transfer to this candidate. PR #152 and the shared kanban board were not modified; BL-044 remains HOLD.
