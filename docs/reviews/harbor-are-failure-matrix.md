@@ -585,3 +585,25 @@ formal ai-review disposition of `INCONCLUSIVE` (record
 `b43090adf98c4907b3b1bd84dcf4c55c`) because auto-approval was disabled. That
 prior disposition is not approval. This reconciliation has its own fresh review
 snapshot and bound reports under the ignored `.ai-review/` directory.
+
+## Exact-head BL-044 offline recheck · 2026-12-07 · `45c8bd750238d9f87e9975115d50893e2ed8295f`
+
+The live PR #152 ref was checked and still points to this exact SHA. The
+isolated BL-044 child worktree passed the current offline regressions: the
+matrix/pivot/runner profile passed 285 tests, the recovery/evaluator-verification
+profile passed 167, the public-evaluator deadline profile passed 62, and the
+trusted-evaluator profile passed 15. Test profiles overlap; counts are not
+unique-test totals. No live model or Harbor dispatch was started.
+
+The saved exact-head preflight remains bound by SHA-256
+`b1b10d5aecc17141547c5b815ec615186427579d3a0dc45bc156b61d96fea173` and reports
+`READY_NON_RPDI_DIAGNOSTIC`, 12 eligible tasks, no blockers, `OBSERVE_ONLY`, and
+`live_models_started=false`. It is offline preparation evidence, not live
+acceptance. The provider-cap HOLD remains BLOCKED: current SIWC does not support
+`max_output_tokens`; historical CARPS zero-dispatch lacks its initiating
+exception; current-checkout continuation-scorer replay and SOPCC evidence /
+approval gaps also remain BLOCKED. No further production defect reproduced, so
+no additional code patch was justified.
+
+See the exact commands and per-row dispositions in
+[`bl044-current-checkout-recheck-45c8bd7-20261207.md`](bl044-current-checkout-recheck-45c8bd7-20261207.md).
