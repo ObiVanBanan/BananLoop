@@ -40,4 +40,5 @@ This section is completed only after the branch head is pushed and all required 
 - Local exact candidate after this documentation commit: see the branch head in Git; the separately recorded final CI head in the handoff is authoritative if subsequent evidence-only documentation commits are needed.
 - Required workflows: `tests` (Ubuntu Python 3.11/3.12/3.13 and Windows 3.12), `dashboard-browser`, `role-benchmark-offline` (Ubuntu/Windows matrix), and `critical-rule-mutation-smoke`.
 - Local checks on the integration tree: focused lease/pivot/RPDI-13/BL-006 tests exited 0; full `pytest -p isolate_home` exited 0 with 1,704 passed, 2 skipped, and 7 subtests passed; Ruff and `git diff --check` passed. No provider/live credentials were set.
+- The repository did not create push/PR check-runs for the new integration branch. Added additive `workflow_dispatch` triggers to the existing `tests` and `dashboard-browser` workflows on this branch so all required jobs can be run and reconciled against the same final head.
 - GitHub exact-SHA workflow result: pending publication and Actions reconciliation.
