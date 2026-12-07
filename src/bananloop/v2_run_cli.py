@@ -1,12 +1,98 @@
 """Single-command orchestration of the existing Full v2 campaign stages."""
 from __future__ import annotations
 
+import json
+import hashlib
+import sqlite3
 from argparse import Namespace
 from pathlib import Path
 from typing import Any
 
 
 _STOP_STATUSES = {"RUN_FAILED", "STOP_REQUESTED", "BUDGET_EXHAUSTED", "BUDGET_BREACHED"}
+
+
+def _confirmed_current_pivot(parent: dict[str, Any], pivot: Any) -> bool:
+    """Prove this attempt's active child through the parent's durable pivot saga."""
+    if not isinstance(pivot, dict):
+        return False
+    campaign_id = parent.get("campaign_id")
+    attempt_id = parent.get("attempt_id")
+    request_id = parent.get("request_id")
+    proposal_id = pivot.get("proposal_id")
+    proposal_digest = pivot.get("proposal_digest")
+    child_id = pivot.get("child_campaign_id")
+    child_spec_hash = pivot.get("child_spec_hash")
+    approval_digest = pivot.get("protocol_approval_digest")
+    spec_hash = parent.get("spec_hash")
+    state_dir = parent.get("state_dir")
+    if (not all(isinstance(value, str) and value for value in (
+            campaign_id, attempt_id, request_id, proposal_id, proposal_digest,
+            child_id, child_spec_hash, approval_digest, spec_hash, state_dir))
+            or pivot.get("run_attempt_id") != attempt_id):
+        return False
+    try:
+        database = Path(state_dir) / "campaign.sqlite3"
+        with sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=5) as conn:
+            conn.row_factory = sqlite3.Row
+            proposal = conn.execute(
+                "SELECT digest,spec_hash,proposal_json FROM v2_pivot_proposals WHERE proposal_id=?",
+                (proposal_id,),
+            ).fetchone()
+            saga = conn.execute(
+                "SELECT * FROM v2_pivot_sagas WHERE idempotency_key=?",
+                (f"benchmark-auto-{proposal_id}",),
+            ).fetchone()
+            if (proposal is None or saga is None or proposal["digest"] != proposal_digest
+                    or proposal["spec_hash"] != spec_hash
+                    or saga["parent_campaign_id"] != campaign_id
+                    or saga["state"] != "ACTIVE" or saga["child_id"] != child_id
+                    or saga["child_spec_hash"] != child_spec_hash):
+                return False
+            proposal_body = json.loads(proposal["proposal_json"])
+            saga_proposal = json.loads(saga["proposal_json"])
+            child_spec = json.loads(saga["child_spec_json"])
+            body = {key: value for key, value in proposal_body.items()
+                    if key not in {"proposal_id", "digest"}}
+            calculated_digest = hashlib.sha256(json.dumps(
+                body, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")).hexdigest()
+            if (proposal_body.get("digest") != proposal_digest
+                    or proposal_body.get("proposal_id") != f"pivot-{proposal_digest[:24]}"
+                    or calculated_digest != proposal_digest
+                    or proposal_body.get("spec_hash") != spec_hash
+                    or saga["parent_spec_hash"] != spec_hash
+                    or saga_proposal != proposal_body
+                    or saga_proposal.get("proposal_id") != proposal_id
+                    or saga_proposal.get("digest") != proposal_digest
+                    or child_spec.get("evaluation", {}).get("approval_digest") != approval_digest):
+                return False
+            control = conn.execute(
+                "SELECT state FROM v2_pivot_saga_control WHERE idempotency_key=?",
+                (f"benchmark-auto-{proposal_id}",),
+            ).fetchone()
+            if control is None or control["state"] != "ACTIVE":
+                return False
+            active = [json.loads(row[0]) for row in conn.execute(
+                "SELECT payload_json FROM events WHERE event_type='PIVOT_CHILD_ACTIVE'",
+            ) if json.loads(row[0]).get("allocation_id") == saga["allocation_id"]]
+            if (len(active) != 1 or active[0].get("campaign_id") != campaign_id
+                    or active[0].get("child_id") != child_id
+                    or active[0].get("child_spec_hash") != child_spec_hash):
+                return False
+            handoffs = [json.loads(row[0]) for row in conn.execute(
+                "SELECT payload_json FROM events WHERE event_type='V2_RUN_VERIFIED_PIVOT_HANDOFF'",
+            )]
+            matching = [event for event in handoffs if event.get("attempt_id") == attempt_id]
+            expected = {
+                "campaign_id": campaign_id, "attempt_id": attempt_id,
+                "request_id": request_id, "proposal_id": proposal_id,
+                "proposal_digest": proposal_digest, "child_campaign_id": child_id,
+                "child_spec_hash": child_spec_hash,
+            }
+            return len(matching) == 1 and matching[0] == expected
+    except (OSError, sqlite3.Error, TypeError, ValueError, json.JSONDecodeError):
+        return False
 
 
 def run_v2_campaign(args: Any, *, evaluator_runner_factory: Any | None = None) -> dict[str, Any]:
@@ -33,11 +119,13 @@ def run_v2_campaign(args: Any, *, evaluator_runner_factory: Any | None = None) -
         return {**parent, "stages": {"exploration": parent_status, "optimization": "NOT_STARTED"}}
     if parent_status != "BENCHMARK_AUTO_CHILD_CREATED":
         return {**parent, "stages": {"exploration": parent_status, "optimization": "NOT_STARTED"}}
+    if parent.get("request_id") != request_id:
+        return {**parent, "stages": {"exploration": parent_status, "optimization": "NOT_STARTED"}}
 
     pivots = parent.get("optimization_pivot", ())
     pivot = next((item for item in pivots if isinstance(item, dict)
                   and item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"
-                  and isinstance(item.get("child_campaign_id"), str)), None)
+                  and _confirmed_current_pivot(parent, item)), None)
     if pivot is None:
         return {**parent, "stages": {"exploration": parent_status, "optimization": "NOT_STARTED"}}
 

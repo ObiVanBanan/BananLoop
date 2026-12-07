@@ -1816,6 +1816,24 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             if any(item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"
                    for item in result["optimization_pivot"]):
                 result["status"] = "BENCHMARK_AUTO_CHILD_CREATED"
+            for pivot in result.get("optimization_pivot", ()):
+                if (not isinstance(pivot, dict)
+                        or pivot.get("status") != "BENCHMARK_AUTO_CHILD_CREATED"):
+                    continue
+                pivot["run_attempt_id"] = attempt_id
+                with sqlite3.connect(database, timeout=30) as handoff_conn:
+                    handoff_conn.execute(
+                        "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+                        ("V2_RUN_VERIFIED_PIVOT_HANDOFF", json.dumps({
+                            "campaign_id": entry.campaign_id,
+                            "attempt_id": attempt_id,
+                            "request_id": args.request_id,
+                            "proposal_id": pivot.get("proposal_id"),
+                            "proposal_digest": pivot.get("proposal_digest"),
+                            "child_campaign_id": pivot.get("child_campaign_id"),
+                            "child_spec_hash": pivot.get("child_spec_hash"),
+                        }, sort_keys=True, separators=(",", ":")), utc_now()),
+                    )
         except Exception as exc:
             token_budget = _model_token_budget_status(
                 call_history,

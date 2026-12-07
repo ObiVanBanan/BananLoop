@@ -1,25 +1,81 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import sqlite3
 
 import pytest
 
 from bananloop.cli import parser
 
 
-def test_v2_run_composes_durable_stages_and_uses_remaining_allowance(monkeypatch, capsys):
+def _durable_parent(tmp_path, *, attempt_id="attempt-current", request_id="stable",
+                    campaign_id="parent-stable", saga_parent_id=None):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir(exist_ok=True)
+    database = state_dir / "campaign.sqlite3"
+    spec_hash = "b" * 64
+    proposal_fields = {"spec_hash": spec_hash, "rationale": "offline test proposal"}
+    proposal_digest = hashlib.sha256(json.dumps(
+        proposal_fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")).hexdigest()
+    proposal_id = "pivot-" + proposal_digest[:24]
+    child_id = "child-durable"
+    child_spec_hash = "c" * 64
+    approval_digest = "d" * 64
+    key = f"benchmark-auto-{proposal_id}"
+    proposal = {"proposal_id": proposal_id, "digest": proposal_digest, **proposal_fields}
+    child_spec = {"evaluation": {"approval_digest": approval_digest}}
+    with sqlite3.connect(database) as conn:
+        conn.executescript("""
+            CREATE TABLE v2_pivot_proposals(proposal_id TEXT,digest TEXT,spec_hash TEXT,proposal_json TEXT);
+            CREATE TABLE v2_pivot_sagas(idempotency_key TEXT,parent_campaign_id TEXT,parent_spec_hash TEXT,proposal_json TEXT,
+                child_id TEXT,child_spec_hash TEXT,child_spec_json TEXT,allocation_id TEXT,state TEXT);
+            CREATE TABLE v2_pivot_saga_control(idempotency_key TEXT,state TEXT);
+            CREATE TABLE events(event_type TEXT,payload_json TEXT,created_at TEXT);
+        """)
+        conn.execute("INSERT INTO v2_pivot_proposals VALUES(?,?,?,?)",
+                     (proposal_id, proposal_digest, spec_hash, json.dumps(proposal)))
+        conn.execute("INSERT INTO v2_pivot_sagas VALUES(?,?,?,?,?,?,?,?,?)", (
+            key, saga_parent_id or campaign_id, spec_hash, json.dumps(proposal), child_id,
+            child_spec_hash, json.dumps(child_spec), "allocation-1", "ACTIVE",
+        ))
+        conn.execute("INSERT INTO v2_pivot_saga_control VALUES(?, 'ACTIVE')", (key,))
+        conn.execute("INSERT INTO events VALUES(?,?,?)", (
+            "PIVOT_CHILD_ACTIVE", json.dumps({"campaign_id": saga_parent_id or campaign_id,
+                "child_id": child_id, "child_spec_hash": child_spec_hash,
+                "allocation_id": "allocation-1"}), "now",
+        ))
+        conn.execute("INSERT INTO events VALUES(?,?,?)", (
+            "V2_RUN_VERIFIED_PIVOT_HANDOFF", json.dumps({
+                "campaign_id": campaign_id, "attempt_id": attempt_id, "request_id": request_id,
+                "proposal_id": proposal_id, "proposal_digest": proposal_digest,
+                "child_campaign_id": child_id, "child_spec_hash": child_spec_hash,
+            }), "now",
+        ))
+    pivot = {"status": "BENCHMARK_AUTO_CHILD_CREATED", "proposal_id": proposal_id,
+        "proposal_digest": proposal_digest, "protocol_approval_digest": approval_digest,
+        "child_spec_hash": child_spec_hash, "child_campaign_id": child_id,
+        "role_registry_path": "/state/roles.json", "changed_paths": ["src/target.py"],
+        "run_attempt_id": attempt_id}
+    parent = {"status": "BENCHMARK_AUTO_CHILD_CREATED", "campaign_id": campaign_id,
+        "attempt_id": attempt_id, "request_id": request_id, "spec_hash": spec_hash,
+        "state_dir": str(state_dir), "optimization_pivot": [pivot], "request_history": []}
+    return parent, pivot
+
+
+def test_v2_run_composes_durable_stages_and_uses_remaining_allowance(monkeypatch, capsys, tmp_path):
     from bananloop import v2_campaign_cli, v2_optimization_cli
 
     calls = []
-    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda args: (
-        calls.append(("explore", args.request_id)) or {
-            "status": "BENCHMARK_AUTO_CHILD_CREATED", "campaign_id": "parent-stable",
-            "request_history": [{"dispatched": True}, {"dispatched": True}],
-            "optimization_pivot": [{"status": "BENCHMARK_AUTO_CHILD_CREATED",
-                "child_campaign_id": "child-durable", "role_registry_path": "/state/roles.json",
-                "changed_paths": ["src/target.py"], "inherited_deadline_epoch": 456}],
-        }
-    ))
+    def explore(args):
+        calls.append(("explore", args.request_id))
+        parent, pivot = _durable_parent(tmp_path)
+        parent["request_history"] = [{"dispatched": True}, {"dispatched": True}]
+        pivot["inherited_deadline_epoch"] = 456
+        return parent
+
+    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", explore)
 
     def optimize(args, *, evaluator_runner_factory=None):
         calls.append(("optimize", args.campaign_id))
@@ -98,16 +154,12 @@ def test_v2_run_requires_successful_parent_and_confirmed_pivot(
     assert result["stages"]["optimization"] == "NOT_STARTED"
 
 
-def test_v2_run_time_only_preserves_unbounded_call_allowance(monkeypatch):
+def test_v2_run_time_only_preserves_unbounded_call_allowance(monkeypatch, tmp_path):
     from bananloop import v2_campaign_cli, v2_optimization_cli
     from bananloop.v2_run_cli import run_v2_campaign
 
-    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: {
-        "status": "BENCHMARK_AUTO_CHILD_CREATED", "request_history": [],
-        "optimization_pivot": [{"status": "BENCHMARK_AUTO_CHILD_CREATED",
-            "child_campaign_id": "child", "role_registry_path": "/state/roles.json",
-            "changed_paths": ["src/target.py"]}],
-    })
+    parent, _pivot = _durable_parent(tmp_path)
+    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: parent)
     seen = []
 
     def optimize(args, *, evaluator_runner_factory=None):
@@ -120,6 +172,31 @@ def test_v2_run_time_only_preserves_unbounded_call_allowance(monkeypatch):
         "approve_up_to_calls": 0})()
     assert run_v2_campaign(args)["status"] == "ALL_NODES_COMPLETE"
     assert seen == [0]
+
+
+def test_v2_run_rejects_child_from_prior_attempt_or_parent(monkeypatch, tmp_path):
+    from bananloop import v2_campaign_cli, v2_optimization_cli
+    from bananloop.v2_run_cli import run_v2_campaign
+
+    calls = []
+    monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize",
+                        lambda *_a, **_kw: calls.append("optimize"))
+    prior_parent, pivot = _durable_parent(
+        tmp_path, attempt_id="attempt-prior", saga_parent_id="parent-prior",
+    )
+    prior_parent["attempt_id"] = "attempt-current"
+    prior_parent["campaign_id"] = "parent-current"
+    prior_parent["request_id"] = "current-request"
+    pivot["run_attempt_id"] = "attempt-prior"
+    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: prior_parent)
+    args = type("Args", (), {"benchmark_auto_pivot": True,
+        "request_id": "current-request"})()
+
+    result = run_v2_campaign(args)
+
+    assert result["status"] == "BENCHMARK_AUTO_CHILD_CREATED"
+    assert result["stages"]["optimization"] == "NOT_STARTED"
+    assert calls == []
 
 
 def test_v2_run_does_not_start_child_after_failed_or_breached_parent(monkeypatch):
