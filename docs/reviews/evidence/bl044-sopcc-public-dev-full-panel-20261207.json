@@ -1,0 +1,38 @@
+{
+  "schema": "bl044-sopcc-public-dev-full-panel-v1",
+  "run_at_utc": "2026-12-07T09:47:46Z",
+  "source_commit": "45c8bd750238d9f87e9975115d50893e2ed8295f",
+  "public_task_revision": "23c0d92e11af1dea821f972b5f0a739060958002",
+  "task_id": "sopcc-online-chance-constrained-policy",
+  "candidate_sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+  "runner_sha256": "1b9758b1534333c6ac10400004f1616b2c6586478041decc2895221d26a575a8",
+  "public_devkit_sha256": "ad07c814140ea7794b67136554cfac8e64fe02758c1f54c104844c8f0ba582a9",
+  "image_tag": "bananloop-are-sopcc-public-dev:2026-12-05-retry",
+  "image_id": "sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3f4b",
+  "panel": {
+    "draws": [0, 1, 2, 3],
+    "instances_per_draw": 50,
+    "episodes_per_instance": 4,
+    "workers": 8,
+    "total_episodes": 800,
+    "public_dev_only": true,
+    "validation_or_private_grader": false
+  },
+  "command": "env -u OPENAI_API_KEY -u AZURE_OPENAI_API_KEY PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python - <<'PY'\nimport json\nfrom pathlib import Path\nfrom benchmarks.autoresearchexam.public_sopcc_dev import run_public_sopcc_dev\ncandidate = Path('benchmarks/autoresearchexam/solutions/sopcc/policy.py').read_bytes()\nresult = run_public_sopcc_dev(candidate, image='bananloop-are-sopcc-public-dev:2026-12-05-retry', expected_image_id='sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3f4b', timeout_seconds=3600, draws=(0, 1, 2, 3), instances_per_draw=50, episodes_per_instance=4, workers=8)\nprint(json.dumps(result, sort_keys=True))\nPY",
+  "result": {
+    "status": "GRADED",
+    "metric": 4.8903,
+    "mean_delivered_reward": 4.8903,
+    "failure_rate": 0.0963,
+    "delivered_reward_sd": 2.711,
+    "draws": [0, 1, 2, 3],
+    "instances_per_draw": 50,
+    "episodes_per_instance": 4,
+    "episodes": 800
+  },
+  "provider_calls": 0,
+  "holdout_calls": 0,
+  "private_grader_access": false,
+  "cleanup": "container exited and no matching container remained",
+  "scope_limit": "Complete public DEV draw/instance panel at four episodes per instance; this is broader evidence than the 4-episode smoke, not private/validation acceptance, not a verifier decision, and not a candidate-improvement claim."
+}

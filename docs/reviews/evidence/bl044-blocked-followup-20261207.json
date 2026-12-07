@@ -1,0 +1,138 @@
+{
+  "schema": "bl044-blocked-followup-v1",
+  "date": "2026-12-07",
+  "checkout": {
+    "tested_pr_source": "45c8bd750238d9f87e9975115d50893e2ed8295f",
+    "documentation_commit_parent": "5c57dc0f489f2d57d3ea6badf472d31ef425e4dc"
+  },
+  "carps_scorer": {
+    "status": "PASS_CURRENT_PUBLIC_SCORER_REPLAY",
+    "historical_scorer_git_commit": "c0966ea8daba4d5c0f9a5295c8882fcd14c944ab",
+    "historical_scorer_sha256": "7f6ac6bbbc235a519999984bec529ee2c9dc0731efb6865a013457addc577a64",
+    "archive_wrapper_path": "/home/sonik/bananloop-benchmark-env/runs/autonomous-v01-p0-dev-avio_2mq/score_known_candidates.py",
+    "archive_wrapper_sha256": "bd739ae5ed96d944fe3ffb1b9cd4f8c39d481e28dcf8b365d4e5f0acf4baa008",
+    "current_scorer_sha256": "069f2eff330220c653e52217e007f7ba66f800b7c231e142c9705f4993bed69e",
+    "candidate_sha256": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+    "image_id": "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2",
+    "result": {
+      "status": "GRADED",
+      "dev_cells": 8,
+      "dev_score": -0.3746940097424377
+    },
+    "result_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-carps-exact-current-replay-45c8bd7-20261207/result.json",
+    "result_sha256": "7b69a166f85485c63fbc2f211e487233ba5486cc447a9f4b0afb89c8e2ac97f1",
+    "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "provider_calls": 0,
+    "scope": "public DEV only; the archived helper is a multi-task wrapper and was not executed"
+  },
+  "sopcc_image": {
+    "status": "PASS_DIGEST_BOUND_PUBLIC_BUILD_AND_SMOKE",
+    "public_source_revision": "23c0d92e11af1dea821f972b5f0a739060958002",
+    "pinned_tag": "bananloop-are-sopcc-public-dev:2026-12-05-retry",
+    "image_id": "sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3f4b",
+    "oci_manifest": "sha256:bfc289513b7b4da0586a6e2acea4f334e30178c3cf7b186a642fc6b3b2fecb3f",
+    "image_config": "sha256:982e54b58632efd2d910b2b20a9fa108b8204eb89f75a60b1d47e5758f055978",
+    "two_independent_builds_match": true,
+    "rootfs_layer_count": 12,
+    "build_evidence": {
+      "provenance_path": "docs/reviews/evidence/bl044-sopcc-public-build-20261205/patched-build-provenance.json",
+      "provenance_sha256": "73fabf75b16b9fd8fb5694c2ec61767ca94a086809630e3087d1c7ba926e1230",
+      "comparison_path": "docs/reviews/evidence/bl044-sopcc-public-build-20261205/retry-build-comparison.json",
+      "comparison_sha256": "ffc0038a07e5eb1e3b0ffa9c5e00b1b61fd774c80e20020e7aa2b5cd9ff6902e",
+      "runtime_repro_path": "docs/reviews/evidence/bl044-sopcc-public-build-20261205/production-runtime-repro.json",
+      "runtime_repro_sha256": "8d05fbb82887b91607d98bf3b9161e835ec501dc8adcfd42eee0bcb56cb103ee",
+      "input_manifest_sha256": "6d1770e526ee3a8666b9a16aee2e87bb8dbc5e51c1776d150bd79c98ae948291",
+      "dockerfile_sha256": "7af5bdceb64ddf6c656b54540294fa7590885c08cc348bfc5931725f666fc662",
+      "requirements_lock_sha256": "cfc2020ddcea3ab1447b359295418b05f57c81e5af986756cbdde150439f7f81",
+      "runner_patch_sha256": "ea97572c2c2aa11ef29e38bdbb60fa35bc8803456b21ad61fe4f13635bc4c9e0"
+    },
+    "current_public_smoke": {
+      "result": "GRADED",
+      "dev_cells": 4,
+      "dev_score": 3.3136,
+      "result_path": "/home/sonik/bananloop-benchmark-env/runs/bl044-sopcc-catalogue-pinned-20261207/result.json",
+      "result_sha256": "c7ed3793cf3b0eaf3a8ddee7366fd298a93b95b0951cbcecf7b50879ebeb8534",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "candidate_sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+      "provider_calls": 0,
+      "scope": "4 public DEV cells only; diagnostic smoke, no protocol approval or representativeness claim"
+    },
+    "superseded_mismatched_pin_reproduction": {
+      "old_tag": "bananloop-are-sopcc-public-dev:2026-11-12",
+      "old_id": "sha256:5fc63eccd0a3448db1dd9240c3fe7ecb4cef02511bafc77e2c91f294c3d82b8e",
+      "expected_cli_symptom": "ValueError / FAILED: tag and image ID do not match the current catalogue pin",
+      "acceptance_evidence": false
+    },
+    "separate_unpinned_stock_build": {
+      "image_id": "sha256:e28473dc6865c330ae0974c9f3662408175b12f86a5d73b4b89ee2f646275434",
+      "expected_comparison_symptom": "image ID differs from pinned 2026-12-05 retry image; stock build does not prove the accepted source-bound image",
+      "acceptance_evidence": false
+    },
+    "full_public_dev_panel": {
+      "status": "GRADED_COMPLETE_PUBLIC_DEV_DRAW_INSTANCE_PANEL",
+      "evidence_path": "docs/reviews/evidence/bl044-sopcc-public-dev-full-panel-20261207.json",
+      "evidence_sha256": "c837903057d1aa18b19b623bca1270615cd0170019383e37f2996ba162ea5638",
+      "draws": 4,
+      "instances_per_draw": 50,
+      "episodes_per_instance": 4,
+      "total_episodes": 800,
+      "metric": 4.8903,
+      "failure_rate": 0.0963,
+      "delivered_reward_sd": 2.711,
+      "provider_calls": 0,
+      "validation_or_private_grader": false,
+      "scope": "complete public DEV draw/instance panel at four episodes per instance; this supplies broad panel evidence but no new verifier decision or external validation"
+    }
+  },
+  "remaining_blocked": {
+    "carps_historical_zero_dispatch": {
+      "status": "BLOCKED_UNRECOVERABLE_INITIATING_EVIDENCE",
+      "historical_db_sha256": "5709bed76b1c8a54c0eb7e1c1fb68679dcf02285845b9a998088ae4cb8513a08",
+      "repro_command": "python -c 'import json; d=json.load(open(\"docs/reviews/evidence/bl044-carps-sopcc-followup-20261202.json\"))[\"carps\"][\"historical_zero_dispatch\"]; print(d[\"status\"], d[\"basis_from_saved_read_only_audit\"])'",
+      "expected_symptom": "BLOCKED; initiating_exception_present=false, stdout/stderr empty, reservations/jobs/events/model_turns all zero",
+      "missing": "the initiating setup exception is absent from the retained archived database; current route cannot recreate historical cause"
+    },
+    "sopcc_protocol_representativeness": {
+      "status": "BLOCKED_NEW_ORDINARY_VERIFIER_DECISION; FULL_PUBLIC_DEV_PANEL_NOW_AVAILABLE",
+      "historical_receipt": "c81443617e4db6d005dd3adf3065c172931c1794882ffcbf7126a9d727e9497e",
+      "repro_command": "python -c 'import json; d=json.load(open(\"docs/reviews/evidence/bl044-sopcc-public-dev-full-panel-20261207.json\")); print(d[\"result\"][\"status\"], d[\"panel\"], d[\"result\"][\"metric\"], d[\"result\"][\"failure_rate\"])'",
+      "expected_symptom": "full public DEV panel is GRADED for 4 draws x 50 instances x 4 episodes, but historical receipt remains REJECT and no new verifier decision has been requested",
+      "missing": "a new ordinary verifier decision on the freshly scoped proposal; prior REJECT is immutable and full public panel does not automatically approve it"
+    },
+    "sopcc_invalid_optimizer_output_and_unknown_usage": {
+      "status": "BLOCKED_HISTORICAL_NO_REPLAY",
+      "campaign": "c-93ef9c45563ed201f64bc8563b397e8f",
+      "repro_command": "python -c 'import json; d=json.load(open(\"docs/reviews/evidence/bl044-sopcc-b420891-bounded-arm-20261129.json\")); print(d[\"arm\"][\"provider_response_status\"], d[\"arm\"][\"public_score_receipt\"], d[\"arm\"][\"usage\"][\"unknown_usage_events\"], d[\"arm\"][\"integration_verdict\"][\"comparison_status\"])'",
+      "expected_symptom": "COMPLETED_INVALID_OUTPUT, ABSENT score receipt, one UNKNOWN usage event, INCOMPLETE comparison",
+      "missing": "the historical completed response and unknown usage event cannot be safely recreated without a new live call; no replay/retry is permitted by preserved record"
+    },
+    "provider_enforced_output_cap": {
+      "status": "BLOCKED_HOLD_PRESERVED",
+      "repro_command": "rg -n 'currently rejects max_output_tokens|--approve-up-to-calls|--seconds' src/bananloop/chatgpt_responses.py src/bananloop/cli.py benchmarks/autonomous_v01/runner.py; rg -n 'max_output_tokens|owner_approves_separate_api_billing|max_calls|max_spend_microusd' src/bananloop/benchmark_metered_api.py",
+      "expected_symptom": "SIWC adapter has no usable max_output_tokens field; live_e2e time/call approval flags do not prove an aggregate provider output/token hard cap; metered route is separate and not configured",
+      "missing": "a configured provider route with a provider-enforced per-response ceiling and suitable aggregate budget/call enforcement; preserve OBSERVE_ONLY until then"
+    },
+    "newton_historical_t2_exit2_cause": {
+      "status": "BLOCKED_UNKNOWN_INITIATING_CAUSE",
+      "repro_command": "rg -n '544f28c|UNKNOWN|initiating' docs/reviews/bl044-current-checkout-recheck-45c8bd7-20261207.md docs/reviews/harbor-are-failure-matrix.md",
+      "expected_symptom": "saved campaign remains UNKNOWN/exit 2 with no initiating exception; present candidate-classifier regression does not reclassify it",
+      "missing": "original exception/trace is not retained; current code cannot distinguish the historical cause"
+    }
+  },
+  "available_environment": {
+    "OPENAI_API_KEY_present": false,
+    "AZURE_OPENAI_API_KEY_present": false,
+    "ANTHROPIC_API_KEY_present": false,
+    "GEMINI_API_KEY_present": false,
+    "credentials_values_read_or_printed": false,
+    "alternate_metered_route_exercised": false
+  },
+  "human_decision": {
+    "required": true,
+    "items": [
+      "ordinary verifier decision on whether a diagnostic-only SOPCC public DEV scope satisfies the task's acceptance intent; existing REJECT remains in force",
+      "owner/provider configuration decision and evidence for a route with actual hard cap before any live arm; current HOLD remains in force",
+      "whether to accept historical CARPS and Newton missing initiating evidence as a documented residual limitation (the evidence cannot be reconstructed by code changes)"
+    ]
+  }
+}
