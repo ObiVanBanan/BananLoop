@@ -338,6 +338,30 @@ def test_approved_exploration_protocol_is_handed_off_to_immutable_optimization_c
         child_spec=child_spec,
     )
     assert result["state"] == "ACTIVE"
+    assert result["replayed"] is False
+    from bananloop.v2_campaign_cli import (
+        _auto_child_pivot_status, _record_current_run_pivot_handoffs,
+    )
+
+    fresh_pivot = {
+        "status": _auto_child_pivot_status(result),
+        "proposal_id": proposal.proposal_id, "proposal_digest": proposal.digest,
+        "child_campaign_id": result["child_campaign_id"],
+        "child_spec_hash": result["child_spec_hash"],
+    }
+    assert fresh_pivot["status"] == "BENCHMARK_AUTO_CHILD_CREATED"
+    _record_current_run_pivot_handoffs(
+        database=setup["parent_db"], campaign_id=setup["parent_id"],
+        attempt_id="attempt-fresh", request_id="request-fresh", pivots=[fresh_pivot],
+    )
+    parent_conn = sqlite3.connect(setup["parent_db"])
+    try:
+        original_handoff = parent_conn.execute(
+            "SELECT payload_json FROM events WHERE event_type='V2_RUN_VERIFIED_PIVOT_HANDOFF'",
+        ).fetchall()
+    finally:
+        parent_conn.close()
+    assert len(original_handoff) == 1
     parent_conn = sqlite3.connect(setup["parent_db"])
     try:
         stored_parent = parse_campaign_spec_document(
@@ -392,6 +416,24 @@ def test_approved_exploration_protocol_is_handed_off_to_immutable_optimization_c
         child_spec=child_spec,
     )
     assert replay["replayed"] is True
+    replay_pivot = {
+        "status": _auto_child_pivot_status(replay),
+        "proposal_id": proposal.proposal_id, "proposal_digest": proposal.digest,
+        "child_campaign_id": replay["child_campaign_id"],
+        "child_spec_hash": replay["child_spec_hash"],
+    }
+    assert replay_pivot["status"] == "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+    _record_current_run_pivot_handoffs(
+        database=setup["parent_db"], campaign_id=setup["parent_id"],
+        attempt_id="attempt-replay", request_id="request-replay", pivots=[replay_pivot],
+    )
+    parent_conn = sqlite3.connect(setup["parent_db"])
+    try:
+        assert parent_conn.execute(
+            "SELECT payload_json FROM events WHERE event_type='V2_RUN_VERIFIED_PIVOT_HANDOFF'",
+        ).fetchall() == original_handoff
+    finally:
+        parent_conn.close()
     assert {item.name for item in child_published.iterdir()} == {
         protocol.evaluator_bundle_sha256,
         *(tier.manifest_sha256 for tier in protocol.tiers),
@@ -830,6 +872,7 @@ def test_pivot_child_saga_reserves_before_create_and_resumes_once(tmp_path, cras
         child_spec=setup["child_spec"],
     )
     assert result["state"] == "ACTIVE"
+    assert result["replayed"] is True
     if crash_at == "AFTER_PARENT_ACTIVE":
         ledger = setup["registry"].budget_ledger()
         try:

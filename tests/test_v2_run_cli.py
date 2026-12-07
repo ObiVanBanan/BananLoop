@@ -10,7 +10,8 @@ from bananloop.cli import parser
 
 
 def _durable_parent(tmp_path, *, attempt_id="attempt-current", request_id="stable",
-                    campaign_id="parent-stable", saga_parent_id=None):
+                    campaign_id="parent-stable", saga_parent_id=None,
+                    allocation_state="ACTIVE", gate_state="ACTIVE"):
     state_dir = tmp_path / "state"
     state_dir.mkdir(exist_ok=True)
     database = state_dir / "campaign.sqlite3"
@@ -53,6 +54,21 @@ def _durable_parent(tmp_path, *, attempt_id="attempt-current", request_id="stabl
                 "child_campaign_id": child_id, "child_spec_hash": child_spec_hash,
             }), "now",
         ))
+    from bananloop.budget_ledger import BudgetLedger
+
+    ledger = BudgetLedger(state_dir / "campaign-registry.sqlite3")
+    ledger.conn.execute(
+        "INSERT INTO child_allocations(allocation_id,idempotency_key,parent_id,child_id,"
+        "spec_hash,state,created_at) VALUES(?,?,?,?,?,?,?)",
+        ("allocation-1", "request-child", saga_parent_id or campaign_id, child_id,
+         child_spec_hash, allocation_state, "now"),
+    )
+    ledger.conn.execute(
+        "INSERT INTO child_allocation_gates(allocation_id,state,activation_digest,updated_at) "
+        "VALUES(?,?,?,?)", ("allocation-1", gate_state, "activation", "now"),
+    )
+    ledger.conn.commit()
+    ledger.close()
     pivot = {"status": "BENCHMARK_AUTO_CHILD_CREATED", "proposal_id": proposal_id,
         "proposal_digest": proposal_digest, "protocol_approval_digest": approval_digest,
         "child_spec_hash": child_spec_hash, "child_campaign_id": child_id,
@@ -86,6 +102,7 @@ def test_v2_run_composes_durable_stages_and_uses_remaining_allowance(monkeypatch
 
     monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize", optimize)
     args = parser().parse_args(["v2", "run", "--repo", ".", "--request-id", "stable",
+        "--state-dir", str(tmp_path / "state"),
         "--goal", "Improve target", "--read-path", "src/target.py",
         "--optimization-write-path", "src/target.py", "--benchmark-auto-pivot",
         "--approve-up-to-calls", "4"])
@@ -169,9 +186,76 @@ def test_v2_run_time_only_preserves_unbounded_call_allowance(monkeypatch, tmp_pa
     monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize", optimize)
     args = type("Args", (), {"benchmark_auto_pivot": True, "request_id": "stable",
         "repo": ".", "timeout_seconds": 60, "benchmark_time_only": True,
-        "approve_up_to_calls": 0})()
+        "approve_up_to_calls": 0, "state_dir": str(tmp_path / "state")})()
     assert run_v2_campaign(args)["status"] == "ALL_NODES_COMPLETE"
     assert seen == [0]
+
+
+def test_v2_run_does_not_retag_same_parent_active_child_replay(monkeypatch, tmp_path):
+    from bananloop import v2_campaign_cli, v2_optimization_cli
+    from bananloop.v2_run_cli import run_v2_campaign
+
+    parent, pivot = _durable_parent(tmp_path, attempt_id="attempt-prior")
+    parent["status"] = "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+    pivot["status"] = "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+    pivot.pop("run_attempt_id")
+    calls = []
+    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: parent)
+    monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize",
+                        lambda *_a, **_kw: calls.append("optimize"))
+    args = type("Args", (), {"benchmark_auto_pivot": True, "request_id": "stable",
+        "repo": ".", "state_dir": str(tmp_path / "state")})()
+
+    result = run_v2_campaign(args)
+
+    assert result["status"] == "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+    assert result["stages"]["optimization"] == "NOT_STARTED"
+    assert calls == []
+
+
+def test_v2_run_rejects_closed_durable_child_allocation(monkeypatch, tmp_path):
+    from bananloop import v2_campaign_cli, v2_optimization_cli
+    from bananloop.v2_run_cli import run_v2_campaign
+
+    parent, _pivot = _durable_parent(
+        tmp_path, allocation_state="CLOSED", gate_state="CLOSED",
+    )
+    calls = []
+    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: parent)
+    monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize",
+                        lambda *_a, **_kw: calls.append("optimize"))
+    args = type("Args", (), {"benchmark_auto_pivot": True, "request_id": "stable",
+        "repo": ".", "state_dir": str(tmp_path / "state")})()
+
+    result = run_v2_campaign(args)
+
+    assert result["stages"]["optimization"] == "NOT_STARTED"
+    assert calls == []
+
+
+@pytest.mark.parametrize("tamper", ["allocation_parent", "approval_digest"])
+def test_v2_run_rejects_tampered_durable_allocation_or_approval(
+        monkeypatch, tmp_path, tamper):
+    from bananloop import v2_campaign_cli, v2_optimization_cli
+    from bananloop.v2_run_cli import run_v2_campaign
+
+    parent, pivot = _durable_parent(tmp_path)
+    if tamper == "allocation_parent":
+        with sqlite3.connect(tmp_path / "state" / "campaign-registry.sqlite3") as conn:
+            conn.execute("UPDATE child_allocations SET parent_id='different-parent'")
+    else:
+        pivot["protocol_approval_digest"] = "e" * 64
+    calls = []
+    monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: parent)
+    monkeypatch.setattr(v2_optimization_cli, "run_v2_optimize",
+                        lambda *_a, **_kw: calls.append("optimize"))
+    args = type("Args", (), {"benchmark_auto_pivot": True, "request_id": "stable",
+        "repo": ".", "state_dir": str(tmp_path / "state")})()
+
+    result = run_v2_campaign(args)
+
+    assert result["stages"]["optimization"] == "NOT_STARTED"
+    assert calls == []
 
 
 def test_v2_run_rejects_child_from_prior_attempt_or_parent(monkeypatch, tmp_path):
@@ -190,7 +274,8 @@ def test_v2_run_rejects_child_from_prior_attempt_or_parent(monkeypatch, tmp_path
     pivot["run_attempt_id"] = "attempt-prior"
     monkeypatch.setattr(v2_campaign_cli, "run_v2_explore", lambda _args: prior_parent)
     args = type("Args", (), {"benchmark_auto_pivot": True,
-        "request_id": "current-request"})()
+        "request_id": "current-request", "repo": ".",
+        "state_dir": str(tmp_path / "state")})()
 
     result = run_v2_campaign(args)
 

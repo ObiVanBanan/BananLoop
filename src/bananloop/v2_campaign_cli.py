@@ -979,7 +979,7 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
         "STALE": "STALE_PIVOT_REQUIRES_REVIEW",
     }[pivot_status[0]]
     if auto_child is not None:
-        status = "BENCHMARK_AUTO_CHILD_CREATED" if auto_child.get("state") == "ACTIVE" else "BENCHMARK_AUTO_CHILD_PENDING"
+        status = _auto_child_pivot_status(auto_child)
     return {
         "status": status, "proposal_id": pivot.proposal_id,
         "proposal_digest": pivot.digest, "protocol_approval_digest": receipt.approval_digest,
@@ -995,9 +995,42 @@ def _record_verified_optimization_pivot(*, repo: Path, state_root: Path,
             "child_evaluator_call_ceiling": child.budget.max_evaluator_calls}
            if benchmark_binding is not None else {}),
         **({"child_campaign_id": auto_child.get("child_campaign_id"),
-            "pivot_authorization": "FROZEN_BENCHMARK_FULL_AUTO_SCOPE"}
+            "pivot_authorization": "FROZEN_BENCHMARK_FULL_AUTO_SCOPE",
+            "child_replayed": auto_child.get("replayed", False)}
            if auto_child is not None else {}),
     }
+
+
+def _auto_child_pivot_status(auto_child: dict[str, Any]) -> str:
+    """Never turn an idempotent saga replay into a new run handoff."""
+    if auto_child.get("replayed"):
+        return "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+    return ("BENCHMARK_AUTO_CHILD_CREATED" if auto_child.get("state") == "ACTIVE"
+            else "BENCHMARK_AUTO_CHILD_PENDING")
+
+
+def _record_current_run_pivot_handoffs(*, database: Path, campaign_id: str,
+                                       attempt_id: str, request_id: str,
+                                       pivots: list[dict[str, Any]]) -> None:
+    """Persist current-attempt provenance only for newly created child intents."""
+    for pivot in pivots:
+        if pivot.get("status") != "BENCHMARK_AUTO_CHILD_CREATED":
+            continue
+        pivot["run_attempt_id"] = attempt_id
+        with sqlite3.connect(database, timeout=30) as conn:
+            conn.execute(
+                "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+                ("V2_RUN_VERIFIED_PIVOT_HANDOFF", json.dumps({
+                    "campaign_id": campaign_id,
+                    "attempt_id": attempt_id,
+                    "request_id": request_id,
+                    "proposal_id": pivot.get("proposal_id"),
+                    "proposal_digest": pivot.get("proposal_digest"),
+                    "child_campaign_id": pivot.get("child_campaign_id"),
+                    "child_spec_hash": pivot.get("child_spec_hash"),
+                }, sort_keys=True, separators=(",", ":")), utc_now()),
+            )
+
 
 
 def _decode_provider_call_rows(rows) -> list[dict[str, Any]]:
@@ -1813,27 +1846,17 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             if any(item.get("status") == "PENDING_OWNER_PIVOT_DECISION"
                    for item in result["optimization_pivot"]):
                 result["status"] = "PENDING_OWNER_PIVOT_DECISION"
-            if any(item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"
+            if any(item.get("status") == "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+                   for item in result["optimization_pivot"]):
+                result["status"] = "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
+            elif any(item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"
                    for item in result["optimization_pivot"]):
                 result["status"] = "BENCHMARK_AUTO_CHILD_CREATED"
-            for pivot in result.get("optimization_pivot", ()):
-                if (not isinstance(pivot, dict)
-                        or pivot.get("status") != "BENCHMARK_AUTO_CHILD_CREATED"):
-                    continue
-                pivot["run_attempt_id"] = attempt_id
-                with sqlite3.connect(database, timeout=30) as handoff_conn:
-                    handoff_conn.execute(
-                        "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
-                        ("V2_RUN_VERIFIED_PIVOT_HANDOFF", json.dumps({
-                            "campaign_id": entry.campaign_id,
-                            "attempt_id": attempt_id,
-                            "request_id": args.request_id,
-                            "proposal_id": pivot.get("proposal_id"),
-                            "proposal_digest": pivot.get("proposal_digest"),
-                            "child_campaign_id": pivot.get("child_campaign_id"),
-                            "child_spec_hash": pivot.get("child_spec_hash"),
-                        }, sort_keys=True, separators=(",", ":")), utc_now()),
-                    )
+            _record_current_run_pivot_handoffs(
+                database=database, campaign_id=entry.campaign_id,
+                attempt_id=attempt_id, request_id=args.request_id,
+                pivots=result.get("optimization_pivot", []),
+            )
         except Exception as exc:
             token_budget = _model_token_budget_status(
                 call_history,

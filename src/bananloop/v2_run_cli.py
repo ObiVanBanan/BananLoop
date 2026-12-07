@@ -12,7 +12,7 @@ from typing import Any
 _STOP_STATUSES = {"RUN_FAILED", "STOP_REQUESTED", "BUDGET_EXHAUSTED", "BUDGET_BREACHED"}
 
 
-def _confirmed_current_pivot(parent: dict[str, Any], pivot: Any) -> bool:
+def _confirmed_current_pivot(parent: dict[str, Any], pivot: Any, args: Any) -> bool:
     """Prove this attempt's active child through the parent's durable pivot saga."""
     if not isinstance(pivot, dict):
         return False
@@ -90,7 +90,27 @@ def _confirmed_current_pivot(parent: dict[str, Any], pivot: Any) -> bool:
                 "proposal_digest": proposal_digest, "child_campaign_id": child_id,
                 "child_spec_hash": child_spec_hash,
             }
-            return len(matching) == 1 and matching[0] == expected
+            if len(matching) != 1 or matching[0] != expected:
+                return False
+        from .contracts import RuntimePaths
+
+        repo = Path(args.repo).expanduser().resolve()
+        state_override = Path(args.state_dir).expanduser() if getattr(args, "state_dir", None) else None
+        runtime_paths = RuntimePaths.for_repo(repo, state_override)
+        ledger_db = runtime_paths.root / "campaign-registry.sqlite3"
+        with sqlite3.connect(f"file:{ledger_db}?mode=ro", uri=True, timeout=5) as ledger_conn:
+            allocation = ledger_conn.execute(
+                "SELECT parent_id,child_id,spec_hash,state FROM child_allocations WHERE allocation_id=?",
+                (saga["allocation_id"],),
+            ).fetchone()
+            gate = ledger_conn.execute(
+                "SELECT state FROM child_allocation_gates WHERE allocation_id=?",
+                (saga["allocation_id"],),
+            ).fetchone()
+        return (allocation is not None and gate is not None
+                and allocation[0] == campaign_id and allocation[1] == child_id
+                and allocation[2] == child_spec_hash and allocation[3] == "ACTIVE"
+                and gate[0] == "ACTIVE")
     except (OSError, sqlite3.Error, TypeError, ValueError, json.JSONDecodeError):
         return False
 
@@ -125,7 +145,7 @@ def run_v2_campaign(args: Any, *, evaluator_runner_factory: Any | None = None) -
     pivots = parent.get("optimization_pivot", ())
     pivot = next((item for item in pivots if isinstance(item, dict)
                   and item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"
-                  and _confirmed_current_pivot(parent, item)), None)
+                  and _confirmed_current_pivot(parent, item, args)), None)
     if pivot is None:
         return {**parent, "stages": {"exploration": parent_status, "optimization": "NOT_STARTED"}}
 
