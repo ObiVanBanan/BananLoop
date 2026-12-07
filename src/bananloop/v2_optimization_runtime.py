@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import tarfile
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable
 
@@ -57,6 +58,48 @@ class CompletedInvalidOptimizerResponse(V2OptimizationError):
         super().__init__("optimizer completed with invalid JSON; original job is terminal")
         self.job_id = job_id
         self.node_id = node_id
+
+
+class CampaignGenerationChanged(V2OptimizationError):
+    """The durable campaign control generation changed during this invocation."""
+
+
+@contextmanager
+def _campaign_generation_guard(conn: sqlite3.Connection, campaign_id: str,
+                               expected_revision: int, queue: DurableWorkerQueue):
+    """Hold the durable PAUSE/STOP authority while projecting a graph transition."""
+    main_path = conn.execute("PRAGMA database_list").fetchone()[2]
+    queue_path = Path(queue.path).resolve()
+    attached = Path(main_path).resolve() != queue_path
+    if attached:
+        conn.execute("ATTACH DATABASE ? AS campaign_control_db", (str(queue_path),))
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        table = "campaign_control_db.worker_campaign_controls" if attached else "worker_campaign_controls"
+        row = conn.execute(
+            f"SELECT state,revision FROM {table} WHERE campaign_id=?", (campaign_id,),
+        ).fetchone()
+        state = row["state"] if row is not None else "RUNNING"
+        revision = int(row["revision"]) if row is not None else 0
+        if state != "RUNNING" or revision != expected_revision:
+            raise CampaignGenerationChanged("campaign run generation was fenced before graph projection")
+        yield
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        if attached:
+            conn.execute("DETACH DATABASE campaign_control_db")
+
+
+def _require_campaign_generation(queue: DurableWorkerQueue, campaign_id: str,
+                                 expected_revision: int | None) -> None:
+    if expected_revision is None:
+        return
+    control = queue.campaign_control(campaign_id)
+    if control["state"] != "RUNNING" or int(control["revision"]) != expected_revision:
+        raise CampaignGenerationChanged("campaign run generation was fenced by operator control")
 
 
 def _candidate_node_id(parent_node_id: str, job_id: str) -> str:
@@ -711,11 +754,13 @@ class V2OptimizationCandidateAdapter:
     def run_one(self, *, node_id: str, visible_paths: list[str] | tuple[str, ...],
                 hypothesis_id: str, model_reply: OptimizerModelReply,
                 write_paths: list[str] | tuple[str, ...] | None = None,
-                worker_id: str = "v2-optimizer", lease_seconds: int = 300) -> dict[str, Any]:
+                worker_id: str = "v2-optimizer", lease_seconds: int = 300,
+                control_revision: int | None = None) -> dict[str, Any]:
+        _require_campaign_generation(self.queue, getattr(self, "campaign_id", ""), control_revision)
         job = self.enqueue(node_id=node_id, visible_paths=visible_paths,
                            hypothesis_id=hypothesis_id, write_paths=write_paths)
         if job["state"] == "COMPLETED":
-            return self.publish_completed(job["job_id"])
+            return self.publish_completed(job["job_id"], control_revision=control_revision)
         if job["state"] != "READY":
             raise V2OptimizationError(
                 f"optimizer job is {job['state']}; uncertain work is never dispatched twice"
@@ -733,12 +778,14 @@ class V2OptimizationCandidateAdapter:
         invoke = make_optimizer_invoke(model_reply)
         executor = PinnedRoleExecutorV1.from_manifest(manifest, member.instance_id, invoke)
         lease = self.queue.claim(job["job_id"], worker_id, lease_seconds=lease_seconds,
-                                 campaign_id=self.campaign_id)
+                                 campaign_id=self.campaign_id,
+                                 expected_control_revision=control_revision)
         fence = int(lease["fence"])
         try:
             workspace, artifacts = self._workspace(lease)
             self.queue.mark_dispatched(job["job_id"], worker_id, fence,
-                                       campaign_id=self.campaign_id)
+                                       campaign_id=self.campaign_id,
+                                       expected_control_revision=control_revision)
             grant = CapabilityGrantV1.model_validate(lease["request"]["capability_grant"])
             authority = CapabilityAuthority(self.queue.path)
             try:
@@ -751,12 +798,18 @@ class V2OptimizationCandidateAdapter:
                                               campaign_id=self.campaign_id):
                     output = executor.dispatch(dict(lease["request"]), gateway)
                     proposal = self._validate_output(output, job["request"], workspace)
-                    candidate_id = gateway.commit_candidate(
-                        proposal["changed_paths"],
-                        lambda paths: self._commit_candidate(
-                            job["request"], workspace, paths,
-                            build_id=f"{job['job_id']}-f{fence}",
+                    _require_campaign_generation(
+                        self.queue, self.campaign_id, control_revision,
+                    )
+                    candidate_id = self._commit_candidate_with_generation_fence(
+                        lambda: gateway.commit_candidate(
+                            proposal["changed_paths"],
+                            lambda paths: self._commit_candidate(
+                                job["request"], workspace, paths,
+                                build_id=f"{job['job_id']}-f{fence}",
+                            ),
                         ),
+                        control_revision=control_revision,
                     )
             finally:
                 authority.close()
@@ -787,6 +840,7 @@ class V2OptimizationCandidateAdapter:
                 actual_usage=actual_usage,
                 result_payload=result,
                 campaign_id=self.campaign_id,
+                expected_control_revision=control_revision,
             )
         except CompletedInvalidModelResponse as exc:
             try:
@@ -814,7 +868,7 @@ class V2OptimizationCandidateAdapter:
             except WorkerQueueError:
                 pass
             raise
-        return self.publish_completed(job["job_id"])
+        return self.publish_completed(job["job_id"], control_revision=control_revision)
 
     @staticmethod
     def _validate_output(raw: Any, request: dict[str, Any], workspace: Path) -> dict[str, Any]:
@@ -922,7 +976,29 @@ class V2OptimizationCandidateAdapter:
                 f"({type(exc).__name__}: {detail})"
             ) from exc
 
-    def publish_completed(self, job_id: str) -> dict[str, Any]:
+    def _discard_candidate_snapshot(self, candidate_id: str) -> None:
+        if (not isinstance(candidate_id, str) or len(candidate_id) not in {40, 64}
+                or any(char not in "0123456789abcdef" for char in candidate_id)):
+            raise V2OptimizationError("cannot discard a noncanonical candidate snapshot")
+        snapshot = self.state_root / "s" / self.campaign_id / hashlib.sha256(
+            candidate_id.encode("ascii")
+        ).hexdigest()[:16]
+        if snapshot.exists():
+            shutil.rmtree(snapshot)
+
+    def _commit_candidate_with_generation_fence(
+            self, commit: Callable[[], str], *, control_revision: int | None) -> str:
+        candidate_id = commit()
+        try:
+            _require_campaign_generation(self.queue, getattr(self, "campaign_id", ""), control_revision)
+        except CampaignGenerationChanged:
+            self._discard_candidate_snapshot(candidate_id)
+            raise
+        return candidate_id
+
+    def publish_completed(self, job_id: str, *,
+                          control_revision: int | None = None) -> dict[str, Any]:
+        _require_campaign_generation(self.queue, getattr(self, "campaign_id", ""), control_revision)
         job = self.queue.get_job(job_id)
         durable = self.queue.get_result(job_id)
         result = durable.get("result")
@@ -976,23 +1052,27 @@ class V2OptimizationCandidateAdapter:
             "scheduler": {"priority": int(parent["payload"].get("scheduler", {}).get("priority", 0)),
                           "upper_bound": 1},
         }
-        self.graph.mutate(MutateGraph(
-            command_id=key, idempotency_key=key,
-            expected_graph_revision=self.graph.graph_revision(),
-            changes=(
-                AddNode(type="AddNode", node_id=child_id, phase="OPTIMIZATION",
-                        payload=candidate_payload),
-                AddEdge(type="AddEdge", source_id=child_id, target_id=node_id,
-                        edge_type="DERIVED_FROM"),
-                TransitionNodeStatus(
-                    type="TransitionNodeStatus", node_id=node_id,
-                    expected_node_revision=int(parent["revision"]),
-                    expected_status="READY", to_status="COMPLETED",
-                    guard="VERIFIED_COMPLETION", actor="CORE",
-                    evidence_refs=(f"git://candidate/{candidate_id}",),
+        guard = (_campaign_generation_guard(
+            self.graph.conn, self.campaign_id, control_revision, self.queue,
+        ) if control_revision is not None else nullcontext())
+        with guard:
+            self.graph.mutate(MutateGraph(
+                command_id=key, idempotency_key=key,
+                expected_graph_revision=self.graph.graph_revision(),
+                changes=(
+                    AddNode(type="AddNode", node_id=child_id, phase="OPTIMIZATION",
+                            payload=candidate_payload),
+                    AddEdge(type="AddEdge", source_id=child_id, target_id=node_id,
+                            edge_type="DERIVED_FROM"),
+                    TransitionNodeStatus(
+                        type="TransitionNodeStatus", node_id=node_id,
+                        expected_node_revision=int(parent["revision"]),
+                        expected_status="READY", to_status="COMPLETED",
+                        guard="VERIFIED_COMPLETION", actor="CORE",
+                        evidence_refs=(f"git://candidate/{candidate_id}",),
+                    ),
                 ),
-            ),
-        ))
+            ))
         return {"status": "CANDIDATE_CREATED", "job_id": job_id,
                 "candidate_node_id": child_id, "candidate_snapshot_id": candidate_id,
                 "changed_paths": result["changed_paths"], "replayed": False}
@@ -1122,8 +1202,11 @@ class V2OptimizationRuntime:
         integration_verifier_executor: Any | None = None,
         hypothesis_id: str | None = None,
         worker_id: str = "v2-optimization",
+        control_revision: int | None = None,
     ) -> dict[str, Any]:
         """Advance one scheduler-selected v2 Optimization or Verification node."""
+        if control_revision is None and hasattr(self.queue, "campaign_control"):
+            control_revision = int(self.queue.campaign_control(self.campaign_id)["revision"])
         finalized = self.graph.conn.execute(
             "SELECT receipt_json FROM evaluator_run_receipts WHERE campaign_id=?",
             (self.campaign_id,),
@@ -1152,7 +1235,7 @@ class V2OptimizationRuntime:
                     node_id=selected.node_id, visible_paths=visible_paths,
                     write_paths=write_paths,
                     hypothesis_id=next_hypothesis, model_reply=model_reply,
-                    worker_id=worker_id,
+                    worker_id=worker_id, control_revision=control_revision,
                 )
             if node["status"] == "PENDING":
                 scheduler.mark_ready(
@@ -1194,11 +1277,20 @@ class V2OptimizationRuntime:
                 source_snapshot_id=receipt.source_snapshot_id,
             )
             try:
-                promotion = self.lifecycle.promote_candidate(
+                self.lifecycle.anchor_candidate_baseline(
                     node_id=selected.node_id,
                     expected_champion_snapshot_id=current["snapshot_id"],
                     expected_champion_revision=current["revision"],
                 )
+                guard = (_campaign_generation_guard(
+                    self.graph.conn, self.campaign_id, control_revision, self.queue,
+                ) if control_revision is not None else nullcontext())
+                with guard:
+                    promotion = self.lifecycle.promote_candidate(
+                        node_id=selected.node_id,
+                        expected_champion_snapshot_id=current["snapshot_id"],
+                        expected_champion_revision=current["revision"],
+                    )
             except OptimizationLifecycleError as exc:
                 if "strictly improve current champion" not in str(exc):
                     raise
@@ -1355,6 +1447,10 @@ class V2OptimizationRuntime:
         """
         if not isinstance(benchmark_time_only, bool):
             raise V2OptimizationError("benchmark_time_only must be a boolean")
+        control_revision = (
+            int(self.queue.campaign_control(self.campaign_id)["revision"])
+            if hasattr(self.queue, "campaign_control") else None
+        )
         if benchmark_time_only and deadline_epoch is None:
             raise V2OptimizationError("Time Only requires its inherited deadline for authority admission fencing")
         if deadline_epoch is not None:
@@ -1435,7 +1531,7 @@ class V2OptimizationRuntime:
                     visible_paths=visible_paths, write_paths=write_paths,
                     model_reply=model_reply,
                     integration_verifier_executor=integration_verifier_executor,
-                    worker_id=worker_id,
+                    worker_id=worker_id, control_revision=control_revision,
                 )
             except EvaluatorDeadlineAdmissionClosed:
                 if not benchmark_time_only or deadline_epoch is None:

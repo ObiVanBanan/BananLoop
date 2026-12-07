@@ -7,6 +7,9 @@
 /benchmarks/autoresearchexam/public-task-material/** -text
 /benchmarks/autoresearchexam/public-evaluator-attestations/*.json -text
 /benchmarks/autoresearchexam/public-evaluator-attestation-v1.json -text
+/docs/reviews/evidence/bl044-sopcc-public-build-20261205/patched-build-provenance.json -text
+/docs/reviews/evidence/bl044-sopcc-public-build-20261205/retry-build-comparison.json -text
+/docs/reviews/evidence/bl044-sopcc-public-build-20261205/retry-input-manifest.json -text
 /benchmarks/autoresearchexam/*.py text eol=lf
 /benchmarks/autoresearchexam/public_task_evaluator.py text eol=lf
 /benchmarks/autonomous_v01/public_task_runner.py text eol=lf

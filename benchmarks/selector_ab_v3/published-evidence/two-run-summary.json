@@ -1,0 +1,14 @@
+{
+  "codex_invocations": 30,
+  "completed_runs": [
+    "run-01",
+    "run-02"
+  ],
+  "evaluator_receipts": 40,
+  "manifest_sha256": "828fc619bdf1c45e9ba70159a6a1717e7748fbe1cd6ba9397576ad02c14f54da",
+  "provider_token_usage": "not exposed by CodexAdapter; subscription quota only",
+  "schema": "bl006-native-two-run-receipt-v1",
+  "separate_api_cost_usd": 0,
+  "status": "completed",
+  "winner_claim": null
+}

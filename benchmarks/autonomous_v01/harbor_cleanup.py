@@ -94,7 +94,10 @@ def cleanup_arm_resources(
     removed: list[dict[str, str]] = []
 
     def docker(*args: str, before: float = deadline) -> str:
-        remaining = min(deadline, before) - time.monotonic()
+        # Floating point subtraction near some monotonic clock values can
+        # round a nominal 15-second remainder slightly above the configured
+        # timeout. Keep the subprocess argument within the public bound.
+        remaining = min(total_timeout, min(deadline, before) - time.monotonic())
         if remaining <= 0:
             raise CleanupUnknown("cleanup deadline exceeded")
         try:

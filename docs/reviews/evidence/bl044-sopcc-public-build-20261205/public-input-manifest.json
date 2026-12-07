@@ -1,0 +1,17 @@
+{
+  "files": {
+    ".dockerignore": "172c9772dd4171f99e71b3648c2da214e5e24c74d8b8166159cddfca1acb64bb",
+    "Dockerfile": "178ddfa84b1e4f63c214322eab4595e0966e4fdfca0138d95183f7b46dcf4cac",
+    "app/harness/baseline_policy.py": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+    "app/harness/dev_eval.py": "ddda42b94ad01bf2c63b563a16e5b51cd5e0c2a445bf6527a0d954dd7984f10a",
+    "app/harness/policy_worker.py": "c5a3171bbc2c7bd661639ae4f678286fef8dda75bb58248ecbca9cb7f5885375",
+    "app/harness/runner.py": "ebaa669d4c23137cb50cb656e361e7c22c6fc8aa9e40513d9471559d88ad7b70",
+    "app/harness/sopcc.py": "2272ff4cfe0231321afde43eda0b54e9a532dc0f99966c2e46445cedeab0cca1",
+    "requirements.txt": "1d4af681c1ad7863590ef9d9df65d871ba636f05699c481e3698caf4fbc958e7"
+  },
+  "normalized_mtime_epoch": 1700000000,
+  "schema": "bl044-sopcc-public-input-manifest-v1",
+  "selection": "public Dockerfile context only; are-grader-ctx excluded by the source .dockerignore",
+  "source_commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+  "source_repository": "https://github.com/bespokelabsai/AutoResearchExam"
+}

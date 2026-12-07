@@ -1,0 +1,74 @@
+{
+  "contract_sha256": "2683da2f64ac3cfc9088537648314c11cff2d0b1201571b0f6eb6410cea19973",
+  "discovered_tools": [
+    {
+      "description": "Submit the current deliverable for grading.\n\nSnapshots the deliverable directory right now (later edits do not affect this\nsubmission) and starts grading it on the public validation split. Returns at\nonce with a submission id. One submission is graded at a time: check `result`\nand submit again once the previous submission has its score. `note` is a short\ndescription of what changed.",
+      "inputSchema": {
+        "properties": {
+          "note": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "submit",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "description": "The current state of a submission: queued, grading, or graded with its\nvalidation score and grader output. Returns immediately.",
+      "inputSchema": {
+        "properties": {
+          "id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "name": "result",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    },
+    {
+      "description": "Submission count, whether one is being graded, the best validation score,\nand the time budget and time remaining.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "status",
+      "outputSchema": {
+        "additionalProperties": true,
+        "type": "object"
+      }
+    }
+  ],
+  "mcp_protocol_version": "2024-11-05",
+  "probe_scope": {
+    "model_called": false,
+    "operations": [
+      "initialize",
+      "tools/list",
+      "tools/call(status)"
+    ],
+    "private_verifier_enabled": false,
+    "result_called": false,
+    "submit_called": false
+  },
+  "public_endpoint": "http://grader:8000/mcp",
+  "schema_version": 1,
+  "server": {
+    "name": "are",
+    "version": "2.14.7"
+  },
+  "task_id": "sopcc-online-chance-constrained-policy",
+  "task_instruction_sha256": "6eeb6a3162149487c9ef7ab1607657dceaefec2ac3154432a1e2da520c65dc07",
+  "task_sha256": "b3f895a3e518fd6fb6c738fe663b7d95a2265d66373b9509431b34665861f071",
+  "task_version": "1.1.0"
+}
