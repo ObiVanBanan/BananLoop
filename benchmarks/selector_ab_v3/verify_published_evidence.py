@@ -193,7 +193,7 @@ def verify() -> dict[str, Any]:
         "runs": totals,
         "selector_arm_totals": arm_totals,
         "selector_pair_counts_llm_vs_deterministic": pair_counts,
-        "scope_warning": "These selector-mode outcomes are not the BL-006 ordinary-Codex-vs-BananLoop release benchmark.",
+        "scope_warning": "The BL-006 selector reproducibility experiment is separate from the broader, unaccepted Issue #64 ordinary-Codex-vs-BananLoop release benchmark.",
     }
 
 

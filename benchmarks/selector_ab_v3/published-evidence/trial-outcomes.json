@@ -1,6 +1,6 @@
 {
   "manifest_sha256": "828fc619bdf1c45e9ba70159a6a1717e7748fbe1cd6ba9397576ad02c14f54da",
-  "note": "These are paired outcomes for llm-vs-deterministic portfolio selector modes on the mini-matcher DEV fixture. They are not BL-006 ordinary-Codex-vs-BananLoop benchmark outcomes.",
+  "note": "These paired outcomes comprise the BL-006 selector reproducibility experiment on the mini-matcher DEV fixture under the owner-approved non-historical replacement path. They are not results for the separate, broader Issue #64 ordinary-Codex-vs-BananLoop release benchmark.",
   "schema": "bl006-selector-replacement-outcomes-v1",
   "trials": [
     {

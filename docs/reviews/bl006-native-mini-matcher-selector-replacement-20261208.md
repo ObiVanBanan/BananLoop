@@ -1,14 +1,14 @@
 # BL-006 runtime replacement: mini-matcher selector A/B record
 
 **Recorded:** 2026-12-08
-**Classification:** `REPLACEMENT RUNS COMPLETE; BL-006 BENCHMARK GATE NOT TESTED / INELIGIBLE`
+**Classification:** `BL-006 REPRODUCIBILITY EXPERIMENT COMPLETE UNDER OWNER-APPROVED NON-HISTORICAL REPLACEMENT`
 **No release, leaderboard, or BananLoop-vs-ordinary-Codex win is claimed.**
 
 ## Decision and scope check
 
-The two frozen native runs were executed and their receipts reconcile. They compare BananLoop's `llm` portfolio-selector mode with its `deterministic` portfolio-selector mode on one 16-case public mini-matcher DEV fixture. Both arms use the BananLoop campaign runner and Codex implementer; there is no ordinary iterative Codex control arm.
+The two frozen native runs were executed and their receipts reconcile against the same manifest and exact source SHA. They compare BananLoop's `llm` portfolio-selector mode with its `deterministic` portfolio-selector mode on one 16-case public mini-matcher DEV fixture. Both arms use the BananLoop campaign runner and Codex implementer; there is no ordinary iterative Codex control arm. This meets the narrow BL-006 card requirement for a reproducible selector experiment: two clean runs, identical pinned inputs/configuration, and pin-substitution rejection before real dispatch. The original `cd753c9` replay remains unavailable and is not claimed; the owner-authorized non-historical replacement and model-alias exception are recorded in the manifest.
 
-That is **not the BL-006 release benchmark criterion** documented in the repository's [benchmark evidence register](../BENCHMARK_STATUS.md) and [Issue #64](https://github.com/ObiVanBanan/BananLoop/issues/64). Issue #64 specifies three AutoResearchExam v1.1 tasks, ordinary iterative Codex as A and BananLoop as B, independent terminal HOLDOUT scores, and a cost-gated result (B must beat A on at least two of three tasks without spending more per task or in total). These runs have one different task, DEV-only feedback, no HOLDOUT, unequal selector-mode call counts, unknown provider tokens/cost, and no direct-Codex control. They therefore do not satisfy, estimate, or qualify that criterion.
+The separate, broader release benchmark in the repository's [benchmark evidence register](../BENCHMARK_STATUS.md) and [Issue #64](https://github.com/ObiVanBanan/BananLoop/issues/64) remains unaccepted and untested by these runs. Issue #64 specifies three AutoResearchExam v1.1 tasks, ordinary iterative Codex as A and BananLoop as B, independent terminal HOLDOUT scores, and a cost-gated result (B must beat A on at least two of three tasks without spending more per task or in total). These runs have one different task, DEV-only feedback, no HOLDOUT, unequal selector-mode call counts, unknown provider tokens/cost, and no direct-Codex control. They do not satisfy, estimate, or qualify Issue #64; that independent release question is outside BL-006's narrow selector-reproducibility criterion.
 
 The repository evidence register remains authoritative: the release benchmark is still blocked/ineligible. This report records a runtime and selector-mode experiment only.
 
@@ -81,7 +81,7 @@ Primary artifacts:
 - [Run 02 receipt](../../benchmarks/selector_ab_v3/published-evidence/run-02/run-receipt.json) — `62c41113b8470f0ac4e3d40022e20336df0feb3ef637492cd97004398d1e01c0`.
 - [Two-run summary](../../benchmarks/selector_ab_v3/published-evidence/two-run-summary.json) — `d0d3335ae48e0b213ddde47272b73a7b97175f4a3ce638f3ad70660bbdc098dd`.
 - [Invocation ledger](../../benchmarks/selector_ab_v3/published-evidence/codex-invocations.jsonl) — `8d560392a81cd93cb0d3d333a1867ba2160a936a53d9415ab321725f9bd8c800`.
-- [Receipt digest index](../../benchmarks/selector_ab_v3/published-evidence/receipt-index.json) — `05ea94221349d692bfc8383e1ef74d8ae7ded7c31cd2fe8e77904c83ed739213`.
+- [Receipt digest index](../../benchmarks/selector_ab_v3/published-evidence/receipt-index.json) — `7e66c3a534a8847da8e330940df9db21b64e3d7b0cfbf26c6c0077e94af11a13`.
 - [Machine-readable outcomes](../../benchmarks/selector_ab_v3/published-evidence/trial-outcomes.json) and [offline evidence verifier](../../benchmarks/selector_ab_v3/verify_published_evidence.py).
 - Each run folder contains ten `admission.json`, `receipt.json`, and sanitized `campaign-report.md` files, with exact per-file hashes in the receipt digest index. The locally retained full SQLite receipt paths and digests are indexed but the databases themselves are not published.
 - [Superseded pre-dispatch failure reconciliation](../../benchmarks/selector_ab_v3/published-evidence/attempt-001/reconciliation.json); it records zero calls and is separate from the completed runs.
@@ -143,4 +143,4 @@ printf '%s\n' 59056c8a4471a09e0eeb1b90f2962f2b5d6e45ca \
 
 ## Remaining limitations
 
-The selector-mode experiment is completed as a bounded runtime smoke, but it does not answer the ordinary-Codex-vs-BananLoop question or meet the Issue #64 BL-006 release gate. It has no ordinary iterative Codex control, no three-task AutoResearchExam split, no independent VALIDATION/HOLDOUT, no immutable model revision, no provider token/cost proof, no equal-cost comparison, and no target-host resource measurements. A valid BL-006 result still requires a separately authorized and preregistered benchmark meeting those conditions; this report does not authorize or start one.
+The BL-006 reproducibility experiment is complete under the owner's non-historical replacement and model-alias decisions. It does not answer the separate Issue #64 ordinary-Codex-vs-BananLoop release benchmark: no direct-Codex control, three-task AutoResearchExam split, independent VALIDATION/HOLDOUT, equal-cost comparison, or target-host resource measurements were part of this experiment. Model token usage and subscription-attributable cost remain UNKNOWN, and the immutable model revision remains unavailable (the owner accepted the disclosed alias limitation for BL-006). Issue #64 remains unaccepted; these receipts make no release-performance claim and do not authorize any additional run.
