@@ -1488,6 +1488,7 @@ def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, m
     assert report["failure_type"] == "ValueError"
     assert "invalid researcher reply" not in json.dumps(report)
     assert report["request_history"][0]["request_id"] == "resp_schema_rejected"
+    assert report.get("optimization_pivot", []) == []
 
     campaign_db = __import__("pathlib").Path(result["state_dir"]) / "campaign.sqlite3"
     conn = __import__("sqlite3").connect(campaign_db)
@@ -1497,6 +1498,8 @@ def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, m
         ).fetchone()[0] == 1
     finally:
         conn.close()
+    published = __import__("pathlib").Path(result["state_dir"]) / "rpdi05" / "published"
+    assert not published.exists() or not list(published.iterdir())
 
 
 @pytest.mark.parametrize("path", ["../outside.txt", ".env", "tests/evaluator.py", "/etc/passwd"])
