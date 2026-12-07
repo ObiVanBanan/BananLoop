@@ -49,3 +49,23 @@ At that same `e934adc` SHA, the independent workflows passed: [dashboard Chromiu
 ## Acceptance status
 
 This prepares a technical integration candidate; it does not close BL-046 or BL-011/012/013. Exact Linux/Windows GitHub CI is still required on the resulting branch SHA after the platform-specific skips. The remaining multi-epoch/stop-resume acceptance criteria and BL-004/006 dependency decisions remain open in their cards. No live/provider call was made: BL-013 explicitly prohibits one for this offline follow-up, and the historical `e417d8d` live result does not transfer to this candidate. PR #152 and the shared kanban board were not modified; BL-044 remains HOLD.
+
+## Offline multi-epoch resume proof · 2026-12-07
+
+The public `v2 run` → frozen Full Auto pivot path now has a deterministic three-epoch stop/resume regression in `tests/test_v2_pivot_resume.py::test_public_run_creates_and_uses_original_fresh_pivot_handoff`. It pauses after the third candidate is committed but before its DEV receipt. The first direct `v2 optimize --resume` persists exactly one third-candidate DEV receipt without a provider dispatch; the second resume dispatches one integration-verifier call, records PASS, reaches `ALL_NODES_COMPLETE`/`GOAL_MET`, and closes the original allocation. The two preceding candidates produce independent FAIL decisions. Assertions compare all three candidate snapshot IDs, unique evaluator receipt digests, original allocation/handoff lineage, cumulative budget deltas, and model-call counts to show no candidate, evaluator receipt, or model dispatch was duplicated.
+
+The test exposed a finalization defect: Full Auto completion was recognized only when `benchmark_integration_tier == "dev"`, even though the frozen authorization is the saga lineage and public protocols may use other tiers. `_mark_parent_campaign_complete` now branches on the `auto:<proposal digest>` decision plus absent owner approval, then validates the same frozen Full Auto proposal/saga authorization before allowing completion. It does not relax validation of proposal, campaign mode, child spec, allocation, or protocol handoff.
+
+RPDI-13 offline acceptance now includes three deterministic candidate epochs as well: candidate thresholds 98 and 99 fail, threshold 1 passes; optimizer and integration-verifier receipts have per-epoch unique request IDs. The child budget fixture covers three experiments, repeatability 2, all three evaluation tiers, and six model calls. This is a local synthetic runner/API test, not a provider/live acceptance.
+
+Commands run with live credentials and opt-in variables removed:
+
+```sh
+env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION -u BANANLOOP_LIVE_TRANSPORT_FAULT -u BANANLOOP_BROWSER_LIVE_E2E PYTHONPATH=tests/plugins:tests:src:. uv run --extra test pytest -p isolate_home -q tests/test_v2_pivot_resume.py tests/test_rpdi13_integrated_acceptance.py tests/test_v2_campaign_cli.py
+```
+
+Result: exit 0. The full command `env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u BANANLOOP_LIVE_INTEGRATED_OPTIMIZATION -u BANANLOOP_LIVE_TRANSPORT_FAULT -u BANANLOOP_BROWSER_LIVE_E2E PYTHONPATH=tests/plugins:tests:src:. uv run --extra test pytest -p isolate_home -q` reached 100% and exited 0. `uv run ruff check .` and `git diff --check` pass.
+
+The new pivot test is explicitly skipped on Windows because it requires the production trusted lease worker's crash-survivable Linux cgroup v2 process scope. The RPDI-13 `real-bwrap` parameter is also Linux-only because bubblewrap is the production evaluator isolation contract. These skips describe unavailable platform contracts; the runtime was not weakened. Windows CI still runs fake-transport control/queue tests that do not require those Linux process scopes, while Linux runs the skipped real-process cases.
+
+This provides offline workflow and exactly-once evidence only. No live/provider call was made under BL-013. The new source SHA needs exact-SHA PR #153 CI before this evidence can be called integrated; BL-046 remains open pending PR integration map/review and BL-011/012/013 owner acceptance. Do not close the card from this report.

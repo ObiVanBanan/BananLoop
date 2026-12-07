@@ -529,7 +529,6 @@ def _mark_parent_campaign_complete(result: dict[str, Any], *,
         if campaign is None or campaign["spec_hash"] != parent_ref.parent_spec_hash:
             raise V2OptimizationCLIError("parent campaign spec changed before finalization")
         if (parent_ref.pivot_decision_id == f"auto:{parent_ref.pivot_proposal_digest}"
-                and spec.benchmark_integration_tier == "dev"
                 and parent_ref.approval_request_id is None):
             parent_spec_json = conn.execute("SELECT spec_json FROM campaigns WHERE id=1").fetchone()[0]
             if json.loads(parent_spec_json).get("autonomy", {}).get("mode") != "FULL_AUTO":
