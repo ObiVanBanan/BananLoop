@@ -1209,8 +1209,8 @@ def parser() -> argparse.ArgumentParser:
     )
     v2_optimize.add_argument("--benchmark-time-only", action="store_true",
                              help="use benchmark-only 1000-step/call technical ceilings without an iteration cap")
-    v2_optimize.add_argument("--approve-up-to-calls", type=int, default=0,
-                             help="explicit consent to spend up to this many ChatGPT plan requests now")
+    v2_optimize.add_argument("--approve-up-to-calls", type=int,
+                             help="approve calls for this invocation; a Full Auto resume defaults to its saved remainder")
     v2_optimize.add_argument("--resume", action="store_true",
                              help="resume a durably paused Optimization campaign after this invocation is approved")
     v2_optimize.add_argument("--timeout-seconds", type=int, default=120)

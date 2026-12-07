@@ -698,7 +698,7 @@ def test_cli_optimize_is_a_separate_owner_approved_v2_route():
         "--write-path", "src/model.json",
     ])
     assert args.func is cmd_v2_optimize
-    assert args.approve_up_to_calls == 0
+    assert args.approve_up_to_calls is None
     assert args.max_steps == 8
 
 

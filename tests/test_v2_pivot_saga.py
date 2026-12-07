@@ -347,12 +347,12 @@ def test_approved_exploration_protocol_is_handed_off_to_immutable_optimization_c
         "status": _auto_child_pivot_status(result),
         "proposal_id": proposal.proposal_id, "proposal_digest": proposal.digest,
         "child_campaign_id": result["child_campaign_id"],
-        "child_spec_hash": result["child_spec_hash"],
+        "child_spec_hash": result["child_spec_hash"], "allocation_id": result["allocation_id"],
     }
     assert fresh_pivot["status"] == "BENCHMARK_AUTO_CHILD_CREATED"
     _record_current_run_pivot_handoffs(
         database=setup["parent_db"], campaign_id=setup["parent_id"],
-        attempt_id="attempt-fresh", request_id="request-fresh", pivots=[fresh_pivot],
+        attempt_id="attempt-fresh", request_id="request-fresh", pivots=[fresh_pivot], deadline_epoch=1234, approved_calls=2,
     )
     parent_conn = sqlite3.connect(setup["parent_db"])
     try:
@@ -425,7 +425,7 @@ def test_approved_exploration_protocol_is_handed_off_to_immutable_optimization_c
     assert replay_pivot["status"] == "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
     _record_current_run_pivot_handoffs(
         database=setup["parent_db"], campaign_id=setup["parent_id"],
-        attempt_id="attempt-replay", request_id="request-replay", pivots=[replay_pivot],
+        attempt_id="attempt-replay", request_id="request-replay", pivots=[replay_pivot], deadline_epoch=1234, approved_calls=2,
     )
     parent_conn = sqlite3.connect(setup["parent_db"])
     try:
@@ -888,7 +888,7 @@ def test_pivot_child_saga_reserves_before_create_and_resumes_once(tmp_path, cras
         assert pivot["status"] == "BENCHMARK_AUTO_CHILD_REPLAY_REQUIRES_DIRECT_RESUME"
         _record_current_run_pivot_handoffs(
             database=setup["parent_db"], campaign_id=setup["parent_id"],
-            attempt_id="attempt-recovery", request_id="request-recovery", pivots=[pivot],
+            attempt_id="attempt-recovery", request_id="request-recovery", pivots=[pivot], deadline_epoch=1234, approved_calls=2,
         )
         parent_conn = sqlite3.connect(setup["parent_db"])
         try:
