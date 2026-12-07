@@ -69,3 +69,14 @@ Result: exit 0. The full command `env -u OPENAI_API_KEY -u ANTHROPIC_API_KEY -u 
 The new pivot test is explicitly skipped on Windows because it requires the production trusted lease worker's crash-survivable Linux cgroup v2 process scope. The RPDI-13 `real-bwrap` parameter is also Linux-only because bubblewrap is the production evaluator isolation contract. These skips describe unavailable platform contracts; the runtime was not weakened. Windows CI still runs fake-transport control/queue tests that do not require those Linux process scopes, while Linux runs the skipped real-process cases.
 
 This provides offline workflow and exactly-once evidence only. No live/provider call was made under BL-013. The new source SHA needs exact-SHA PR #153 CI before this evidence can be called integrated; BL-046 remains open pending PR integration map/review and BL-011/012/013 owner acceptance. Do not close the card from this report.
+
+## Final SHA and CI · `b760ec76ff560a46793ac585f53d40d5be528ec7`
+
+The follow-up commit is pushed to Draft PR #153. All four requested CI workflows passed on this exact SHA:
+
+- [tests matrix 47807018873](https://github.com/ObiVanBanan/BananLoop/actions/runs/47807018873): Ubuntu Python 3.11/3.12/3.13 and Windows Python 3.12 PASS; Windows logged 1,578 passed, 77 skipped, 7 subtests passed. The added public pivot-resume test is skipped on Windows because trusted lease workers require Linux cgroup v2 process scopes; the RPDI-13 real-bwrap case is likewise Linux-only by contract. Fake transport, budget, queue-control and STOP/dispatch coverage remains active on Windows. The skipped cases execute on Linux.
+- [dashboard browser 47807018615](https://github.com/ObiVanBanan/BananLoop/actions/runs/47807018615) PASS.
+- [offline role matrix 47807130778](https://github.com/ObiVanBanan/BananLoop/actions/runs/47807130778) PASS.
+- [critical rule mutation smoke 47807136417](https://github.com/ObiVanBanan/BananLoop/actions/runs/47807136417) PASS.
+
+This completes exact-SHA offline CI and the requested offline multi-epoch proof. PR #153 stays Draft and BL-046 stays «В работе»: BL-013's live/provider gate and remaining BL-011/012/013/BL-004/006 review/owner decisions are not inferred from offline tests. No live call was made and the card was not closed.
