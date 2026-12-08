@@ -105,7 +105,8 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                                python_binary: str, trust_policy_path: Path | None,
                                state_root: Path, result_root: Path,
                                archive_root: Path,
-                               authorization_path: Path | None = None) -> dict[str, Any]:
+                               authorization_path: Path | None = None,
+                               batch_index: int | None = None) -> dict[str, Any]:
     """Return the non-secret, exact launch inputs to be approved and hashed."""
     raw_paths = (Path(manifest_path), Path(preflight_path), Path(candidate_checkout),
                  Path(runtime_root), Path(harbor_binary),
@@ -128,6 +129,8 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                "--state-root", str(state_root), "--result-root", str(result_root),
                "--archive-root", str(archive_root), "--codex-binary", codex_binary,
                "--harbor-binary", str(harbor_binary)]
+    if batch_index is not None:
+        command.extend(("--batch-index", str(batch_index)))
     if trust_policy_path is not None:
         command.extend(["--trust-policy", str(trust_policy_path)])
     return {
@@ -271,7 +274,8 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
                                     receipt_path: Path, expires_at: str,
                                     confirmation: str,
                                     reviewed_subject_sha256: str,
-                                    now: datetime | None = None) -> dict[str, Any]:
+                                    now: datetime | None = None,
+                                    batch_index: int | None = None) -> dict[str, Any]:
     """Record an explicit local interactive approval; this is not an identity signature."""
     _require_local_confirmation_platform()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}", launch_id):
@@ -293,8 +297,12 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
                            text=True).stdout.strip()
     if head != manifest["candidate_source_sha"] or dirty:
         raise SeriesAdmissionError("candidate source differs from manifest or checkout is dirty")
-    if Path(result_root).exists() or Path(archive_root).exists():
-        raise SeriesAdmissionError("approved result/archive roots must be new")
+    if batch_index is None:
+        if Path(result_root).exists() or Path(archive_root).exists():
+            raise SeriesAdmissionError("approved result/archive roots must be new")
+    else:
+        _validate_batch_resume_roots(manifest=manifest, batch_index=batch_index,
+                                     result_root=Path(result_root), archive_root=Path(archive_root))
     target = Path(receipt_path)
     request_path = target.with_name("authorization-request.json")
     if (target.is_symlink() or target.exists() or request_path.is_symlink()
@@ -317,13 +325,9 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
         python_binary=python_binary, trust_policy_path=None,
         state_root=state_root, result_root=result_root, archive_root=archive_root,
         authorization_path=receipt_path,
+        batch_index=batch_index,
     )
-    execution_policy = {
-        "arm_count": 24, "seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
-        "paid_api": False, "provider_fallback": False, "hard_call_or_iteration_cap": False,
-        "scoring": "after_all_24_arms_terminal_and_frozen",
-        "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED",
-    }
+    execution_policy = batch_execution_policy(manifest, batch_index)
     subject = {
         "manifest_sha256": manifest["manifest_sha256"],
         "preflight_sha256": sha256_file(Path(preflight_path)),
@@ -386,7 +390,8 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
                                     request_path: Path,
                                     authorization_path: Path,
                                     now: datetime | None = None,
-                                    after_admission: bool = False) -> dict[str, Any]:
+                                    after_admission: bool = False,
+                                    batch_index: int | None = None) -> dict[str, Any]:
     """Verify exact local approval bindings; the local audit is forgeable by local code/users."""
     _require_local_confirmation_platform()
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -404,6 +409,13 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
                            text=True).stdout.strip()
     if head != manifest["candidate_source_sha"] or dirty:
         raise SeriesAdmissionError("candidate source differs from manifest or checkout is dirty")
+    if batch_index is None:
+        if not after_admission and (Path(result_root).exists() or Path(archive_root).exists()):
+            raise SeriesAdmissionError("approved result/archive roots must be new")
+    else:
+        _validate_batch_resume_roots(manifest=manifest, batch_index=batch_index,
+                                     result_root=Path(result_root), archive_root=Path(archive_root),
+                                     after_admission=after_admission)
     configuration = build_launch_configuration(
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=candidate_checkout, runtime_root=runtime_root,
@@ -411,13 +423,9 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
         python_binary=python_binary, trust_policy_path=None,
         state_root=state_root, result_root=result_root, archive_root=archive_root,
         authorization_path=authorization_path,
+        batch_index=batch_index,
     )
-    policy = {
-        "arm_count": 24, "seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
-        "paid_api": False, "provider_fallback": False, "hard_call_or_iteration_cap": False,
-        "scoring": "after_all_24_arms_terminal_and_frozen",
-        "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED",
-    }
+    policy = batch_execution_policy(manifest, batch_index)
     subject = receipt.get("subject")
     if not isinstance(subject, dict):
         raise SeriesAdmissionError("local owner confirmation has no subject")
@@ -555,6 +563,88 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
         arms.extend(f"{task_id}--{item['system']}" for item in pair_arms)
     if set(ids) != set(TASK_IDS) or len(set(ids)) != EXPECTED_TASK_COUNT or len(arms) != 24:
         raise SeriesAdmissionError("manifest task set or arm count differs from the curated 12x2 protocol")
+    plan = manifest.get("dispatch_plan")
+    if plan is not None:
+        ordered = [f"{pair['task']['task_id']}--{arm['system']}"
+                   for pair in entries for arm in pair["arms"]]
+        batches = [item.get("arm_ids") for item in plan.get("batches", [])
+                   if isinstance(item, dict)] if isinstance(plan, dict) else []
+        expected_batches = [ordered[index:index + 3] for index in range(0, 24, 3)]
+        if (not isinstance(plan, dict)
+                or plan.get("schema") != "bananloop-autonomous-v01-24-arm-batch-plan-v1"
+                or plan.get("batch_size") != 3 or plan.get("batch_count") != 8
+                or plan.get("ordered_arm_ids") != ordered or batches != expected_batches
+                or plan.get("unlaunched_status") != "NOT_LAUNCHED"
+                or plan.get("scoring_barrier") != "after_all_24_terminal_results_and_global_freeze"):
+            raise SeriesAdmissionError("manifest dispatch plan is not a fixed ordered 8x3 partition")
+
+
+def batch_execution_policy(manifest: dict[str, Any], batch_index: int | None) -> dict[str, Any]:
+    """Return the immutable authorization scope for the whole run or one 3-arm batch."""
+    base = {"seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
+            "paid_api": False, "provider_fallback": False,
+            "hard_call_or_iteration_cap": False,
+            "scoring": "after_all_24_arms_terminal_and_frozen",
+            "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED"}
+    if batch_index is None:
+        return {**base, "arm_count": 24}
+    plan = manifest.get("dispatch_plan")
+    if (isinstance(batch_index, bool) or not isinstance(batch_index, int)
+            or not isinstance(plan, dict) or not 1 <= batch_index <= 8):
+        raise SeriesAdmissionError("batch authorization requires a valid manifest batch index 1..8")
+    _validate_manifest(manifest)
+    return {**base, "arm_count": 3, "scope": "SERIES_BATCH",
+            "batch_index": batch_index, "batch_count": 8,
+            "arm_ids": plan["batches"][batch_index - 1]["arm_ids"]}
+
+
+def _validate_batch_resume_roots(*, manifest: dict[str, Any], batch_index: int,
+                                 result_root: Path, archive_root: Path,
+                                 after_admission: bool = False) -> None:
+    """Allow continuation only from a prior batch with byte-verified terminal receipts."""
+    if batch_index == 1:
+        if not after_admission and any(path.exists() or path.is_symlink()
+                                       for path in (result_root, archive_root)):
+            raise SeriesAdmissionError("first batch output roots must be new")
+        return
+    if (result_root.is_symlink() or not result_root.is_dir()
+            or archive_root.is_symlink() or not archive_root.is_dir()):
+        raise SeriesAdmissionError("later batches require the existing frozen series roots")
+    state_path = result_root / "series-state.json"
+    saved_manifest = result_root / "experiment-manifest.json"
+    if (state_path.is_symlink() or saved_manifest.is_symlink()
+            or not state_path.is_file() or not saved_manifest.is_file()):
+        raise SeriesAdmissionError("later batch requires durable series state and manifest")
+    # Compare parsed content as well as the embedded digest validated above.
+    if json.loads(saved_manifest.read_text(encoding="utf-8")) != manifest:
+        raise SeriesAdmissionError("saved series manifest differs from the newly approved manifest")
+    state = _read_object(state_path, "series state")
+    if (state.get("schema") != "bananloop-autonomous-v01-batched-series-state-v1"
+            or state.get("manifest_sha256") != manifest["manifest_sha256"]
+            or not isinstance(state.get("arms"), dict)):
+        raise SeriesAdmissionError("later batch series state does not match the manifest")
+    plan = manifest["dispatch_plan"]["ordered_arm_ids"]
+    selected = set(manifest["dispatch_plan"]["batches"][batch_index - 1]["arm_ids"])
+    prior = set(plan[:(batch_index - 1) * 3])
+    for arm_id in plan:
+        entry = state["arms"].get(arm_id)
+        if not isinstance(entry, dict):
+            raise SeriesAdmissionError(f"series state lacks arm receipt state: {arm_id}")
+        status = entry.get("status")
+        if arm_id in prior:
+            receipt = result_root / arm_id / "result.json"
+            if (not isinstance(status, str) or status in {
+                    "NOT_LAUNCHED", "STARTED", "UNKNOWN", "INTERRUPTED_UNKNOWN",
+                    "DISPATCH_UNKNOWN", "STOPPED_UNKNOWN", "INDETERMINATE"}
+                    or receipt.is_symlink() or not receipt.is_file()
+                    or sha256_file(receipt) != entry.get("result_sha256")):
+                raise SeriesAdmissionError("previous batch is incomplete, unknown, or its receipt changed")
+        elif arm_id in selected and not after_admission:
+            if status != "NOT_LAUNCHED" or (result_root / arm_id).exists():
+                raise SeriesAdmissionError("selected batch arm was already launched; replay is forbidden")
+        elif arm_id not in selected and not after_admission:
+            if status != "NOT_LAUNCHED":
+                raise SeriesAdmissionError("unapproved future batch contains a launched arm")
 
 
 def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
@@ -564,6 +654,7 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
                                trust_policy_path: Path | None, state_root: Path,
                                result_root: Path, archive_root: Path,
                                now: datetime | None = None,
+                               batch_index: int | None = None,
                                _after_admission: bool = False) -> dict[str, Any]:
     """Verify signature and bindings; only initial admission needs fresh preflight.
 
@@ -594,8 +685,10 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
             state_root=state_root, result_root=result_root, archive_root=archive_root,
             request_path=Path(authorization_path).with_name("authorization-request.json"),
             authorization_path=Path(authorization_path),
-            now=now, after_admission=_after_admission,
+            now=now, after_admission=_after_admission, batch_index=batch_index,
         )
+    if batch_index is not None:
+        raise SeriesAdmissionError("batch-specific production currently requires its own local interactive receipt")
     if trust_policy_path is None:
         raise SeriesAdmissionError("signed owner receipt requires a protected trust policy")
     try:
@@ -689,7 +782,8 @@ def revalidate_consumed_owner_authorization(*, manifest_path: Path, preflight_pa
                                             python_binary: str, authorization_path: Path,
                                             trust_policy_path: Path | None, state_root: Path,
                                             result_root: Path, archive_root: Path,
-                                            now: datetime | None = None) -> dict[str, Any]:
+                                            now: datetime | None = None,
+                                            batch_index: int | None = None) -> dict[str, Any]:
     """Recheck a consumed launch without restarting the preflight freshness window."""
     return verify_owner_authorization(
         manifest_path=manifest_path, preflight_path=preflight_path,
@@ -698,7 +792,7 @@ def revalidate_consumed_owner_authorization(*, manifest_path: Path, preflight_pa
         python_binary=python_binary, authorization_path=authorization_path,
         trust_policy_path=trust_policy_path, state_root=state_root,
         result_root=result_root, archive_root=archive_root, now=now,
-        _after_admission=True,
+        batch_index=batch_index, _after_admission=True,
     )
 
 

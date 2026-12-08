@@ -150,6 +150,24 @@ def _freeze_file_map(result_root: Path) -> dict[str, dict[str, Any]]:
     return frozen
 
 
+def _freeze_arm_file_map(result_root: Path, arm_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Freeze completed files for a partial batch without implying a global freeze."""
+    frozen: dict[str, dict[str, Any]] = {}
+    for arm_id in arm_ids:
+        root = result_root / arm_id
+        if root.is_symlink() or not root.is_dir():
+            raise ValueError(f"batch freeze arm root is missing or unsafe: {arm_id}")
+        for path in sorted(root.rglob("*")):
+            if path.is_symlink():
+                raise ValueError(f"arm contains symlink at batch freeze: {path.relative_to(result_root)}")
+            if path.is_file():
+                relative = path.relative_to(result_root).as_posix()
+                raw = path.read_bytes()
+                frozen[relative] = {"sha256": hashlib.sha256(raw).hexdigest(),
+                                    "size_bytes": len(raw)}
+    return frozen
+
+
 def _archive_matches_freeze(root: Path, frozen: dict[str, dict[str, Any]]) -> bool:
     if not verify_archive_index(root):
         return False
@@ -166,7 +184,8 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
                         model: str, reasoning: str, manifest_path: Path,
                         preflight_path: Path, authorization_path: Path,
                         trust_policy_path: Path | None, result_root: Path,
-                        archive_root: Path, clock: Callable[[], float] = time.time):
+                        archive_root: Path, clock: Callable[[], float] = time.time,
+                        batch_index: int | None = None):
     """Build the production callback around the existing supervised launchers."""
     from .arm_watchdog import ArmDeadline
     from .full_arm_launch import launch_full_arm
@@ -188,6 +207,7 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
             trust_policy_path=trust_policy_path, state_root=state_root,
             result_root=result_root, archive_root=archive_root,
             now=datetime.fromtimestamp(clock(), timezone.utc),
+            batch_index=batch_index,
         )
         consumed_path = Path(state_root) / f"{admitted['launch_id']}.json"
         if consumed_path.is_symlink() or not consumed_path.is_file():
@@ -308,11 +328,14 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                            codex_binary: str, harbor_binary: Path, python_binary: str,
                            state_root: Path, result_root: Path, archive_root: Path,
                            authorization_mode: str = "signed-ed25519",
+                           batch_index: int | None = None,
                            input_fn: Callable[[str], str] = input,
                            output_fn: Callable[[str], None] = print) -> dict[str, Any]:
     manifest = _read_manifest(manifest_path)
     if authorization_mode not in {"signed-ed25519", "local-interactive"}:
         raise SeriesAdmissionError("authorization mode must be explicitly signed-ed25519 or local-interactive")
+    if batch_index is not None and authorization_mode != "local-interactive":
+        raise SeriesAdmissionError("batch dispatch requires a batch-specific local interactive confirmation")
     if authorization_mode == "local-interactive":
         if trust_policy_path is not None:
             raise SeriesAdmissionError("local-interactive mode does not accept a signed trust policy")
@@ -321,7 +344,7 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
             raise SeriesAdmissionError("local owner approval requires an interactive terminal")
         from datetime import timedelta
         from .series_authorization import (
-            _valid_ready_preflight, build_launch_configuration,
+            _valid_ready_preflight, batch_execution_policy, build_launch_configuration,
             create_local_owner_confirmation, sha256_file,
         )
         from .runner import canonical_sha
@@ -339,12 +362,9 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
             python_binary=python_binary, trust_policy_path=None,
             state_root=state_root, result_root=result_root, archive_root=archive_root,
             authorization_path=authorization_path,
+            batch_index=batch_index,
         )
-        policy = {"arm_count": 24, "seconds_per_arm": ARM_SECONDS,
-                  "usage_policy": "OBSERVE_ONLY", "paid_api": False,
-                  "provider_fallback": False, "hard_call_or_iteration_cap": False,
-                  "scoring": "after_all_24_arms_terminal_and_frozen",
-                  "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED"}
+        policy = batch_execution_policy(manifest, batch_index)
         subject = {"manifest_sha256": manifest["manifest_sha256"],
                    "preflight_sha256": sha256_file(Path(preflight_path)),
                    "source_commit": manifest["candidate_source_sha"],
@@ -367,7 +387,7 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
             python_binary=python_binary, launch_id=launch_id,
             state_root=state_root, result_root=result_root, archive_root=archive_root,
             receipt_path=authorization_path, expires_at=expires_at, confirmation=typed,
-            reviewed_subject_sha256=reviewed_subject_sha256,
+            reviewed_subject_sha256=reviewed_subject_sha256, batch_index=batch_index,
         )
     elif trust_policy_path is None:
         raise SeriesAdmissionError("signed-ed25519 mode requires --trust-policy; no local fallback is allowed")
@@ -379,17 +399,19 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
         reasoning=manifest["reasoning"], manifest_path=manifest_path,
         preflight_path=preflight_path, authorization_path=authorization_path,
         trust_policy_path=trust_policy_path, result_root=result_root,
-        archive_root=archive_root,
+        archive_root=archive_root, batch_index=batch_index,
     )
     scorer = public_dev_scorer(manifest=manifest, runtime_root=runtime_root)
-    return run_authorized_series(
+    series_runner = run_authorized_series if batch_index is None else run_authorized_batch
+    run_kwargs = {"batch_index": batch_index} if batch_index is not None else {}
+    return series_runner(
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=candidate_checkout, runtime_root=runtime_root,
         authorization_path=authorization_path, trust_policy_path=trust_policy_path,
         codex_binary=codex_binary, harbor_binary=harbor_binary,
         python_binary=python_binary, state_root=state_root,
         result_root=result_root, archive_root=archive_root,
-        dispatch_arm=dispatch, scorer=scorer,
+        dispatch_arm=dispatch, scorer=scorer, **run_kwargs,
     )
 
 
@@ -607,4 +629,294 @@ def run_authorized_series(*, manifest_path: Path, preflight_path: Path,
         raise ValueError("archive integrity failed after scoring reindex")
     return {"status": "ARCHIVED_AND_SCORED", "terminal_arms": 24,
             "archive": str(archive_root), "scores": scores,
+            "archive_index_sha256": hashlib.sha256((archive_root / "SHA256SUMS.json").read_bytes()).hexdigest()}
+
+
+def _copy_batch_arm_to_archive(source: Path, target: Path) -> None:
+    secret_pattern = __import__("re").compile(
+        rb"(?:sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|"
+        rb"(?i:OPENAI_API_KEY|AZURE_OPENAI_API_KEY|ANTHROPIC_API_KEY)\s*[:=]\s*\S+|"
+        rb"(?i:authorization\s*:\s*bearer\s+)\S+)"
+    )
+    if source.is_symlink() or not source.is_dir() or target.exists() or target.is_symlink():
+        raise SeriesAdmissionError("batch archive arm source/destination is unsafe or already exists")
+    target.mkdir(mode=0o700)
+    for path in source.rglob("*"):
+        relative = path.relative_to(source)
+        if path.is_symlink():
+            raise SeriesAdmissionError(f"batch arm contains a symlink: {relative}")
+        if not path.is_file():
+            continue
+        if any(part == ".git" or part.lower().startswith((".env", "secret", "credential"))
+               for part in relative.parts):
+            raise SeriesAdmissionError(f"sensitive batch artifact path refused: {relative}")
+        content = path.read_bytes()
+        if secret_pattern.search(content):
+            raise SeriesAdmissionError(f"credential-like content refused from batch archive: {relative}")
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with destination.open("xb") as stream:
+            stream.write(content)
+        os.chmod(destination, 0o600)
+
+
+def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
+                         candidate_checkout: Path, runtime_root: Path,
+                         authorization_path: Path, trust_policy_path: Path | None,
+                         codex_binary: str, harbor_binary: Path, python_binary: str,
+                         state_root: Path, result_root: Path, archive_root: Path,
+                         dispatch_arm: Callable[[dict[str, Any], str, Path, float, UsageLedger,
+                                                 Path, Path, Path], dict[str, Any]],
+                         scorer: Callable[[str, Mapping[str, bytes]], int | float],
+                         batch_index: int,
+                         clock: Callable[[], float] = time.time) -> dict[str, Any]:
+    """Run one approved 3-arm slice, archive it, and defer all scoring to the 24-arm freeze."""
+    from .series_authorization import _validate_batch_resume_roots
+
+    manifest_path, preflight_path = Path(manifest_path), Path(preflight_path)
+    manifest = _read_manifest(manifest_path)
+    plan = manifest.get("dispatch_plan")
+    if not isinstance(plan, dict) or not 1 <= batch_index <= 8:
+        raise SeriesAdmissionError("batch execution requires a manifest with eight fixed 3-arm batches")
+    selected_ids = list(plan["batches"][batch_index - 1]["arm_ids"])
+    arm_lookup = {
+        f"{pair['task']['task_id']}--{arm['system']}": (pair["task"], arm)
+        for pair in manifest["tasks"] for arm in pair["arms"]
+    }
+    if len(selected_ids) != 3 or any(arm_id not in arm_lookup for arm_id in selected_ids):
+        raise SeriesAdmissionError("approved batch is not exactly three manifest arms")
+    admitted = verify_owner_authorization(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+        codex_binary=codex_binary, harbor_binary=harbor_binary,
+        python_binary=python_binary, authorization_path=authorization_path,
+        trust_policy_path=trust_policy_path, state_root=state_root,
+        result_root=result_root, archive_root=archive_root,
+        now=datetime.fromtimestamp(clock(), timezone.utc), batch_index=batch_index,
+    )
+    if _read_manifest(manifest_path) != manifest or sha256_file(preflight_path) != admitted["preflight_sha256"]:
+        raise SeriesAdmissionError("approved batch manifest or fresh preflight changed before dispatch")
+    _validate_batch_resume_roots(manifest=manifest, batch_index=batch_index,
+                                 result_root=result_root, archive_root=archive_root)
+    if batch_index > 1:
+        if not verify_archive_index(archive_root):
+            raise SeriesAdmissionError("previous batch archive index failed verification")
+        archived_manifest = _read_object(archive_root / "experiment-manifest.json", "archived manifest")
+        if archived_manifest != manifest:
+            raise SeriesAdmissionError("previous batch archive is bound to another manifest")
+        for arm_id in plan["ordered_arm_ids"][:(batch_index - 1) * 3]:
+            archived = archive_root / arm_id
+            original = result_root / arm_id
+            if (archived.is_symlink() or not archived.is_dir()
+                    or original.is_symlink() or not original.is_dir()):
+                raise SeriesAdmissionError("previous batch archive is missing a frozen arm")
+            archived_files = {p.relative_to(archived).as_posix(): sha256_file(p)
+                              for p in archived.rglob("*") if p.is_file() and not p.is_symlink()}
+            original_files = {p.relative_to(original).as_posix(): sha256_file(p)
+                              for p in original.rglob("*") if p.is_file() and not p.is_symlink()}
+            if archived_files != original_files:
+                raise SeriesAdmissionError("previous batch archived arm differs from frozen result bytes")
+    consume_launch_id(admitted=admitted, state_root=state_root)
+    if batch_index == 1:
+        result_root.mkdir(parents=True, mode=0o700)
+        archive_root.mkdir(parents=True, mode=0o700)
+        _atomic_json(result_root / "experiment-manifest.json", manifest, replace=False)
+        arms_state = {arm_id: {"status": "NOT_LAUNCHED", "reason": "BATCH_NOT_REQUESTED"}
+                      for arm_id in plan["ordered_arm_ids"]}
+        state = {"schema": "bananloop-autonomous-v01-batched-series-state-v1",
+                 "manifest_sha256": manifest["manifest_sha256"], "batch_size": 3,
+                 "batch_count": 8, "arms": arms_state, "completed_batches": []}
+        _atomic_json(result_root / "series-state.json", state, replace=False)
+        clone_root = result_root / "candidate-checkout"
+        clone = subprocess.run(["git", "clone", "--no-hardlinks", "--no-checkout", "--quiet",
+                                str(Path(candidate_checkout).resolve(strict=True)), str(clone_root)],
+                               capture_output=True, check=False)
+        if clone.returncode != 0:
+            raise SeriesAdmissionError("could not create isolated candidate checkout snapshot")
+        checkout = subprocess.run(["git", "-C", str(clone_root), "checkout", "--detach", "--quiet",
+                                   manifest["candidate_source_sha"]], capture_output=True, check=False)
+        if checkout.returncode != 0:
+            raise SeriesAdmissionError("candidate snapshot does not contain approved commit")
+        head = subprocess.run(["git", "-C", str(clone_root), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(clone_root), "status", "--porcelain",
+                                "--untracked-files=all"], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        if head != manifest["candidate_source_sha"] or dirty:
+            raise SeriesAdmissionError("candidate snapshot is not the exact clean approved source")
+        approved_inputs = result_root / "approved-inputs"
+        approved_inputs.mkdir(mode=0o700)
+        (approved_inputs / "experiment-manifest.json").write_bytes(manifest_path.read_bytes())
+        os.chmod(approved_inputs / "experiment-manifest.json", 0o400)
+    else:
+        state = _read_object(result_root / "series-state.json", "series state")
+        clone_root = result_root / "candidate-checkout"
+        head = subprocess.run(["git", "-C", str(clone_root), "rev-parse", "--verify", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(clone_root), "status", "--porcelain",
+                                "--untracked-files=all"], capture_output=True, text=True,
+                               check=True).stdout.strip()
+        if head != manifest["candidate_source_sha"] or dirty:
+            raise SeriesAdmissionError("saved candidate snapshot changed between batches")
+    usage = UsageLedger(result_root / "observed-usage.sqlite3")
+    batch_name = f"batch-{batch_index:02d}"
+    batch_root = result_root / "batches" / batch_name
+    if batch_root.exists() or batch_root.is_symlink():
+        raise SeriesAdmissionError("batch attempt already exists; replay is forbidden")
+    batch_root.mkdir(parents=True, mode=0o700)
+    (batch_root / "approved-inputs").mkdir(mode=0o700)
+    (batch_root / "approved-inputs" / "preflight.json").write_bytes(preflight_path.read_bytes())
+    os.chmod(batch_root / "approved-inputs" / "preflight.json", 0o400)
+    batch_admission = {**admitted, "batch_index": batch_index,
+                       "arm_ids": selected_ids,
+                       "preflight_sha256": sha256_file(preflight_path)}
+    _atomic_json(batch_root / "admission.json", batch_admission, replace=False)
+    _atomic_json(batch_root / "authorization-request.json",
+                 _read_object(Path(authorization_path).with_name("authorization-request.json"),
+                              "batch authorization request"), replace=False)
+    _atomic_json(batch_root / "owner-receipt.json", _read_object(Path(authorization_path),
+                                                                   "batch owner receipt"), replace=False)
+    _atomic_json(batch_root / "manifest.json", manifest, replace=False)
+    (archive_root / "authorizations").mkdir(mode=0o700, exist_ok=True)
+    (archive_root / "batches").mkdir(mode=0o700, exist_ok=True)
+    records: list[dict[str, Any]] = []
+    stop_reason: str | None = None
+    for arm_id in selected_ids:
+        task, arm = arm_lookup[arm_id]
+        system = arm["system"]
+        arm_root = result_root / arm_id
+        if state["arms"][arm_id]["status"] != "NOT_LAUNCHED" or arm_root.exists():
+            raise SeriesAdmissionError("approved batch arm already has a launch state; replay is forbidden")
+        arm_root.mkdir(mode=0o700)
+        state["arms"][arm_id] = {"status": "STARTED", "batch_index": batch_index,
+                                  "started_at": datetime.fromtimestamp(clock(), timezone.utc).isoformat()}
+        _atomic_json(arm_root / "started.json", {"arm_id": arm_id, "task_id": task["task_id"],
+                    "system": system, "status": "STARTED", "manifest_sha256": manifest["manifest_sha256"],
+                    "batch_index": batch_index, "deadline_seconds": ARM_SECONDS}, replace=False)
+        _atomic_json(result_root / "series-state.json", state)
+        try:
+            current = revalidate_consumed_owner_authorization(
+                manifest_path=manifest_path, preflight_path=preflight_path,
+                candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+                codex_binary=codex_binary, harbor_binary=harbor_binary,
+                python_binary=python_binary, authorization_path=authorization_path,
+                trust_policy_path=trust_policy_path, state_root=state_root,
+                result_root=result_root, archive_root=archive_root,
+                now=datetime.fromtimestamp(clock(), timezone.utc), batch_index=batch_index,
+            )
+            if current != admitted:
+                raise SeriesAdmissionError("batch launcher admission changed after initial verification")
+            result = dispatch_arm(task, system, arm_root, clock() + ARM_SECONDS, usage,
+                                  clone_root, manifest_path, preflight_path)
+            if not _terminal(result):
+                result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": "NONTERMINAL_OR_MALFORMED_RESULT"}
+        except BaseException as exc:
+            result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": type(exc).__name__,
+                      "usage_unknown": True}
+            stop_reason = type(exc).__name__
+        result_record = {"arm_id": arm_id, "task_id": task["task_id"], "system": system,
+                         "result": result}
+        _atomic_json(arm_root / "result.json", result_record)
+        digest = sha256_file(arm_root / "result.json")
+        state["arms"][arm_id] = {"status": result["status"], "batch_index": batch_index,
+                                  "result_sha256": digest,
+                                  "usage": result.get("usage"),
+                                  "usage_unknown": result.get("usage_unknown", "UNKNOWN"),
+                                  **({"failure_reason": result.get("failure_reason")}
+                                     if result.get("failure_reason") else {})}
+        _atomic_json(result_root / "series-state.json", state)
+        records.append(result_record)
+        if result["status"] in UNKNOWN_ARM_STATUSES:
+            stop_reason = result["status"]
+        if stop_reason:
+            break
+    for arm_id in selected_ids:
+        if state["arms"][arm_id]["status"] == "NOT_LAUNCHED":
+            state["arms"][arm_id]["reason"] = stop_reason or "STOPPED_BEFORE_LAUNCH"
+    all_terminal = all(state["arms"][arm_id]["status"] not in {"NOT_LAUNCHED", "STARTED"}
+                       for arm_id in plan["ordered_arm_ids"])
+    batch_receipt = {"schema": "bananloop-autonomous-v01-batch-dispatch-v1",
+                     "manifest_sha256": manifest["manifest_sha256"],
+                     "batch_index": batch_index, "batch_count": 8,
+                     "planned_arms": selected_ids,
+                     "dispatched_arms": len(records),
+                     "batch_terminal": len(records) == 3 and not stop_reason,
+                     "status": "BATCH_COMPLETE_PENDING_SERIES" if len(records) == 3 and not stop_reason
+                               else "STOPPED_UNKNOWN",
+                     "scoring_started": False,
+                     "usage": usage.summary(),
+                     "remaining_not_launched": [arm for arm in plan["ordered_arm_ids"]
+                                                 if state["arms"][arm]["status"] == "NOT_LAUNCHED"]}
+    state["completed_batches"].append(batch_index) if batch_receipt["batch_terminal"] else None
+    _atomic_json(result_root / "series-state.json", state)
+    batch_receipt["batch_freeze"] = {
+        arm: {"result_sha256": state["arms"][arm].get("result_sha256"),
+              "status": state["arms"][arm]["status"]}
+        for arm in selected_ids
+    }
+    _atomic_json(batch_root / "dispatch-receipt.json", batch_receipt, replace=False)
+    frozen_batch_files = _freeze_arm_file_map(result_root, [record["arm_id"] for record in records])
+    _atomic_json(batch_root / "freeze.json", {"schema": "bananloop-autonomous-v01-batch-freeze-v1",
+                 "manifest_sha256": manifest["manifest_sha256"], "batch_index": batch_index,
+                 "arm_count": len(records), "frozen_files": frozen_batch_files,
+                 "scoring_started": False}, replace=False)
+    for record in records:
+        _copy_batch_arm_to_archive(result_root / record["arm_id"], archive_root / record["arm_id"])
+    archive_batch = archive_root / "batches" / batch_name
+    archive_batch.mkdir(mode=0o700)
+    for source in sorted(batch_root.iterdir()):
+        if source.is_dir():
+            continue
+        destination = archive_batch / source.name
+        with destination.open("xb") as stream:
+            stream.write(source.read_bytes())
+        os.chmod(destination, 0o600)
+    auth_archive = archive_root / "authorizations" / batch_name
+    auth_archive.mkdir(mode=0o700)
+    for name in ("owner-receipt.json", "authorization-request.json"):
+        source = batch_root / name
+        with (auth_archive / name).open("xb") as stream:
+            stream.write(source.read_bytes())
+        os.chmod(auth_archive / name, 0o600)
+    _atomic_json(archive_root / "experiment-manifest.json", manifest)
+    _atomic_json(archive_root / "series-state.json", state)
+    _atomic_json(archive_root / "dispatch-receipt.json", batch_receipt)
+    if len(state["completed_batches"]) == 8 and all_terminal:
+        result_hashes = {arm: sha256_file(result_root / arm / "result.json")
+                         for arm in plan["ordered_arm_ids"]}
+        frozen_files = _freeze_file_map(result_root)
+        global_freeze = {"schema": "bananloop-autonomous-v01-global-freeze-v1",
+                         "manifest_sha256": manifest["manifest_sha256"], "arm_count": 24,
+                         "result_sha256": result_hashes, "frozen_arm_files": frozen_files,
+                         "scoring_started": False}
+        _atomic_json(result_root / "global-freeze.json", global_freeze, replace=False)
+        _atomic_json(archive_root / "global-freeze.json", global_freeze)
+        summary = {"status": "ARCHIVED_24_ARMS", "arm_count": 24,
+                   "task_count": EXPECTED_TASK_COUNT, "results": [
+                       json.loads((result_root / arm / "result.json").read_text())
+                       for arm in plan["ordered_arm_ids"]],
+                   "usage": usage.summary(), "ai_judge_calls": 0}
+        _atomic_json(archive_root / "summary.json", summary)
+        _index_archive(archive_root, manifest["manifest_sha256"])
+        scores = []
+        for task_id in TASK_IDS:
+            if not _archive_matches_freeze(archive_root, frozen_files):
+                raise SeriesAdmissionError("archive differs from global batch freeze before scoring")
+            score = score_frozen_pair(archive_root, task_id, scorer)
+            if not _archive_matches_freeze(archive_root, frozen_files):
+                raise SeriesAdmissionError("scorer mutated globally frozen batch artifacts")
+            _atomic_json(archive_root / "scores" / f"{task_id}.json", score, replace=False)
+            scores.append(score)
+            _index_archive(archive_root, manifest["manifest_sha256"])
+        if not verify_archive_index(archive_root):
+            raise SeriesAdmissionError("global batch archive index failed final verification")
+        return {"status": "ARCHIVED_AND_SCORED", "terminal_arms": 24,
+                "unlaunched_arms": 0, "archive": str(archive_root), "scores": scores,
+                "archive_index_sha256": hashlib.sha256((archive_root / "SHA256SUMS.json").read_bytes()).hexdigest()}
+    _index_archive(archive_root, manifest["manifest_sha256"])
+    if not verify_archive_index(archive_root):
+        raise SeriesAdmissionError("partial batch archive index failed verification")
+    return {"status": batch_receipt["status"], "batch_index": batch_index,
+            "terminal_arms": len(records), "unlaunched_arms": len(batch_receipt["remaining_not_launched"]),
+            "archive": str(archive_root), "scores": None,
             "archive_index_sha256": hashlib.sha256((archive_root / "SHA256SUMS.json").read_bytes()).hexdigest()}

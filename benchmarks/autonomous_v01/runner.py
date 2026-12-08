@@ -511,6 +511,13 @@ def build_manifest(*, catalogue: dict[str, Any], seed: int,
                       "arms": [{"system": system, "deadline_seconds": ARM_SECONDS,
                                 "usage_policy": "OBSERVE_ONLY"}
                                for system in arms]})
+    ordered_arm_ids = [
+        f"{pair['task']['task_id']}--{arm['system']}"
+        for pair in tasks for arm in pair["arms"]
+    ]
+    batch_size = 3
+    batches = [ordered_arm_ids[offset:offset + batch_size]
+               for offset in range(0, len(ordered_arm_ids), batch_size)]
     manifest = {
         "schema": "bananloop-autonomous-v01-experiment-manifest-v1",
         "kind": "ARE_PRIMARY_ONLY",
@@ -533,6 +540,16 @@ def build_manifest(*, catalogue: dict[str, Any], seed: int,
             SOURCE_ACCESS_DECLARATION.read_bytes()).hexdigest(),
         "source_access_affected_task_ids": sorted(access_declaration["affected_task_ids"]),
         "tasks": tasks,
+        "dispatch_plan": {
+            "schema": "bananloop-autonomous-v01-24-arm-batch-plan-v1",
+            "batch_size": batch_size,
+            "batch_count": len(batches),
+            "ordered_arm_ids": ordered_arm_ids,
+            "batches": [{"batch_index": index, "arm_ids": arms}
+                        for index, arms in enumerate(batches, start=1)],
+            "unlaunched_status": "NOT_LAUNCHED",
+            "scoring_barrier": "after_all_24_terminal_results_and_global_freeze",
+        },
         "board_games": "separate_secondary_experiment_requires_separate_approval_and_budget",
     }
     manifest["manifest_sha256"] = canonical_sha(
@@ -2244,6 +2261,8 @@ def main() -> int:
     parser.add_argument("--authorization-mode", choices=("signed-ed25519", "local-interactive"),
                         default="signed-ed25519",
                         help="approval mode; local-interactive explicitly requires a terminal OK")
+    parser.add_argument("--batch-index", type=int,
+                        help="dispatch exactly one of the manifest's eight ordered 3-arm batches")
     parser.add_argument("--trust-policy", type=Path)
     parser.add_argument("--state-root", type=Path)
     parser.add_argument("--result-root", type=Path)
@@ -2269,6 +2288,7 @@ def main() -> int:
                 harbor_binary=args.harbor_binary, python_binary=args.python_binary,
                 state_root=args.state_root, result_root=args.result_root,
                 archive_root=args.archive_root, authorization_mode=args.authorization_mode,
+                batch_index=args.batch_index,
             )
         except (OSError, ValueError) as exc:
             parser.error(str(exc))

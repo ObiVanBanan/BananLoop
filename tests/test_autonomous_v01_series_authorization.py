@@ -1122,3 +1122,93 @@ if os.name == "nt" or not hasattr(os, "geteuid"):
             "test_real_launcher_rejects_forged_consumed_local_admission",
         }:
             globals()[_name] = pytest.mark.skip(reason="POSIX local receipt storage is not supported on Windows")(_test)
+
+def test_authorized_batch_dispatches_three_and_keeps_remaining_unlaunched(prepared):
+    from benchmarks.autonomous_v01.production_series import run_authorized_batch, verify_archive_index
+    from benchmarks.autonomous_v01.series_authorization import (
+        build_launch_configuration,
+        batch_execution_policy,
+        create_local_owner_confirmation,
+        sha256_file,
+    )
+
+    manifest = prepared["manifest"]
+    ordered = [f"{pair['task']['task_id']}--{arm['system']}"
+               for pair in manifest["tasks"] for arm in pair["arms"]]
+    batches = [ordered[index:index + 3] for index in range(0, 24, 3)]
+    manifest["dispatch_plan"] = {
+        "schema": "bananloop-autonomous-v01-24-arm-batch-plan-v1",
+        "batch_size": 3, "batch_count": 8, "ordered_arm_ids": ordered,
+        "batches": [{"batch_index": index, "arm_ids": ids}
+                    for index, ids in enumerate(batches, start=1)],
+        "unlaunched_status": "NOT_LAUNCHED",
+        "scoring_barrier": "after_all_24_terminal_results_and_global_freeze",
+    }
+    manifest["manifest_sha256"] = canonical_sha({k: v for k, v in manifest.items()
+                                                  if k != "manifest_sha256"})
+    prepared["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
+    prepared["preflight_path"].write_text(json.dumps({
+        **json.loads(prepared["preflight_path"].read_text()),
+        "manifest_sha256": manifest["manifest_sha256"],
+    }), encoding="utf-8")
+
+    result_root = prepared["tmp_path"] / "batched-results"
+    archive_root = prepared["tmp_path"] / "batched-archive"
+    state_root = prepared["tmp_path"] / "batched-used"
+    receipt_path = prepared["tmp_path"] / "batch-auth" / "owner-receipt.json"
+    now = prepared["now"]
+    expires = (now + timedelta(hours=12)).isoformat().replace("+00:00", "Z")
+    config = build_launch_configuration(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        trust_policy_path=None, state_root=state_root, result_root=result_root,
+        archive_root=archive_root, authorization_path=receipt_path, batch_index=1,
+    )
+    policy = batch_execution_policy(manifest, 1)
+    subject = {"manifest_sha256": manifest["manifest_sha256"],
+        "preflight_sha256": sha256_file(prepared["preflight_path"]),
+        "source_commit": manifest["candidate_source_sha"],
+        "launch_configuration_sha256": canonical_sha(config),
+        "launch_id": "local-batch-integration-test", "execution_policy_sha256": canonical_sha(policy),
+        "expires_at": expires}
+    result = create_local_owner_confirmation(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        launch_id=subject["launch_id"], state_root=state_root, result_root=result_root,
+        archive_root=archive_root, receipt_path=receipt_path, expires_at=expires,
+        confirmation="OK", reviewed_subject_sha256=canonical_sha(subject), now=now,
+        batch_index=1,
+    )
+    assert result["assurance"] == "LOCAL_INTERACTIVE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"
+
+    launches, scores = [], []
+
+    def dispatch(task, system, arm_root, deadline, usage, candidate, manifest_path, preflight_path):
+        arm_id = f"{task['task_id']}--{system}"
+        launches.append(arm_id)
+        target = arm_root / "final-artifacts" / "payload.txt"
+        target.parent.mkdir()
+        target.write_text(arm_id, encoding="utf-8")
+        return {"status": "COMPLETED", "usage": None}
+
+    outcome = run_authorized_batch(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=receipt_path, trust_policy_path=None, codex_binary="codex",
+        harbor_binary=prepared["harbor"], python_binary="python3", state_root=state_root,
+        result_root=result_root, archive_root=archive_root, dispatch_arm=dispatch,
+        scorer=lambda *args: scores.append(args) or 1, batch_index=1,
+        clock=lambda: now.timestamp() + 1,
+    )
+    assert outcome["status"] == "BATCH_COMPLETE_PENDING_SERIES"
+    assert len(launches) == 3
+    assert outcome["terminal_arms"] == 3
+    assert outcome["unlaunched_arms"] == 21
+    assert outcome["scores"] is None and scores == []
+    assert len(outcome["archive_index_sha256"]) == 64
+    assert verify_archive_index(archive_root)
+    state = json.loads((result_root / "series-state.json").read_text())
+    assert sum(entry["status"] == "NOT_LAUNCHED" for entry in state["arms"].values()) == 21
+    assert not (archive_root / "global-freeze.json").exists()
