@@ -12,7 +12,7 @@ from benchmarks.autonomous_v01.series_authorization import (
     _validate_manifest,
     batch_execution_policy,
 )
-from benchmarks.autonomous_v01.production_series import _freeze_arm_file_map
+from benchmarks.autonomous_v01.production_series import _freeze_arm_file_map, _reserve_batch_slot
 
 
 def manifest_with_batch_plan():
@@ -77,5 +77,15 @@ def test_partial_freeze_hashes_only_selected_arms_and_rejects_symlink(tmp_path):
     (tmp_path / selected / "escape").symlink_to(tmp_path / untouched / "result.json")
     with pytest.raises(ValueError, match="symlink at batch freeze"):
         _freeze_arm_file_map(tmp_path, [selected])
+
+
+def test_batch_slot_reservation_is_atomic_and_one_use(tmp_path):
+    state = tmp_path / "state"
+    reservation = _reserve_batch_slot(state_root=state, manifest_sha256="a" * 64,
+                                      batch_index=1, launch_id="first-batch-launch")
+    assert reservation.is_file()
+    with pytest.raises(SeriesAdmissionError, match="already been consumed"):
+        _reserve_batch_slot(state_root=state, manifest_sha256="a" * 64,
+                            batch_index=1, launch_id="different-launch")
 
 

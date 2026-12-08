@@ -660,6 +660,31 @@ def _copy_batch_arm_to_archive(source: Path, target: Path) -> None:
         os.chmod(destination, 0o600)
 
 
+def _reserve_batch_slot(*, state_root: Path, manifest_sha256: str,
+                        batch_index: int, launch_id: str) -> Path:
+    """Atomically prevent a second authorization from dispatching the same batch."""
+    state_root = Path(state_root)
+    if state_root.is_symlink():
+        raise SeriesAdmissionError("batch reservation state root is unsafe")
+    state_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = state_root / f"batch-{manifest_sha256}-{batch_index:02d}.json"
+    payload = json.dumps({"schema": "bananloop-autonomous-v01-batch-reservation-v1",
+                          "manifest_sha256": manifest_sha256,
+                          "batch_index": batch_index, "launch_id": launch_id,
+                          "status": "RESERVED"}, sort_keys=True,
+                         separators=(",", ":"), allow_nan=False).encode() + b"\n"
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError as exc:
+        raise SeriesAdmissionError("approved batch launch slot has already been consumed") from exc
+    return path
+
+
 def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
                          candidate_checkout: Path, runtime_root: Path,
                          authorization_path: Path, trust_policy_path: Path | None,
@@ -717,6 +742,9 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
             if archived_files != original_files:
                 raise SeriesAdmissionError("previous batch archived arm differs from frozen result bytes")
     consume_launch_id(admitted=admitted, state_root=state_root)
+    _reserve_batch_slot(state_root=state_root,
+                        manifest_sha256=manifest["manifest_sha256"],
+                        batch_index=batch_index, launch_id=admitted["launch_id"])
     if batch_index == 1:
         result_root.mkdir(parents=True, mode=0o700)
         archive_root.mkdir(parents=True, mode=0o700)
