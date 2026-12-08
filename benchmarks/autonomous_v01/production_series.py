@@ -168,7 +168,10 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
     """Build the production callback around the existing supervised launchers."""
     from .arm_watchdog import ArmDeadline
     from .full_arm_launch import launch_full_arm
-    from .runner import BananLoopFullBackend, CodexDirectBackend, read_json
+    from .runner import (
+        BananLoopFullBackend, CodexDirectBackend, read_json,
+        validate_task_runtime_descriptors,
+    )
 
     def dispatch(task: dict[str, Any], system: str, arm_root: Path, deadline_epoch: float,
                  usage: UsageLedger, checkout: Path, manifest_file: Path,
@@ -197,6 +200,12 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
             task=task, preflight=_read_object(preflight_path, "preflight"),
             codex_binary=codex_binary, harbor_binary=harbor_binary,
         )
+        descriptor_blockers = validate_task_runtime_descriptors(runtime_root, [task])
+        if descriptor_blockers:
+            raise SeriesAdmissionError(
+                "runtime descriptor or external pinned inputs changed before dispatch: "
+                + "; ".join(descriptor_blockers)
+            )
         checkout_head = subprocess.run(
             ["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD"],
             check=True, capture_output=True, text=True,

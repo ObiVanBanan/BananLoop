@@ -169,6 +169,30 @@ def validate_local_public_dev_overlay(
         raise OverlayError("Harbor configuration differs from the exact DEV-only overlay")
 
 
+def _copy_pinned_public_material(source: Path, destination: Path) -> dict[str, str]:
+    """Copy public source material into an isolated runtime without preserving links."""
+    if source.is_symlink() or not source.exists():
+        raise OverlayError("public task material is missing or symlinked")
+    if source.is_dir():
+        shutil.copytree(source, destination, symlinks=True)
+    elif source.is_file():
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination, follow_symlinks=False)
+    else:
+        raise OverlayError("public task material is not a regular file or directory")
+    copied = [destination] if destination.is_file() else sorted(destination.rglob("*"))
+    hashes: dict[str, str] = {}
+    base = destination if destination.is_dir() else destination.parent
+    for path in copied:
+        if path.is_symlink():
+            raise OverlayError("public task material contains a symlink")
+        if path.is_file():
+            hashes[path.relative_to(base).as_posix()] = sha256(path.read_bytes())
+        elif not path.is_dir():
+            raise OverlayError("public task material contains a non-file entry")
+    return hashes
+
+
 def prepare_overlay(source_root: Path, task_id: str, output: Path, *,
                     local_public_dev_only: bool = False) -> dict[str, Any]:
     source_root = source_root.expanduser().resolve()
@@ -198,6 +222,11 @@ def prepare_overlay(source_root: Path, task_id: str, output: Path, *,
     pinned_revision = catalogue["source_revision"] if catalogue is not None else selection["source_revision"]
     if revision != pinned_revision:
         raise OverlayError("AutoResearchExam source revision differs from the pinned shortlist")
+    if local_public_dev_only and subprocess.run(
+        ["git", "-C", str(source_root), "status", "--porcelain", "--untracked-files=all"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip():
+        raise OverlayError("public DEV source checkout must be clean before material is copied")
     source = source_root / task_id
     task_path = source / "task.toml"
     instruction_path = source / "instruction.md"
@@ -237,8 +266,11 @@ def prepare_overlay(source_root: Path, task_id: str, output: Path, *,
     try:
         (output / "task.toml").write_bytes(transformed_bytes)
         os.chmod(output / "task.toml", 0o600)
+        public_material_hashes: dict[str, str] = {}
         for name in ("instruction.md", "README.md", "hints", "environment"):
             candidate = source / name
+            if local_public_dev_only and candidate.is_symlink():
+                raise OverlayError("public task material must not be a symlink")
             if candidate.exists() and not candidate.is_symlink():
                 if name == "environment" and local_public_dev_only:
                     for current, directories, files in os.walk(candidate, followlinks=False):
@@ -262,6 +294,15 @@ def prepare_overlay(source_root: Path, task_id: str, output: Path, *,
                     compose_path.write_text(safe_compose, encoding="utf-8")
                     if (output / name / "are-grader-ctx").exists():
                         raise OverlayError("private grader build context was copied into the local overlay")
+                    public_material_hashes.update({
+                        f"{name}/{path.relative_to(output / name).as_posix()}": sha256(path.read_bytes())
+                        for path in sorted((output / name).rglob("*")) if path.is_file()
+                    })
+                elif local_public_dev_only:
+                    copied_hashes = _copy_pinned_public_material(candidate, output / name)
+                    public_material_hashes.update({
+                        f"{name}/{relative}": digest for relative, digest in copied_hashes.items()
+                    })
                 else:
                     (output / name).symlink_to(candidate, target_is_directory=candidate.is_dir())
         report = {
@@ -273,7 +314,9 @@ def prepare_overlay(source_root: Path, task_id: str, output: Path, *,
             "source_instruction_sha256": sha256(instruction_bytes),
             "overlay_task_sha256": sha256(transformed_bytes),
             "overlay_path": str(output),
-            "public_environment_symlink": str(environment_path),
+            "public_environment_source": str(environment_path),
+            "public_material_copied": local_public_dev_only,
+            "public_material_sha256": public_material_hashes if local_public_dev_only else {},
             **removed,
             "qualification": "local BananLoop public-MCP adapter overlay; not an official Harbor task digest",
             "local_public_dev_only": local_public_dev_only,

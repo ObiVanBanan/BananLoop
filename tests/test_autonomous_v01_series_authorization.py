@@ -505,6 +505,9 @@ def test_series_dispatches_all_24_real_launcher_boundaries_past_preflight_age(pr
     monkeypatch.setattr(runner, "CodexDirectBackend", FakeCodexBackend)
     monkeypatch.setattr(full_arm_launch, "launch_full_arm", fake_launch_full_arm)
     monkeypatch.setattr(production_series, "_validate_launcher_infrastructure", lambda **_kwargs: None)
+    descriptor_checks = []
+    monkeypatch.setattr(runner, "validate_task_runtime_descriptors",
+                        lambda _root, tasks: descriptor_checks.append(tasks[0]["task_id"]) or [])
     dispatch = production_series.real_arm_dispatcher(
         codex_binary="codex", candidate_checkout=prepared["repo"],
         runtime_root=prepared["runtime"], state_root=prepared["tmp_path"] / "used",
@@ -528,8 +531,47 @@ def test_series_dispatches_all_24_real_launcher_boundaries_past_preflight_age(pr
     )
     assert result["status"] == "ARCHIVED_AND_SCORED"
     assert result["terminal_arms"] == len(launches) == 24
+    assert len(descriptor_checks) == 24
     assert len(scores) == 24
     assert virtual_time[0] == prepared["now"].timestamp() + 5 + 24 * ARM_SECONDS
+
+
+def test_real_dispatcher_rejects_external_descriptor_pin_drift_before_launcher(prepared, monkeypatch):
+    from benchmarks.autonomous_v01 import production_series, runner
+
+    receipt = _write_receipt(prepared)
+    state_root = prepared["tmp_path"] / "used"
+    admitted = _verify(prepared, receipt)
+    consume_launch_id(admitted=admitted, state_root=state_root)
+    monkeypatch.setattr(production_series, "_validate_launcher_infrastructure", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        runner, "validate_task_runtime_descriptors",
+        lambda *_args: ["pinned task instruction changed outside runtime root"],
+    )
+    launches = []
+    class FakeCodexBackend:
+        def __init__(self, **_kwargs):
+            pass
+
+        def run(self, *_args):
+            launches.append("codex")
+            return {"status": "COMPLETED"}
+
+    monkeypatch.setattr(runner, "CodexDirectBackend", FakeCodexBackend)
+    dispatcher = production_series.real_arm_dispatcher(
+        codex_binary="codex", candidate_checkout=prepared["repo"],
+        runtime_root=prepared["runtime"], state_root=state_root,
+        jobs_root=prepared["tmp_path"] / "jobs", harbor_binary=prepared["harbor"],
+        python_binary="python3", model="gpt-6-luna", reasoning="medium",
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
+    )
+    task = prepared["manifest"]["tasks"][0]["task"]
+    with pytest.raises(SeriesAdmissionError, match="external pinned inputs changed"):
+        dispatcher(task, "codex_direct", prepared["tmp_path"] / "arm", 0, None,
+                   prepared["repo"], prepared["manifest_path"], prepared["preflight_path"])
+    assert launches == []
 
 
 def test_expired_owner_authorization_stops_series_before_next_launcher(prepared):
