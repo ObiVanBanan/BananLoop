@@ -30,6 +30,18 @@ rechecks the preflight, manifest, clean source checkout and signature at use
 time. `consume_launch_id()` creates an exclusive durable receipt to reject
 replay.
 
+Preflight freshness (maximum age 3600 seconds) is required exactly when the
+series first enters admission. The 24 arms are sequential and can take up to 24
+hours, so freshness is not restarted or required at every arm boundary. After
+the launch ID has been durably consumed, each launcher boundary must revalidate
+the exact manifest/preflight bytes, canonical launch configuration, complete
+runtime-tree digest, clean source SHA, current protected trust-policy digest,
+owner signature, authorization expiry, and current Codex/Harbor/DEV-image
+pins, and must match the durable consumed-admission receipt. A stale preflight
+cannot admit a new launch; changed or expired inputs cannot continue an admitted
+one. Failure stops dispatch, persists UNKNOWN/unlaunched records, and the
+single-use authorization cannot be replayed.
+
 To provision the gate, the owner must establish the signer identity out of
 band, add only that public key and role to the existing protected trust policy,
 and retain the private signing key outside the repository and benchmark
@@ -43,7 +55,9 @@ configured project/workspace paths during this task.
 The `runner execute` command is wired to `production_series.run_authorized_series`.
 It reserves the launch ID before side effects, takes a clean candidate Git
 snapshot, uses immutable copies of the approved manifest and preflight, and
-rechecks the signed receipt immediately before each real Codex or Full launcher.
+rechecks the signed receipt and pinned inputs immediately before each real Codex
+or Full launcher. Freshness is checked only at initial admission; the durable
+consumed receipt is required for subsequent non-fresh revalidation.
 It persists a result receipt for every planned arm if an unknown outcome stops
 dispatch. Scoring cannot start until 24 terminal arms are recorded and the
 global freeze receipt binds every per-arm file; public DEV scorers then consume

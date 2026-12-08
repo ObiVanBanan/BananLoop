@@ -11,7 +11,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from benchmarks.autonomous_v01.runner import ARM_SECONDS, TASK_IDS, canonical_sha
 from benchmarks.autonomous_v01.series_authorization import (
     AUTHORIZER_ROLE, SeriesAdmissionError, authorization_signing_payload,
-    build_authorization_request, consume_launch_id, verify_owner_authorization,
+    build_authorization_request, consume_launch_id, revalidate_consumed_owner_authorization,
+    verify_owner_authorization,
 )
 from benchmarks.v02_full.evidence import canonical_bytes, sign_evidence
 
@@ -24,7 +25,8 @@ def prepared(tmp_path):
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "test"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
     (repo / "source.txt").write_text("frozen candidate\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "source.txt"], check=True)
+    (repo / "solution.py").write_text("# frozen test candidate\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "source.txt", "solution.py"], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "candidate"], check=True)
     source_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
                                 check=True, capture_output=True, text=True).stdout.strip()
@@ -36,7 +38,10 @@ def prepared(tmp_path):
         "judge_policy": "after_all_24_arms_terminal_and_frozen",
         "model": "gpt-6-luna", "reasoning": "medium",
         "tasks": [{"pair_id": f"are-{index:02d}",
-                    "task": {"task_id": task_id},
+                    "task": {"task_id": task_id,
+                             "adapter": {"candidate_path": "solution.py"},
+                             "public_dev_image": f"test/{task_id}:v1",
+                             "public_dev_image_id": "sha256:" + "a" * 64},
                     "arms": [{"system": system, "deadline_seconds": ARM_SECONDS,
                               "usage_policy": "OBSERVE_ONLY"}
                              for system in ("codex_direct", "bananloop_full")]}
@@ -55,10 +60,20 @@ def prepared(tmp_path):
         "eligible_task_ids": sorted(TASK_IDS), "planned_distinct_tasks": 12,
         "arms": 24, "arm_deadline_seconds": ARM_SECONDS,
         "call_limit_policy": "OBSERVE_ONLY",
+        "codex_auth_status": "Logged in using ChatGPT",
+        "codex_version": "codex-cli 0.174.0",
+        "harbor_version": "0.25.0",
         "generated_at": now.isoformat().replace("+00:00", "Z"),
     }), encoding="utf-8")
     runtime = tmp_path / "runtime"
     runtime.mkdir()
+    for task_id in TASK_IDS:
+        source_root = tmp_path / "tasks" / task_id
+        source_root.mkdir(parents=True)
+        (source_root / "instruction.md").write_text("public test instruction\n", encoding="utf-8")
+        (runtime / f"{task_id}.json").write_text(json.dumps({
+            "source_task_root": str(source_root), "dev_command": ["true"],
+        }), encoding="utf-8")
     harbor = tmp_path / "harbor"
     harbor.write_text("placeholder", encoding="utf-8")
     harbor.chmod(0o700)
@@ -85,7 +100,7 @@ def prepared(tmp_path):
         state_root=tmp_path / "used", result_root=tmp_path / "results",
         archive_root=tmp_path / "archive",
         trust_policy_path=trust_policy_path,
-        expires_at=(now + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+        expires_at=(now + timedelta(hours=30)).isoformat().replace("+00:00", "Z"),
     )
     request_path.write_text(json.dumps(request, sort_keys=True), encoding="utf-8")
     return locals()
@@ -274,21 +289,287 @@ def test_authorized_dispatcher_stops_when_approved_inputs_change_midseries(prepa
         prepared["preflight_path"].write_text(json.dumps(preflight))
         return {"status": "COMPLETED", "final_artifact": {"status": "MISSING_OUTPUT", "files": []}}
 
-    result = run_authorized_series(
+    with pytest.raises(SeriesAdmissionError, match="preflight is not READY"):
+        run_authorized_series(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+            archive_root=prepared["tmp_path"] / "archive", dispatch_arm=dispatch,
+            scorer=lambda *_: score_calls.append(True) or 1,
+        )
+    assert len(calls) == 1 and score_calls == []
+    arm_results = list((prepared["tmp_path"] / "results").glob("*/result.json"))
+    assert len(arm_results) == 24
+    assert any("SeriesAdmissionError" in path.read_text() for path in arm_results)
+    assert json.loads((prepared["tmp_path"] / "results" / "dispatch-receipt.json").read_text())["status"] == "STOPPED_UNKNOWN"
+
+
+def test_initial_admission_still_rejects_stale_preflight(prepared):
+    receipt = _write_receipt(prepared)
+    with pytest.raises(SeriesAdmissionError, match="preflight is not READY"):
+        _verify(prepared, receipt, now=prepared["now"] + timedelta(seconds=3601))
+
+
+@pytest.mark.parametrize("age_seconds,admitted", [(-1, False), (3599, True), (3600, True), (3601, False)])
+def test_initial_preflight_freshness_boundaries(prepared, age_seconds, admitted):
+    receipt = _write_receipt(prepared)
+    now = prepared["now"] + timedelta(seconds=age_seconds)
+    if admitted:
+        assert _verify(prepared, receipt, now=now)["status"] == "ADMITTED"
+    else:
+        with pytest.raises(SeriesAdmissionError, match="preflight is not READY"):
+            _verify(prepared, receipt, now=now)
+
+
+def test_consumed_authorization_revalidates_after_freshness_window_but_before_expiry(prepared):
+    receipt = _write_receipt(prepared)
+    admitted = _verify(prepared, receipt, now=prepared["now"])
+    state_root = prepared["tmp_path"] / "used"
+    consume_launch_id(admitted=admitted, state_root=state_root)
+    late = prepared["now"] + timedelta(hours=24)
+    result = revalidate_consumed_owner_authorization(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        state_root=state_root, result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive", now=late,
+    )
+    assert result == admitted
+
+
+def test_non_fresh_revalidation_requires_durable_consumed_admission(prepared):
+    receipt = _write_receipt(prepared)
+    with pytest.raises(SeriesAdmissionError, match="consumed launch receipt"):
+        revalidate_consumed_owner_authorization(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+            state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+            archive_root=prepared["tmp_path"] / "archive", now=prepared["now"] + timedelta(hours=2),
+        )
+
+
+@pytest.mark.parametrize("expiry_offset,admitted", [(30 * 3600 - 1, True), (30 * 3600, False)])
+def test_consumed_authorization_expiry_boundary_is_inclusive(prepared, expiry_offset, admitted):
+    receipt = _write_receipt(prepared)
+    initial = _verify(prepared, receipt, now=prepared["now"])
+    state_root = prepared["tmp_path"] / "used"
+    consume_launch_id(admitted=initial, state_root=state_root)
+    args = dict(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        state_root=state_root, result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive",
+        now=prepared["now"] + timedelta(seconds=expiry_offset),
+    )
+    if admitted:
+        assert revalidate_consumed_owner_authorization(**args) == initial
+    else:
+        with pytest.raises(SeriesAdmissionError, match="expired"):
+            revalidate_consumed_owner_authorization(**args)
+
+
+def test_consumed_authorization_still_rejects_expiry_and_runtime_pin_changes(prepared):
+    receipt = _write_receipt(prepared)
+    admitted = _verify(prepared, receipt, now=prepared["now"])
+    state_root = prepared["tmp_path"] / "used"
+    consume_launch_id(admitted=admitted, state_root=state_root)
+    common = dict(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        state_root=state_root, result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive",
+    )
+    with pytest.raises(SeriesAdmissionError, match="expired"):
+        revalidate_consumed_owner_authorization(
+            **common, now=prepared["now"] + timedelta(hours=31))
+    descriptor = prepared["runtime"] / f"{TASK_IDS[0]}.json"
+    descriptor.write_text(descriptor.read_text() + " ", encoding="utf-8")
+    with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
+        revalidate_consumed_owner_authorization(**common, now=prepared["now"] + timedelta(hours=1))
+
+
+def test_consumed_authorization_rejects_manifest_and_trust_policy_pin_changes(prepared):
+    receipt = _write_receipt(prepared)
+    admitted = _verify(prepared, receipt, now=prepared["now"])
+    state_root = prepared["tmp_path"] / "used"
+    consume_launch_id(admitted=admitted, state_root=state_root)
+    common = dict(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        state_root=state_root, result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive", now=prepared["now"] + timedelta(hours=1),
+    )
+    manifest = json.loads(prepared["manifest_path"].read_text())
+    manifest["model"] = "changed-after-approval"
+    prepared["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(SeriesAdmissionError, match="frozen ARE preparation manifest"):
+        revalidate_consumed_owner_authorization(**common)
+    # Restore the approved manifest, then change only the protected policy bytes.
+    prepared["manifest_path"].write_text(json.dumps(prepared["manifest"]), encoding="utf-8")
+    policy = json.loads(prepared["trust_policy_path"].read_text())
+    policy["signers"][0]["revoked"] = True
+    prepared["trust_policy_path"].write_bytes(canonical_bytes(policy))
+    with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
+        revalidate_consumed_owner_authorization(**common)
+
+
+def test_authorization_request_rejects_runtime_tree_symlinks(prepared):
+    (prepared["runtime"] / "alias.json").symlink_to(prepared["runtime"] / f"{TASK_IDS[0]}.json")
+    with pytest.raises(SeriesAdmissionError, match="runtime tree contains symlink"):
+        build_authorization_request(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            launch_id="are-symlink-runtime-20261208", state_root=prepared["tmp_path"] / "used",
+            result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
+            trust_policy_path=prepared["trust_policy_path"],
+            expires_at=(prepared["now"] + timedelta(hours=30)).isoformat().replace("+00:00", "Z"),
+        )
+
+
+def test_launcher_rechecks_preflight_pinned_tool_and_image_versions(prepared, monkeypatch):
+    from benchmarks.autonomous_v01 import production_series, runner
+
+    task = prepared["manifest"]["tasks"][0]["task"]
+    preflight = json.loads(prepared["preflight_path"].read_text())
+    monkeypatch.setattr(runner, "inspect_harbor", lambda _path: "0.25.0")
+    monkeypatch.setattr(runner, "inspect_docker_image", lambda _image: task["public_dev_image_id"])
+    calls = []
+    original = production_series.subprocess.run
+
+    def fake_run(command, **kwargs):
+        if command[0] == "codex" and command[1:] == ["login", "status"]:
+            calls.append("auth")
+            return subprocess.CompletedProcess(command, 0, stdout="Logged in using ChatGPT\n", stderr="")
+        if command[0] == "codex" and command[1:] == ["--version"]:
+            calls.append("version")
+            return subprocess.CompletedProcess(command, 0, stdout="codex-cli 0.174.0\n", stderr="")
+        return original(command, **kwargs)
+
+    monkeypatch.setattr(production_series.subprocess, "run", fake_run)
+    production_series._validate_launcher_infrastructure(
+        task=task, preflight=preflight, codex_binary="codex", harbor_binary=prepared["harbor"])
+    assert calls == ["auth", "version"]
+    monkeypatch.setattr(runner, "inspect_docker_image", lambda _image: "sha256:" + "b" * 64)
+    with pytest.raises(SeriesAdmissionError, match="DEV image ID"):
+        production_series._validate_launcher_infrastructure(
+            task=task, preflight=preflight, codex_binary="codex", harbor_binary=prepared["harbor"])
+
+
+def test_series_dispatches_all_24_real_launcher_boundaries_past_preflight_age(prepared, monkeypatch):
+    from benchmarks.autonomous_v01 import full_arm_launch, production_series, runner
+
+    receipt = _write_receipt(prepared)
+    virtual_time = [prepared["now"].timestamp() + 5]
+    launches = []
+
+    def captured(arm_root: Path, arm_id: str):
+        artifact_dir = arm_root / "final-artifacts"
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        data = (arm_id + "\n").encode()
+        (artifact_dir / "output.txt").write_bytes(data)
+        return {"status": "CAPTURED", "files": [{
+            "path": "output.txt", "sha256": __import__("hashlib").sha256(data).hexdigest(),
+            "size_bytes": len(data),
+        }]}
+
+    class FakeCodexBackend:
+        def __init__(self, **_kwargs):
+            pass
+
+        def run(self, arm_id, _task, arm_root, _deadline, _usage):
+            artifact = captured(arm_root, arm_id)
+            launches.append(arm_id)
+            virtual_time[0] += ARM_SECONDS
+            return {"status": "COMPLETED", "final_artifact": artifact}
+
+    def fake_launch_full_arm(**kwargs):
+        arm_id = kwargs["arm_id"]
+        artifact = captured(kwargs["arm_root"], arm_id)
+        launches.append(arm_id)
+        virtual_time[0] += ARM_SECONDS
+        return {"result": {"status": "COMPLETED", "final_artifact": artifact},
+                "cleanup_status": "CLEANED"}
+
+    monkeypatch.setattr(runner, "CodexDirectBackend", FakeCodexBackend)
+    monkeypatch.setattr(full_arm_launch, "launch_full_arm", fake_launch_full_arm)
+    monkeypatch.setattr(production_series, "_validate_launcher_infrastructure", lambda **_kwargs: None)
+    dispatch = production_series.real_arm_dispatcher(
+        codex_binary="codex", candidate_checkout=prepared["repo"],
+        runtime_root=prepared["runtime"], state_root=prepared["tmp_path"] / "used",
+        jobs_root=prepared["tmp_path"] / "jobs", harbor_binary=prepared["harbor"],
+        python_binary="python3", model="gpt-6-luna", reasoning="medium",
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
+        clock=lambda: virtual_time[0],
+    )
+    scores = []
+    result = production_series.run_authorized_series(
         manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
         codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
         state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
         archive_root=prepared["tmp_path"] / "archive", dispatch_arm=dispatch,
-        scorer=lambda *_: score_calls.append(True) or 1,
+        scorer=lambda task_id, files: scores.append(task_id) or len(files["output.txt"]),
+        clock=lambda: virtual_time[0],
     )
-    assert result["status"] == "STOPPED_UNKNOWN"
-    assert len(calls) == 1 and score_calls == []
-    arm_results = list((prepared["tmp_path"] / "results").glob("*/result.json"))
-    assert len(arm_results) == 24
-    assert any("APPROVED_INPUT_MUTATED" in path.read_text() for path in arm_results)
-    assert sum("NOT_DISPATCHED_AFTER_UNKNOWN" in path.read_text() for path in arm_results) == 22
+    assert result["status"] == "ARCHIVED_AND_SCORED"
+    assert result["terminal_arms"] == len(launches) == 24
+    assert len(scores) == 24
+    assert virtual_time[0] == prepared["now"].timestamp() + 5 + 24 * ARM_SECONDS
+
+
+def test_expired_owner_authorization_stops_series_before_next_launcher(prepared):
+    from benchmarks.autonomous_v01.production_series import run_authorized_series
+
+    request = build_authorization_request(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        launch_id="are-expiry-mid-series-20261208", state_root=prepared["tmp_path"] / "used",
+        result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
+        trust_policy_path=prepared["trust_policy_path"],
+        expires_at=(prepared["now"] + timedelta(hours=1, minutes=30)).isoformat().replace("+00:00", "Z"),
+    )
+    prepared["request_path"].write_bytes(canonical_bytes(request))
+    prepared["request"] = request
+    receipt = _write_receipt(prepared)
+    virtual_time = [prepared["now"].timestamp() + 5]
+    calls = []
+
+    def dispatch(*args):
+        calls.append(args[1])
+        virtual_time[0] += ARM_SECONDS
+        return {"status": "COMPLETED", "final_artifact": {"status": "MISSING_OUTPUT", "files": []}}
+
+    with pytest.raises(SeriesAdmissionError, match="expired"):
+        run_authorized_series(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+            archive_root=prepared["tmp_path"] / "archive", dispatch_arm=dispatch,
+            scorer=lambda *_: pytest.fail("scoring must not start after expiry"),
+            clock=lambda: virtual_time[0],
+        )
+    assert len(calls) == 2
+    receipt_status = json.loads((prepared["tmp_path"] / "results" / "dispatch-receipt.json").read_text())
+    assert receipt_status["status"] == "STOPPED_UNKNOWN"
+    assert receipt_status["arm_receipts"] == 24
 
 
 def test_blocked_preflight_can_only_produce_review_request_not_signable_approval(prepared):

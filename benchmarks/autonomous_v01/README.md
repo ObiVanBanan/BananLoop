@@ -40,6 +40,12 @@ admission and again at each real launcher boundary, consumes the launch ID,
 freezes all terminal arm receipts, archives/reindexes, and invokes public DEV
 scoring only after the global freeze. This path remains closed unless the
 exact manifest and fresh READY preflight have a valid trusted owner receipt.
+The initial admission requires a preflight no older than one hour. Once the
+single-use launch ID is consumed, each launcher revalidates the signed request,
+expiry, exact manifest/preflight bytes, source checkout, runtime-tree digest,
+and current Codex, Harbor, and task-image pins; the preflight freshness timer is
+not restarted mid-series. Any changed pin or expired approval stops dispatch
+and records the remaining arms without replay.
 
 ## Prepare an offline launch manifest
 

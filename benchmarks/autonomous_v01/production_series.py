@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -18,7 +19,7 @@ from .runner import ARM_SECONDS, EXPECTED_TASK_COUNT, TASK_IDS, UsageLedger, _at
 from .paired_scoring import score_frozen_pair
 from .series_authorization import (
     SeriesAdmissionError, _read_object, _validate_manifest, consume_launch_id, sha256_file,
-    verify_owner_authorization,
+    revalidate_consumed_owner_authorization, verify_owner_authorization,
 )
 
 NONTERMINAL_ARM_STATUSES = frozenset({"RUNNING", "PENDING", "READY", "STARTED", "QUEUED",
@@ -52,6 +53,33 @@ def _read_manifest(path: Path) -> dict[str, Any]:
     if {entry.get("task", {}).get("task_id") for entry in value["tasks"]} != set(TASK_IDS):
         raise SeriesAdmissionError("manifest task set differs from curated protocol")
     return value
+
+
+def _validate_launcher_infrastructure(*, task: dict[str, Any], preflight: dict[str, Any],
+                                      codex_binary: str, harbor_binary: Path) -> None:
+    """Recheck the preflight-pinned local tools and task image before dispatch."""
+    from .runner import inspect_docker_image, inspect_harbor
+
+    if inspect_harbor(harbor_binary) != preflight.get("harbor_version"):
+        raise SeriesAdmissionError("Harbor version no longer matches approved preflight")
+    image = task.get("public_dev_image")
+    expected_image_id = task.get("public_dev_image_id")
+    observed_image_id = inspect_docker_image(image) if isinstance(image, str) else None
+    if not isinstance(expected_image_id, str) or observed_image_id != expected_image_id:
+        raise SeriesAdmissionError("task DEV image ID no longer matches the frozen manifest pin")
+    try:
+        auth = subprocess.run([codex_binary, "login", "status"], capture_output=True,
+                              text=True, timeout=10, check=False)
+        messages = [line.strip() for line in (auth.stdout or auth.stderr).splitlines()
+                    if line.strip() and not line.startswith("WARNING:")]
+        version = subprocess.run([codex_binary, "--version"], capture_output=True,
+                                 text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SeriesAdmissionError("Codex CLI preflight pin is unavailable at launcher boundary") from exc
+    if (auth.returncode != 0 or messages != [preflight.get("codex_auth_status")]
+            or version.returncode != 0
+            or version.stdout.strip() != preflight.get("codex_version")):
+        raise SeriesAdmissionError("Codex CLI authentication/version no longer matches approved preflight")
 
 
 def _index_archive(root: Path, manifest_sha256: str) -> dict[str, Any]:
@@ -136,7 +164,7 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
                         model: str, reasoning: str, manifest_path: Path,
                         preflight_path: Path, authorization_path: Path,
                         trust_policy_path: Path, result_root: Path,
-                        archive_root: Path):
+                        archive_root: Path, clock: Callable[[], float] = time.time):
     """Build the production callback around the existing supervised launchers."""
     from .arm_watchdog import ArmDeadline
     from .full_arm_launch import launch_full_arm
@@ -147,13 +175,14 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
                  preflight_file: Path) -> dict[str, Any]:
         # Re-verify signed authorization at the actual launcher boundary; the
         # helper factory is not a bypass for direct callers.
-        admitted = verify_owner_authorization(
+        admitted = revalidate_consumed_owner_authorization(
             manifest_path=manifest_path, preflight_path=preflight_path,
             candidate_checkout=candidate_checkout, runtime_root=runtime_root,
             codex_binary=codex_binary, harbor_binary=harbor_binary,
             python_binary=python_binary, authorization_path=authorization_path,
             trust_policy_path=trust_policy_path, state_root=state_root,
             result_root=result_root, archive_root=archive_root,
+            now=datetime.fromtimestamp(clock(), timezone.utc),
         )
         consumed_path = Path(state_root) / f"{admitted['launch_id']}.json"
         if consumed_path.is_symlink() or not consumed_path.is_file():
@@ -164,6 +193,10 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
         if (sha256_file(manifest_file) != sha256_file(manifest_path)
                 or sha256_file(preflight_file) != sha256_file(preflight_path)):
             raise SeriesAdmissionError("frozen launcher inputs differ from owner-approved files")
+        _validate_launcher_infrastructure(
+            task=task, preflight=_read_object(preflight_path, "preflight"),
+            codex_binary=codex_binary, harbor_binary=harbor_binary,
+        )
         checkout_head = subprocess.run(
             ["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD"],
             check=True, capture_output=True, text=True,
@@ -311,6 +344,7 @@ def run_authorized_series(*, manifest_path: Path, preflight_path: Path,
         python_binary=python_binary, authorization_path=authorization_path,
         trust_policy_path=trust_policy_path, state_root=state_root,
         result_root=result_root, archive_root=archive_root,
+        now=datetime.fromtimestamp(clock(), timezone.utc),
     )
     manifest_sha = admitted["manifest_sha256"]
     # Re-open and recheck all byte-bound files after signature verification.
@@ -390,6 +424,17 @@ def run_authorized_series(*, manifest_path: Path, preflight_path: Path,
                                                     "manifest_sha256": manifest_sha,
                                                     "deadline_seconds": ARM_SECONDS}, replace=False)
         try:
+            current_admission = revalidate_consumed_owner_authorization(
+                manifest_path=manifest_path, preflight_path=preflight_path,
+                candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+                codex_binary=codex_binary, harbor_binary=harbor_binary,
+                python_binary=python_binary, authorization_path=authorization_path,
+                trust_policy_path=trust_policy_path, state_root=state_root,
+                result_root=result_root, archive_root=archive_root,
+                now=datetime.fromtimestamp(clock(), timezone.utc),
+            )
+            if current_admission != admitted:
+                raise SeriesAdmissionError("current launcher admission differs from initial consumed authorization")
             # Check signed inputs before each launcher invocation. The
             # in-memory manifest is the exact validated value dispatched.
             if _read_manifest(manifest_path) != manifest or sha256_file(preflight_path) != admitted["preflight_sha256"]:

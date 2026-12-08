@@ -40,6 +40,25 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(target.read_bytes()).hexdigest()
 
 
+def sha256_tree(path: Path) -> str:
+    """Digest every regular runtime input and reject symlinks/unsafe entries."""
+    root = Path(path)
+    if root.is_symlink() or not root.is_dir():
+        raise SeriesAdmissionError("runtime root must be a regular directory")
+    rows = []
+    for item in sorted(root.rglob("*"), key=lambda value: value.relative_to(root).as_posix()):
+        if item.is_symlink():
+            raise SeriesAdmissionError(f"runtime tree contains symlink: {item.relative_to(root)}")
+        if item.is_dir():
+            continue
+        if not item.is_file():
+            raise SeriesAdmissionError(f"runtime tree contains a non-file entry: {item.relative_to(root)}")
+        raw = item.read_bytes()
+        rows.append({"path": item.relative_to(root).as_posix(),
+                     "sha256": hashlib.sha256(raw).hexdigest(), "size_bytes": len(raw)})
+    return canonical_sha(rows)
+
+
 def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                                candidate_checkout: Path, runtime_root: Path,
                                codex_binary: str, harbor_binary: Path,
@@ -70,6 +89,7 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
         "preflight_file_sha256": sha256_file(preflight_path),
         "candidate_source_sha": manifest.get("candidate_source_sha"),
         "runtime_root": str(runtime_root),
+        "runtime_tree_sha256": sha256_tree(runtime_root),
         "trust_policy_path": str(trust_policy_path),
         "series_state_root": str(state_root),
         "series_result_root": str(result_root),
@@ -216,7 +236,8 @@ def _timestamp(value: str, label: str) -> datetime:
 
 
 def _valid_ready_preflight(preflight: dict[str, Any], *, manifest_sha: str,
-                           source_sha: str, now: datetime) -> bool:
+                           source_sha: str, now: datetime,
+                           require_fresh: bool = True) -> bool:
     if (preflight.get("schema") != "bananloop-autonomous-v01-preflight-v1"
             or preflight.get("status") != "READY_NON_RPDI_DIAGNOSTIC"
             or preflight.get("blockers") != []
@@ -228,6 +249,8 @@ def _valid_ready_preflight(preflight: dict[str, Any], *, manifest_sha: str,
             or preflight.get("arm_deadline_seconds") != ARM_SECONDS
             or preflight.get("call_limit_policy") != "OBSERVE_ONLY"):
         return False
+    if not require_fresh:
+        return True
     try:
         stamp = _timestamp(preflight.get("generated_at"), "preflight generated_at")
     except SeriesAdmissionError:
@@ -276,8 +299,14 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
                                python_binary: str, authorization_path: Path,
                                trust_policy_path: Path, state_root: Path,
                                result_root: Path, archive_root: Path,
-                               now: datetime | None = None) -> dict[str, Any]:
-    """Verify protected trust root, fresh READY, exact request bindings and signature."""
+                               now: datetime | None = None,
+                               _after_admission: bool = False) -> dict[str, Any]:
+    """Verify signature and bindings; only initial admission needs fresh preflight.
+
+    The non-fresh path is reserved for revalidation after the exact admission
+    has been durably consumed; all byte, pin, infrastructure, signature and
+    expiry checks still run on every launcher boundary.
+    """
     manifest = _read_object(Path(manifest_path), "manifest")
     preflight = _read_object(Path(preflight_path), "preflight")
     if Path(authorization_path).is_symlink() or not Path(authorization_path).is_file():
@@ -298,7 +327,8 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
     if not re.fullmatch(r"[0-9a-f]{40}", str(source_sha)) or head != source_sha or dirty:
         raise SeriesAdmissionError("candidate source is absent, differs from manifest, or checkout is dirty")
     if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
-                                  source_sha=source_sha, now=now or datetime.now(timezone.utc)):
+                                  source_sha=source_sha, now=now or datetime.now(timezone.utc),
+                                  require_fresh=not _after_admission):
         raise SeriesAdmissionError("preflight is not READY or is not bound to this manifest/source")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     configuration = build_launch_configuration(
@@ -350,12 +380,40 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
         )
     except (InvalidSignature, ValueError) as exc:
         raise SeriesAdmissionError("owner authorization signature verification failed") from exc
-    return {"status": "ADMITTED", "scope": SERIES_SCOPE,
-            "launch_id": request["launch_id"], "manifest_sha256": manifest["manifest_sha256"],
-            "preflight_sha256": request_binding["preflight_sha256"],
-            "trust_policy_sha256": trust_sha, "authorization_sha256": hashlib.sha256(receipt_raw).hexdigest(),
-            "issuer_key_id": receipt.issuer_key_id,
-            "expires_at": request_binding["expires_at"]}
+    admitted = {"status": "ADMITTED", "scope": SERIES_SCOPE,
+                "launch_id": request["launch_id"], "manifest_sha256": manifest["manifest_sha256"],
+                "source_commit": source_sha,
+                "preflight_sha256": request_binding["preflight_sha256"],
+                "trust_policy_sha256": trust_sha,
+                "authorization_sha256": hashlib.sha256(receipt_raw).hexdigest(),
+                "issuer_key_id": receipt.issuer_key_id,
+                "expires_at": request_binding["expires_at"]}
+    if _after_admission:
+        consumed_path = Path(state_root) / f"{admitted['launch_id']}.json"
+        if consumed_path.is_symlink() or not consumed_path.is_file():
+            raise SeriesAdmissionError("post-admission revalidation requires the consumed launch receipt")
+        if _read_object(consumed_path, "consumed admission") != admitted:
+            raise SeriesAdmissionError("consumed admission receipt differs from current authorization")
+    return admitted
+
+
+def revalidate_consumed_owner_authorization(*, manifest_path: Path, preflight_path: Path,
+                                            candidate_checkout: Path, runtime_root: Path,
+                                            codex_binary: str, harbor_binary: Path,
+                                            python_binary: str, authorization_path: Path,
+                                            trust_policy_path: Path, state_root: Path,
+                                            result_root: Path, archive_root: Path,
+                                            now: datetime | None = None) -> dict[str, Any]:
+    """Recheck a consumed launch without restarting the preflight freshness window."""
+    return verify_owner_authorization(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+        codex_binary=codex_binary, harbor_binary=harbor_binary,
+        python_binary=python_binary, authorization_path=authorization_path,
+        trust_policy_path=trust_policy_path, state_root=state_root,
+        result_root=result_root, archive_root=archive_root, now=now,
+        _after_admission=True,
+    )
 
 
 def consume_launch_id(*, admitted: dict[str, Any], state_root: Path) -> Path:
