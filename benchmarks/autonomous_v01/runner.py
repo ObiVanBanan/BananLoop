@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from contextlib import closing
@@ -43,6 +44,31 @@ from benchmarks.autonomous_v01.arm_watchdog import (
 
 CATALOGUE = Path(__file__).with_name("task-catalogue.json")
 SOURCE_ACCESS_DECLARATION = Path(__file__).with_name("source-access-declaration.json")
+CODEX_STDOUT_LOG_MAX_BYTES = 8 * 1024 * 1024
+CODEX_STDERR_LOG_MAX_BYTES = 1 * 1024 * 1024
+_CODEX_LOG_CHUNK_BYTES = 64 * 1024
+
+
+def _drain_capped_process_stream(pipe, target: Path, limit: int,
+                                 output_limited: threading.Event,
+                                 result: dict[str, Any], stream_name: str) -> None:
+    """Drain a child pipe while writing at most its configured byte limit."""
+    written = 0
+    with target.open("wb") as stream:
+        while True:
+            chunk = pipe.read(_CODEX_LOG_CHUNK_BYTES)
+            if not chunk:
+                break
+            available = max(0, limit - written)
+            if available:
+                keep = chunk[:available]
+                stream.write(keep)
+                written += len(keep)
+            if len(chunk) > available:
+                output_limited.set()
+                result[f"{stream_name}_truncated"] = True
+        stream.flush()
+    result[f"{stream_name}_bytes_written"] = written
 
 
 def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str]]:
@@ -1206,28 +1232,126 @@ class CodexDirectBackend:
                    "--model", self.model, "-c", f"model_reasoning_effort={self.reasoning}",
                    "-C", str(repo), "--output-last-message",
                    str(arm_root / "codex-last-message.txt"), "-"]
-        with log.open("wb") as stdout_file, stderr.open("wb") as stderr_file:
-            process = subprocess.Popen(command, cwd=repo, stdin=subprocess.PIPE,
-                                       stdout=stdout_file, stderr=stderr_file, env=env,
-                                       start_new_session=(os.name != "nt" and inherited is None))
+        output_limited = threading.Event()
+        log_limits = {
+            "stdout_limit_bytes": CODEX_STDOUT_LOG_MAX_BYTES,
+            "stderr_limit_bytes": CODEX_STDERR_LOG_MAX_BYTES,
+            "stdout_truncated": False,
+            "stderr_truncated": False,
+            "stdout_bytes_written": 0,
+            "stderr_bytes_written": 0,
+        }
+        process = subprocess.Popen(
+            command, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env,
+            start_new_session=(os.name != "nt" and inherited is None),
+        )
+        assert process.stdout is not None and process.stderr is not None and process.stdin is not None
+        stdout_thread = threading.Thread(
+            target=_drain_capped_process_stream,
+            args=(process.stdout, log, CODEX_STDOUT_LOG_MAX_BYTES, output_limited,
+                  log_limits, "stdout"),
+            daemon=True,
+        )
+        stderr_result: dict[str, Any] = {}
+        stderr_thread = threading.Thread(
+            target=_drain_capped_process_stream,
+            args=(process.stderr, stderr, CODEX_STDERR_LOG_MAX_BYTES, output_limited,
+                  stderr_result, "stderr"),
+            daemon=True,
+        )
+
+        def send_prompt() -> None:
             try:
-                available = remaining()
-                if available <= 0:
-                    raise subprocess.TimeoutExpired(command, 0)
-                process.communicate(prompt.encode("utf-8"), timeout=available)
-                if remaining() <= 0:
-                    raise subprocess.TimeoutExpired(command, available)
-                status = "COMPLETED" if process.returncode == 0 else "FAILED"
+                process.stdin.write(prompt.encode("utf-8"))
+                process.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
+        stdout_thread.start()
+        stderr_thread.start()
+        input_thread = threading.Thread(target=send_prompt, daemon=True)
+        input_thread.start()
+        status: str | None = None
+        stop_proven = True
+        output_limit_stop_checked = False
+        while process.poll() is None:
+            if output_limited.is_set():
+                output_limit_stop_checked = True
+                if os.name == "nt" or inherited is not None:
+                    stop_proven = False
+                else:
+                    stop_proven = _terminate_arm_process(
+                        process, own_group=True, graceful=False,
+                    )
+                status = "FAILED_OUTPUT_LIMIT" if stop_proven else "INTERRUPTED_UNKNOWN"
+                break
+            available = remaining()
+            if available <= 0:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=inherited is None,
+                )
+                status = "TIMED_OUT" if stop_proven else "INTERRUPTED_UNKNOWN"
+                break
+            time.sleep(min(0.02, available))
+        if process.poll() is None:
+            try:
+                process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                status = "TIMED_OUT"
-                _terminate_arm_process(process, own_group=inherited is None)
-        observed = parse_codex_jsonl_usage(log)
+                stop_proven = _terminate_arm_process(
+                    process, own_group=(os.name != "nt" and inherited is None), graceful=False,
+                ) and stop_proven
+        input_thread.join(timeout=1)
+        stdout_thread.join(timeout=1)
+        stderr_thread.join(timeout=1)
+        if stdout_thread.is_alive() or stderr_thread.is_alive():
+            # A descendant retaining either pipe is still active; try to reap
+            # the isolated group and refuse a terminal result if quiescence is
+            # not proved (or if Windows/inherited supervision cannot prove it).
+            if os.name == "nt" or inherited is not None:
+                stop_proven = False
+            else:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=True, graceful=False,
+                ) and stop_proven
+            stdout_thread.join(timeout=1)
+            stderr_thread.join(timeout=1)
+            if stdout_thread.is_alive() or stderr_thread.is_alive():
+                stop_proven = False
+        log_limits["stderr_bytes_written"] = stderr_result.get("stderr_bytes_written", 0)
+        log_limits["stderr_truncated"] = bool(stderr_result.get("stderr_truncated", False))
+        log_limits["output_truncated"] = output_limited.is_set()
+        if output_limited.is_set() and not output_limit_stop_checked:
+            if os.name == "nt" or inherited is not None:
+                stop_proven = False
+            else:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=True, graceful=False,
+                ) and stop_proven
+        if status is None:
+            status = "COMPLETED" if process.returncode == 0 else "FAILED"
+        if log_limits["output_truncated"]:
+            observed = parse_codex_jsonl_usage(log)
+            observed["usage"] = None
+            observed["usage_unknown"] = True
+            if not stop_proven:
+                status = "INTERRUPTED_UNKNOWN"
+            elif status not in {"TIMED_OUT", "INTERRUPTED_UNKNOWN"}:
+                status = "FAILED_OUTPUT_LIMIT"
+        else:
+            observed = parse_codex_jsonl_usage(log)
         usage.record(arm_id, "codex_direct", observed)
         final_artifact = self.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm_root)
         return {"status":status, "returncode":process.returncode,
                 "model_turns_observed":observed["model_turns_observed"],
                 "usage_unknown":observed["usage_unknown"],
-                "repo":str(repo), "codex_events":str(log),
+                "repo":str(repo), "codex_events":str(log), "codex_stderr":str(stderr),
+                "codex_log_limits": log_limits,
                 "final_artifact":final_artifact}
 
     @staticmethod

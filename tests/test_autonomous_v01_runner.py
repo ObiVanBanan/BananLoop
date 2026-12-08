@@ -780,6 +780,9 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
                             time.time() + 10, usage)
     assert completed["status"] == "COMPLETED"
     assert completed["model_turns_observed"] == 1
+    assert completed["codex_log_limits"]["output_truncated"] is False
+    assert completed["codex_log_limits"]["stdout_bytes_written"] <= completed["codex_log_limits"]["stdout_limit_bytes"]
+    assert completed["codex_log_limits"]["stderr_bytes_written"] <= completed["codex_log_limits"]["stderr_limit_bytes"]
     assert (complete_root.parent / ".workspaces" / "arm-fake" / "README.md").read_text(encoding="utf-8") == "initial tree\n"
     assert completed["final_artifact"]["status"] == "CAPTURED"
     assert (complete_root / "final-artifacts" / "solution.py").read_text(encoding="utf-8") == "final candidate"
@@ -800,6 +803,60 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
     assert missing["status"] == "MISSING_OUTPUT"
     assert missing["files"] == []
     assert missing["violations"] == []
+
+
+def test_codex_direct_backend_caps_stdout_and_stderr_logs(tmp_path, monkeypatch,
+                                                         offline_artifact_inventory):
+    import benchmarks.autonomous_v01.runner as runner
+
+    monkeypatch.setattr(runner, "CODEX_STDOUT_LOG_MAX_BYTES", 1024)
+    monkeypatch.setattr(runner, "CODEX_STDERR_LOG_MAX_BYTES", 512)
+    initial = tmp_path / "initial"
+    initial.mkdir()
+    subprocess.run(["git", "init", "-q", str(initial)], check=True)
+    subprocess.run(["git", "-C", str(initial), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(initial), "config", "user.name", "Offline Test"], check=True)
+    (initial / "README.md").write_text("initial tree\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(initial), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(initial), "commit", "-qm", "initial"], check=True)
+    base_sha = subprocess.run(["git", "-C", str(initial), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    instruction = tmp_path / "instruction.md"
+    instruction.write_text("fake bounded-output task", encoding="utf-8")
+    fake_codex = tmp_path / "fake-codex-output-flood"
+    fake_codex.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os,sys\n"
+        "os.makedirs('benchmarks/fake',exist_ok=True)\n"
+        "open('benchmarks/fake/solution.py','w').write('final')\n"
+        "sys.stdout.buffer.write(b'x'*200000); sys.stdout.flush()\n"
+        "sys.stderr.buffer.write(b'y'*100000); sys.stderr.flush()\n",
+        encoding="utf-8",
+    )
+    fake_codex.chmod(0o755)
+    _dispatch_fake_executables_through_python(monkeypatch, fake_codex)
+    backend = CodexDirectBackend(
+        codex_binary=str(fake_codex), model="fake-model", reasoning="high",
+        task_instruction=instruction, dev_command=["python", "fake_dev.py"],
+        initial_repo=initial, base_sha=base_sha,
+    )
+    arm_root = tmp_path / "arm-capped-output"
+    arm_root.mkdir()
+    result = backend.run(
+        "arm-capped-output", {"task_id": "task-fake",
+                              "adapter": {"candidate_path": "benchmarks/fake/solution.py"}},
+        arm_root, time.time() + 10, UsageLedger(tmp_path / "usage.sqlite3"),
+    )
+    assert result["status"] in {"FAILED_OUTPUT_LIMIT", "INTERRUPTED_UNKNOWN"}
+    limits = result["codex_log_limits"]
+    assert limits["stdout_truncated"] is True
+    assert limits["stderr_truncated"] is True
+    assert limits["output_truncated"] is True
+    assert limits["stdout_bytes_written"] == 1024
+    assert limits["stderr_bytes_written"] == 512
+    assert (arm_root / "codex-events.jsonl").stat().st_size <= 1024
+    assert (arm_root / "codex-stderr.log").stat().st_size <= 512
+    assert result["usage_unknown"] is True
 
 
 def test_snapshot_missing_output_root_is_missing_but_symlink_root_is_invalid(tmp_path):

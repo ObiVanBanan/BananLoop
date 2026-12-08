@@ -42,6 +42,14 @@ cannot admit a new launch; changed or expired inputs cannot continue an admitted
 one. Failure stops dispatch, persists UNKNOWN/unlaunched records, and the
 single-use authorization cannot be replayed.
 
+Codex Direct stdout event logs are capped at 8 MiB per arm and stderr logs at
+1 MiB per arm. The launcher drains both pipes while retaining no more than those
+limits; exceeding either limit stops the child and marks token usage unknown.
+If the isolated child process group is proven quiescent the arm is a terminal
+`FAILED_OUTPUT_LIMIT`; if not, it is `INTERRUPTED_UNKNOWN` and the series stops
+before another arm or scoring. The archive index covers the bounded log bytes
+and records the per-stream byte counts and truncation flags in the arm receipt.
+
 To provision the gate, the owner must establish the signer identity out of
 band, add only that public key and role to the existing protected trust policy,
 and retain the private signing key outside the repository and benchmark
