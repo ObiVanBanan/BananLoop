@@ -45,18 +45,21 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                                codex_binary: str, harbor_binary: Path,
                                python_binary: str) -> dict[str, Any]:
     """Return the non-secret, exact launch inputs to be approved and hashed."""
-    manifest_path = Path(manifest_path).resolve(strict=True)
-    preflight_path = Path(preflight_path).resolve(strict=True)
-    candidate_checkout = Path(candidate_checkout).resolve(strict=True)
-    runtime_root = Path(runtime_root).resolve(strict=True)
-    harbor_binary = Path(harbor_binary).resolve(strict=True)
+    raw_paths = (Path(manifest_path), Path(preflight_path), Path(candidate_checkout),
+                 Path(runtime_root), Path(harbor_binary))
+    if any(path.is_symlink() for path in raw_paths):
+        raise SeriesAdmissionError("launch inputs must not be symlinks")
+    manifest_path, preflight_path, candidate_checkout, runtime_root, harbor_binary = (
+        path.resolve(strict=True) for path in raw_paths
+    )
     manifest = _read_object(manifest_path, "manifest")
     return {
         "schema": "bananloop-autonomous-v01-production-launch-v1",
-        "command": ["python", "-m", "benchmarks.autonomous_v01.runner", "execute",
+        "command": [python_binary, "-m", "benchmarks.autonomous_v01.runner", "execute",
                     "--manifest", str(manifest_path), "--preflight", str(preflight_path),
                     "--candidate-checkout", str(candidate_checkout),
-                    "--runtime-root", str(runtime_root), "--authorization", "owner-receipt.json"],
+                    "--runtime-root", str(runtime_root), "--authorization", "owner-receipt.json",
+                    "--codex-binary", codex_binary, "--harbor-binary", str(harbor_binary)],
         "manifest_sha256": manifest.get("manifest_sha256"),
         "preflight_file_sha256": sha256_file(preflight_path),
         "candidate_source_sha": manifest.get("candidate_source_sha"),
@@ -81,6 +84,7 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
                                candidate_checkout: Path, runtime_root: Path,
                                codex_binary: str, harbor_binary: Path,
                                python_binary: str, launch_id: str,
+                               trust_policy_path: Path | None,
                                expires_at: str) -> dict[str, Any]:
     """Create the exact approval request; it is not an authorization receipt."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}", launch_id):
@@ -98,18 +102,29 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
     preflight_bound = (preflight.get("schema") == "bananloop-autonomous-v01-preflight-v1"
                        and preflight.get("manifest_sha256") == manifest["manifest_sha256"]
                        and preflight.get("candidate_source_sha") == manifest.get("candidate_source_sha"))
-    preflight_ready = preflight_bound and preflight.get("status") == "READY_NON_RPDI_DIAGNOSTIC" \
-        and preflight.get("blockers") == []
+    preflight_ready = preflight_bound and _valid_ready_preflight(
+        preflight, manifest_sha=manifest["manifest_sha256"],
+        source_sha=manifest["candidate_source_sha"], now=datetime.now(timezone.utc),
+    )
     if expiry <= datetime.now(timezone.utc):
         raise SeriesAdmissionError("authorization request expiry must be in the future")
+    trust_policy_sha = None
+    if trust_policy_path is not None:
+        try:
+            _, trust_policy_sha = load_trust_policy(trust_policy_path)
+        except (OSError, EvidenceError, ValueError):
+            trust_policy_sha = None
+    ready = bool(preflight_ready and trust_policy_sha)
     request = {
         "schema": AUTHORIZATION_SCHEMA,
-        "status": ("READY_FOR_OWNER_REVIEW" if preflight_ready
-                   else "REVIEW_ONLY_BLOCKED_PREFLIGHT"),
-        "ready_to_authorize": bool(preflight_ready),
+        "status": ("READY_FOR_OWNER_REVIEW" if ready else
+                   "REVIEW_ONLY_BLOCKED_PREFLIGHT" if not preflight_ready else
+                   "REVIEW_ONLY_TRUST_ANCHOR_UNAVAILABLE"),
+        "ready_to_authorize": ready,
         "preflight_status": preflight.get("status"),
         "preflight_blockers": preflight.get("blockers", []),
         "preflight_binding_valid": bool(preflight_bound),
+        "trust_policy_sha256": trust_policy_sha,
         "scope": SERIES_SCOPE,
         "launch_id": launch_id,
         "manifest_sha256": manifest["manifest_sha256"],
@@ -130,7 +145,7 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
         "expires_at": expiry.isoformat().replace("+00:00", "Z"),
         "notice": "Approval is valid only for this exact manifest, preflight, source, command and policy.",
     }
-    if preflight_ready:
+    if ready:
         payload = authorization_signing_payload(request)
         request["receipt_payload"] = payload
         request["receipt_subject_sha256"] = canonical_sha(payload)
@@ -151,6 +166,7 @@ def authorization_signing_payload(request: dict[str, Any]) -> dict[str, str]:
         "launch_configuration_sha256": str(request.get("launch_configuration_sha256")),
         "launch_id": str(request.get("launch_id")),
         "expires_at": str(request.get("expires_at")),
+        "trust_policy_sha256": str(request.get("trust_policy_sha256")),
         "execution_policy_sha256": canonical_sha(policy),
     }
 
@@ -175,6 +191,27 @@ def _timestamp(value: str, label: str) -> datetime:
     if result.tzinfo is None or result.utcoffset() is None:
         raise SeriesAdmissionError(f"{label} must include a timezone")
     return result.astimezone(timezone.utc)
+
+
+def _valid_ready_preflight(preflight: dict[str, Any], *, manifest_sha: str,
+                           source_sha: str, now: datetime) -> bool:
+    if (preflight.get("schema") != "bananloop-autonomous-v01-preflight-v1"
+            or preflight.get("status") != "READY_NON_RPDI_DIAGNOSTIC"
+            or preflight.get("blockers") != []
+            or preflight.get("manifest_sha256") != manifest_sha
+            or preflight.get("candidate_source_sha") != source_sha
+            or preflight.get("eligible_task_ids") != sorted(TASK_IDS)
+            or preflight.get("planned_distinct_tasks") != EXPECTED_TASK_COUNT
+            or preflight.get("arms") != EXPECTED_TASK_COUNT * 2
+            or preflight.get("arm_deadline_seconds") != ARM_SECONDS
+            or preflight.get("call_limit_policy") != "OBSERVE_ONLY"):
+        return False
+    try:
+        stamp = _timestamp(preflight.get("generated_at"), "preflight generated_at")
+    except SeriesAdmissionError:
+        return False
+    age = (now.astimezone(timezone.utc) - stamp).total_seconds()
+    return 0 <= age <= MAX_PREFLIGHT_AGE_SECONDS
 
 
 def _validate_manifest(manifest: dict[str, Any]) -> None:
@@ -220,6 +257,8 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
     """Verify protected trust root, fresh READY, exact request bindings and signature."""
     manifest = _read_object(Path(manifest_path), "manifest")
     preflight = _read_object(Path(preflight_path), "preflight")
+    if Path(authorization_path).is_symlink() or not Path(authorization_path).is_file():
+        raise SeriesAdmissionError("owner receipt is missing or unsafe")
     receipt_raw = Path(authorization_path).read_bytes()
     try:
         receipt = SignedEvidence.model_validate_json(receipt_raw, strict=True)
@@ -235,17 +274,10 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
     source_sha = manifest.get("candidate_source_sha")
     if not re.fullmatch(r"[0-9a-f]{40}", str(source_sha)) or head != source_sha or dirty:
         raise SeriesAdmissionError("candidate source is absent, differs from manifest, or checkout is dirty")
-    if (preflight.get("schema") != "bananloop-autonomous-v01-preflight-v1"
-            or preflight.get("status") != "READY_NON_RPDI_DIAGNOSTIC"
-            or preflight.get("blockers") != []
-            or preflight.get("manifest_sha256") != manifest["manifest_sha256"]
-            or preflight.get("candidate_source_sha") != source_sha):
+    if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
+                                  source_sha=source_sha, now=now or datetime.now(timezone.utc)):
         raise SeriesAdmissionError("preflight is not READY or is not bound to this manifest/source")
-    generated = _timestamp(preflight.get("generated_at"), "preflight generated_at")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-    age = (current - generated).total_seconds()
-    if age < 0 or age > MAX_PREFLIGHT_AGE_SECONDS:
-        raise SeriesAdmissionError("preflight is stale or dated in the future")
     configuration = build_launch_configuration(
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=candidate_checkout, runtime_root=runtime_root,
@@ -261,7 +293,8 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
             or request.get("preflight_sha256") != sha256_file(Path(preflight_path))
             or request.get("source_commit") != source_sha
             or request.get("launch_configuration") != configuration
-            or request.get("launch_configuration_sha256") != canonical_sha(configuration)):
+            or request.get("launch_configuration_sha256") != canonical_sha(configuration)
+            or request.get("trust_policy_sha256") != trust_sha):
         raise SeriesAdmissionError("authorization request does not match the exact launch inputs")
     expiry = _timestamp(request.get("expires_at"), "request expires_at")
     if expiry <= current:

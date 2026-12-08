@@ -52,6 +52,9 @@ def prepared(tmp_path):
         "status": "READY_NON_RPDI_DIAGNOSTIC", "blockers": [],
         "manifest_sha256": manifest["manifest_sha256"],
         "candidate_source_sha": source_sha,
+        "eligible_task_ids": sorted(TASK_IDS), "planned_distinct_tasks": 12,
+        "arms": 24, "arm_deadline_seconds": ARM_SECONDS,
+        "call_limit_policy": "OBSERVE_ONLY",
         "generated_at": now.isoformat().replace("+00:00", "Z"),
     }), encoding="utf-8")
     runtime = tmp_path / "runtime"
@@ -59,14 +62,6 @@ def prepared(tmp_path):
     harbor = tmp_path / "harbor"
     harbor.write_text("placeholder", encoding="utf-8")
     harbor.chmod(0o700)
-    request_path = tmp_path / "authorization-request.json"
-    request = build_authorization_request(
-        manifest_path=manifest_path, preflight_path=preflight_path,
-        candidate_checkout=repo, runtime_root=runtime, codex_binary="codex",
-        harbor_binary=harbor, python_binary="python3", launch_id="are-test-20261208",
-        expires_at=(now + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
-    )
-    request_path.write_text(json.dumps(request, sort_keys=True), encoding="utf-8")
     owner_key = Ed25519PrivateKey.generate()
     public_key = owner_key.public_key().public_bytes(
         serialization.Encoding.Raw, serialization.PublicFormat.Raw,
@@ -82,6 +77,15 @@ def prepared(tmp_path):
                      "permitted_roles": [AUTHORIZER_ROLE], "revoked": False}],
     }))
     trust_policy_path.chmod(0o600)
+    request_path = tmp_path / "authorization-request.json"
+    request = build_authorization_request(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=repo, runtime_root=runtime, codex_binary="codex",
+        harbor_binary=harbor, python_binary="python3", launch_id="are-test-20261208",
+        trust_policy_path=trust_policy_path,
+        expires_at=(now + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+    )
+    request_path.write_text(json.dumps(request, sort_keys=True), encoding="utf-8")
     return locals()
 
 
@@ -127,12 +131,22 @@ def test_missing_or_changed_ready_preflight_fails_before_admission(prepared):
         _verify(prepared, receipt)
 
 
-def test_authorization_for_other_source_or_tampered_signature_fails(prepared):
+def test_tampered_authorization_signature_fails(prepared):
     receipt = _write_receipt(prepared)
     raw = bytearray(receipt.read_bytes())
     raw[-4] = ord("0") if raw[-4] != ord("0") else ord("1")
     receipt.write_bytes(raw)
     with pytest.raises(SeriesAdmissionError):
+        _verify(prepared, receipt)
+
+
+def test_authorization_is_bound_to_exact_request_bytes(prepared):
+    receipt = _write_receipt(prepared)
+    request_path = prepared["request_path"]
+    request = json.loads(request_path.read_text())
+    request["launch_configuration"]["task_ids"] = []
+    request_path.write_text(json.dumps(request, sort_keys=True))
+    with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
         _verify(prepared, receipt)
 
 
@@ -146,9 +160,24 @@ def test_blocked_preflight_can_only_produce_review_request_not_signable_approval
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         codex_binary="codex", harbor_binary=prepared["harbor"],
         python_binary="python3", launch_id="are-blocked-20261208",
+        trust_policy_path=prepared["trust_policy_path"],
         expires_at=(datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
     )
     assert request["status"] == "REVIEW_ONLY_BLOCKED_PREFLIGHT"
     assert "receipt_payload" not in request
     with pytest.raises(SeriesAdmissionError, match="review-only"):
         authorization_signing_payload(request)
+
+
+def test_missing_external_trust_anchor_cannot_make_signable_request(prepared):
+    request = build_authorization_request(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"],
+        python_binary="python3", launch_id="are-no-trust-20261208",
+        trust_policy_path=prepared["tmp_path"] / "missing-policy.json",
+        expires_at=(datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+    )
+    assert request["status"] == "REVIEW_ONLY_TRUST_ANCHOR_UNAVAILABLE"
+    assert request["ready_to_authorize"] is False
+    assert "receipt_payload" not in request

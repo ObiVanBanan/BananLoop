@@ -14,12 +14,14 @@ trusted ownership/permissions.
 
 The authorization request binds the canonical frozen manifest digest, the
 byte digest of the READY preflight, candidate Git SHA, unique launch ID, exact
-launch configuration/command digest, expiry, 12×2 arm count, 3600-second
+launch configuration/command digest, protected trust-policy digest, expiry,
+12×2 arm count, 3600-second
 per-arm deadline, `OBSERVE_ONLY`, no paid API or fallback, and post-run-only
 scoring. Its signed receipt is `SPEND_AUTHORIZATION` / `ACCEPTED` with issuer
 role `ARE_AUTONOMOUS_V01_AUTHORIZER`, subject equal to the canonical request
 payload digest, and the exact payload exposed in `receipt_payload` by the
-request builder. A preflight that is not READY creates a
+request builder. A preflight that is not READY, is stale, or is not bound to all
+12 task IDs creates a
 `REVIEW_ONLY_BLOCKED_PREFLIGHT` request without a signable payload. The verifier
 rechecks the preflight, manifest, clean source checkout and signature at use
 time. `consume_launch_id()` creates an exclusive durable receipt to reject
