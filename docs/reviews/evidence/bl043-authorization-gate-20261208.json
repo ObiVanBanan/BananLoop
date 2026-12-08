@@ -2,10 +2,10 @@
   "authorization": {
     "owner_receipt_found": false,
     "protected_trust_policy_found": false,
-    "provisioning": "Owner must provision canonical protected public-key policy and sign exact final-SHA request with the owner-controlled private key; no local initializer was found.",
+    "provisioning": "Signed Ed25519 mode remains available for cryptographic attribution; the default interactive mode creates a local-only, non-identity audit receipt after the operator reviews the full 64-hex subject SHA and types OK or YES, without an external trust anchor.",
     "ready_to_authorize": false,
     "receipt_payload_created": false,
-    "required_policy_path": "/home/sonik/.config/bananloop/autonomous-v01-trust-policy.json",
+    "required_policy_path": null,
     "signature_created": false,
     "status": "REVIEW_ONLY_TRUST_ANCHOR_UNAVAILABLE"
   },
@@ -23,12 +23,21 @@
       "stderr_bytes_per_arm": 1048576,
       "stdout_bytes_per_arm": 8388608
     },
-    "execute_command_status": "IMPLEMENTED_AND_GATED; NOT_INVOKED",
+    "execute_command_status": "IMPLEMENTED; CLI PROMPTS FOR LOCAL OWNER CONFIRMATION WHEN --trust-policy IS OMITTED; NOT_INVOKED",
     "output_limit_outcome": "FAILED_OUTPUT_LIMIT only after isolated process-group quiescence; otherwise INTERRUPTED_UNKNOWN and series stop",
     "owner_role": "ARE_AUTONOMOUS_V01_AUTHORIZER",
     "production_dispatcher": "benchmarks/autonomous_v01/production_series.py",
     "runner_execute_command_available": true,
     "source_and_runtime_pins_rechecked_before_launcher": true
+  },
+  "local_confirmation": {
+    "authorization_mode": "LOCAL_INTERACTIVE_AUDIT_ONLY; cannot satisfy SIGNED_ED25519 mode",
+    "audit_receipt": "0600 owner-receipt.json plus sibling authorization-request.json",
+    "binding": "manifest, fresh bound preflight, exact command/configuration, source, runtime digest, policy, expiry and unique launch ID",
+    "confirmation": "Operator types OK or YES after reviewing the complete manifest, command and 64-hex subject digest.",
+    "expiry_hours": 36,
+    "trust_boundary": "local interactive audit only; does not establish operator identity and is forgeable by users or code with local write access",
+    "testing": "synthetic no-model 24-arm state-machine run with local receipt; external provider calls=0"
   },
   "independent_review_findings_and_response": {
     "reviewer_findings": "No reproducible defects reported; uncapped Codex Direct stdout/stderr and stale evidence assertions were called out. The separate HUMAN_REVIEW_REQUIRED verdict referred to a specific uncapped live call and is not acceptance of this production series.",
@@ -40,5 +49,5 @@
   "latest_reviewed_implementation_sha": "a70add3950a416e64f060959c54ebe81d342a312",
   "review_date": "2026-12-08",
   "schema": "bananloop-bl043-authorization-review-v2",
-  "status": "IMPLEMENTED_REVIEWABLE; OWNER_TRUST_AND_LIVE_ACCEPTANCE_BLOCKED"
+  "status": "IMPLEMENTED_REVIEWABLE; LOCAL_CONFIRMATION_PATH_TESTED; EXACT_SHA_REVIEW_AND_LIVE_CONFIRMATION_REQUIRED"
 }

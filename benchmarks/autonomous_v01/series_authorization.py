@@ -1,8 +1,8 @@
-"""Fail-closed, manifest-bound authorization for a future ARE production series.
+"""Fail-closed, manifest-bound owner approval for a future ARE production series.
 
-This module verifies an owner-issued Ed25519 receipt against the protected
-public trust policy used by the repository's signed-evidence framework. It
-does not create keys, authorize itself, or launch any model/evaluator work.
+Supports separately selected Ed25519 authorization and explicitly local,
+interactive audit confirmation. Local confirmation is not identity proof.
+Neither mode launches model/evaluator work from this module.
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +28,36 @@ AUTHORIZATION_SCHEMA = "bananloop-autonomous-v01-series-authorization-request-v1
 AUTHORIZER_ROLE = "ARE_AUTONOMOUS_V01_AUTHORIZER"
 SERIES_SCOPE = "ARE_AUTONOMOUS_V01_NON_RPDI14_DIAGNOSTIC"
 MAX_PREFLIGHT_AGE_SECONDS = 3600
+LOCAL_CONFIRMATION_SCHEMA = "bananloop-autonomous-v01-local-owner-confirmation-v1"
+
+
+def _check_local_confirmation_directory(parent: Path) -> None:
+    """Require a private same-user directory for local audit evidence."""
+    if any(path.is_symlink() for path in (parent, *parent.parents)):
+        raise SeriesAdmissionError("local confirmation directory is unsafe")
+    try:
+        directory = parent.stat()
+        if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.geteuid()
+                or stat.S_IMODE(directory.st_mode) & 0o077):
+            raise SeriesAdmissionError("local confirmation directory must be owner-owned and mode 0700")
+    except OSError as exc:
+        raise SeriesAdmissionError("local confirmation directory is unavailable") from exc
+
+
+def _check_local_confirmation_files(receipt_path: Path, request_path: Path) -> None:
+    """Require private same-user files beneath a private same-user directory."""
+    parent = Path(receipt_path).parent
+    if parent.is_symlink() or request_path.parent != parent:
+        raise SeriesAdmissionError("local confirmation directory is unsafe")
+    _check_local_confirmation_directory(parent)
+    try:
+        for path in (Path(receipt_path), Path(request_path)):
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                raise SeriesAdmissionError("local confirmation files must be owner-owned mode 0600 regular files")
+    except OSError as exc:
+        raise SeriesAdmissionError("local confirmation files or private directory are unavailable") from exc
 
 
 class SeriesAdmissionError(ValueError):
@@ -62,35 +93,44 @@ def sha256_tree(path: Path) -> str:
 def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                                candidate_checkout: Path, runtime_root: Path,
                                codex_binary: str, harbor_binary: Path,
-                               python_binary: str, trust_policy_path: Path,
+                               python_binary: str, trust_policy_path: Path | None,
                                state_root: Path, result_root: Path,
-                               archive_root: Path) -> dict[str, Any]:
+                               archive_root: Path,
+                               authorization_path: Path | None = None) -> dict[str, Any]:
     """Return the non-secret, exact launch inputs to be approved and hashed."""
     raw_paths = (Path(manifest_path), Path(preflight_path), Path(candidate_checkout),
-                 Path(runtime_root), Path(harbor_binary), Path(trust_policy_path),
+                 Path(runtime_root), Path(harbor_binary),
+                 Path(trust_policy_path) if trust_policy_path is not None else None,
                  Path(state_root), Path(result_root), Path(archive_root))
-    if any(path.is_symlink() for path in raw_paths):
+    if any(path is not None and path.is_symlink() for path in raw_paths):
         raise SeriesAdmissionError("launch inputs must not be symlinks")
     (manifest_path, preflight_path, candidate_checkout, runtime_root,
      harbor_binary) = (path.resolve(strict=True) for path in raw_paths[:5])
-    trust_policy_path = raw_paths[5].resolve(strict=False)
+    trust_policy_path = raw_paths[5].resolve(strict=False) if raw_paths[5] is not None else None
     state_root, result_root, archive_root = (path.resolve(strict=False) for path in raw_paths[6:])
     manifest = _read_object(manifest_path, "manifest")
+    authorization_path = (Path(authorization_path).resolve(strict=False)
+                          if authorization_path is not None else Path("owner-receipt.json"))
+    command = [python_binary, "-m", "benchmarks.autonomous_v01.runner", "execute",
+               "--manifest", str(manifest_path), "--preflight", str(preflight_path),
+               "--candidate-checkout", str(candidate_checkout),
+               "--runtime-root", str(runtime_root), "--authorization", str(authorization_path),
+               "--state-root", str(state_root), "--result-root", str(result_root),
+               "--archive-root", str(archive_root), "--codex-binary", codex_binary,
+               "--harbor-binary", str(harbor_binary)]
+    if trust_policy_path is not None:
+        command.extend(["--trust-policy", str(trust_policy_path)])
     return {
         "schema": "bananloop-autonomous-v01-production-launch-v1",
-        "command": [python_binary, "-m", "benchmarks.autonomous_v01.runner", "execute",
-                    "--manifest", str(manifest_path), "--preflight", str(preflight_path),
-                    "--candidate-checkout", str(candidate_checkout),
-                    "--runtime-root", str(runtime_root), "--authorization", "owner-receipt.json",
-                    "--trust-policy", str(trust_policy_path), "--state-root", str(state_root),
-                    "--result-root", str(result_root), "--archive-root", str(archive_root),
-                    "--codex-binary", codex_binary, "--harbor-binary", str(harbor_binary)],
+        "command": command,
+        "working_directory": str(candidate_checkout),
+        "authorization_mode": "SIGNED_ED25519" if trust_policy_path else "LOCAL_INTERACTIVE_AUDIT_ONLY",
         "manifest_sha256": manifest.get("manifest_sha256"),
         "preflight_file_sha256": sha256_file(preflight_path),
         "candidate_source_sha": manifest.get("candidate_source_sha"),
         "runtime_root": str(runtime_root),
         "runtime_tree_sha256": sha256_tree(runtime_root),
-        "trust_policy_path": str(trust_policy_path),
+        "trust_policy_path": str(trust_policy_path) if trust_policy_path else None,
         "series_state_root": str(state_root),
         "series_result_root": str(result_root),
         "series_archive_root": str(archive_root),
@@ -213,6 +253,210 @@ def authorization_signing_payload(request: dict[str, Any]) -> dict[str, str]:
     }
 
 
+def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path,
+                                    candidate_checkout: Path, runtime_root: Path,
+                                    codex_binary: str, harbor_binary: Path,
+                                    python_binary: str, launch_id: str,
+                                    state_root: Path, result_root: Path, archive_root: Path,
+                                    receipt_path: Path, expires_at: str,
+                                    confirmation: str,
+                                    reviewed_subject_sha256: str,
+                                    now: datetime | None = None) -> dict[str, Any]:
+    """Record an explicit local interactive approval; this is not an identity signature."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}", launch_id):
+        raise SeriesAdmissionError("launch_id must be a unique 8-128 character identifier")
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expiry = _timestamp(expires_at, "expires_at")
+    if expiry <= current:
+        raise SeriesAdmissionError("authorization expiry must be in the future")
+    manifest = _read_object(Path(manifest_path), "manifest")
+    preflight = _read_object(Path(preflight_path), "preflight")
+    _validate_manifest(manifest)
+    if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
+                                  source_sha=manifest["candidate_source_sha"], now=current):
+        raise SeriesAdmissionError("preflight is not READY, fresh, and bound to manifest/source")
+    head = subprocess.run(["git", "-C", str(candidate_checkout), "rev-parse", "--verify", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(candidate_checkout), "status", "--porcelain",
+                            "--untracked-files=all"], check=True, capture_output=True,
+                           text=True).stdout.strip()
+    if head != manifest["candidate_source_sha"] or dirty:
+        raise SeriesAdmissionError("candidate source differs from manifest or checkout is dirty")
+    if Path(result_root).exists() or Path(archive_root).exists():
+        raise SeriesAdmissionError("approved result/archive roots must be new")
+    target = Path(receipt_path)
+    request_path = target.with_name("authorization-request.json")
+    if (target.is_symlink() or target.exists() or request_path.is_symlink()
+            or request_path.exists()):
+        raise SeriesAdmissionError("local confirmation receipt/request paths must be new and not symlinks")
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _check_local_confirmation_directory(target.parent)
+    configuration = build_launch_configuration(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+        codex_binary=codex_binary, harbor_binary=harbor_binary,
+        python_binary=python_binary, trust_policy_path=None,
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        authorization_path=receipt_path,
+    )
+    execution_policy = {
+        "arm_count": 24, "seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
+        "paid_api": False, "provider_fallback": False, "hard_call_or_iteration_cap": False,
+        "scoring": "after_all_24_arms_terminal_and_frozen",
+        "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED",
+    }
+    subject = {
+        "manifest_sha256": manifest["manifest_sha256"],
+        "preflight_sha256": sha256_file(Path(preflight_path)),
+        "source_commit": manifest["candidate_source_sha"],
+        "launch_configuration_sha256": canonical_sha(configuration),
+        "launch_id": launch_id,
+        "execution_policy_sha256": canonical_sha(execution_policy),
+        "expires_at": expiry.isoformat().replace("+00:00", "Z"),
+    }
+    subject_sha = canonical_sha(subject)
+    if reviewed_subject_sha256 != subject_sha:
+        raise SeriesAdmissionError("reviewed manifest/configuration changed before confirmation")
+    if confirmation not in {"OK", "YES"}:
+        raise SeriesAdmissionError("interactive owner did not confirm with OK or YES")
+    receipt = {
+        "schema": LOCAL_CONFIRMATION_SCHEMA,
+        "authorization_mode": "LOCAL_INTERACTIVE_AUDIT_ONLY",
+        "status": "LOCAL_OWNER_CONFIRMED",
+        "assurance": "LOCAL_INTERACTIVE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY",
+        "confirmed_at": current.isoformat().replace("+00:00", "Z"),
+        "confirmation": confirmation,
+        "reviewed_subject_sha256": reviewed_subject_sha256,
+        "subject": subject,
+        "launch_configuration": configuration,
+        "execution_policy": execution_policy,
+        "notice": "This local receipt records an interactive confirmation on this machine; it does not prove who confirmed it or resist a local administrator/code modification.",
+    }
+    try:
+        request = {"schema": AUTHORIZATION_SCHEMA,
+                   "authorization_mode": "LOCAL_INTERACTIVE_AUDIT_ONLY",
+                   "status": "LOCAL_OWNER_CONFIRMATION_RECORDED",
+                   "assurance": receipt["assurance"], "subject": subject,
+                   "launch_configuration": configuration, "execution_policy": execution_policy,
+                   "reviewed_subject_sha256": reviewed_subject_sha256,
+                   "notice": receipt["notice"]}
+        request_fd = os.open(request_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(request_fd, "wb") as stream:
+            stream.write(json.dumps(request, sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False).encode() + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(json.dumps(receipt, sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False).encode() + b"\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError as exc:
+        raise SeriesAdmissionError("local confirmation receipt path already exists") from exc
+    _check_local_confirmation_files(target, request_path)
+    return receipt
+
+
+def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: Path,
+                                    preflight_path: Path, candidate_checkout: Path,
+                                    runtime_root: Path, codex_binary: str,
+                                    harbor_binary: Path, python_binary: str,
+                                    state_root: Path, result_root: Path, archive_root: Path,
+                                    request_path: Path,
+                                    authorization_path: Path,
+                                    now: datetime | None = None,
+                                    after_admission: bool = False) -> dict[str, Any]:
+    """Verify exact local approval bindings; the local audit is forgeable by local code/users."""
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    manifest = _read_object(Path(manifest_path), "manifest")
+    preflight = _read_object(Path(preflight_path), "preflight")
+    _validate_manifest(manifest)
+    if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
+                                  source_sha=manifest["candidate_source_sha"], now=current,
+                                  require_fresh=not after_admission):
+        raise SeriesAdmissionError("preflight is not READY, fresh, and bound to manifest/source")
+    head = subprocess.run(["git", "-C", str(candidate_checkout), "rev-parse", "--verify", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(candidate_checkout), "status", "--porcelain",
+                            "--untracked-files=all"], check=True, capture_output=True,
+                           text=True).stdout.strip()
+    if head != manifest["candidate_source_sha"] or dirty:
+        raise SeriesAdmissionError("candidate source differs from manifest or checkout is dirty")
+    configuration = build_launch_configuration(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+        codex_binary=codex_binary, harbor_binary=harbor_binary,
+        python_binary=python_binary, trust_policy_path=None,
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        authorization_path=authorization_path,
+    )
+    policy = {
+        "arm_count": 24, "seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
+        "paid_api": False, "provider_fallback": False, "hard_call_or_iteration_cap": False,
+        "scoring": "after_all_24_arms_terminal_and_frozen",
+        "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED",
+    }
+    subject = receipt.get("subject")
+    if not isinstance(subject, dict):
+        raise SeriesAdmissionError("local owner confirmation has no subject")
+    expected = {
+        "manifest_sha256": manifest["manifest_sha256"],
+        "preflight_sha256": sha256_file(Path(preflight_path)),
+        "source_commit": manifest["candidate_source_sha"],
+        "launch_configuration_sha256": canonical_sha(configuration),
+        "launch_id": subject.get("launch_id"),
+        "execution_policy_sha256": canonical_sha(policy),
+        "expires_at": subject.get("expires_at"),
+    }
+    if (receipt.get("schema") != LOCAL_CONFIRMATION_SCHEMA
+            or receipt.get("authorization_mode") != "LOCAL_INTERACTIVE_AUDIT_ONLY"
+            or receipt.get("status") != "LOCAL_OWNER_CONFIRMED"
+            or receipt.get("assurance") != "LOCAL_INTERACTIVE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"
+            or receipt.get("launch_configuration") != configuration
+            or receipt.get("execution_policy") != policy or subject != expected):
+        raise SeriesAdmissionError("local confirmation does not match exact launch inputs")
+    expires = _timestamp(subject["expires_at"], "confirmation expires_at")
+    if expires <= current:
+        raise SeriesAdmissionError("local owner confirmation has expired")
+    confirmed_at = _timestamp(receipt.get("confirmed_at"), "confirmed_at")
+    if confirmed_at > current or confirmed_at > expires:
+        raise SeriesAdmissionError("local confirmation timestamp is invalid")
+    subject_sha = canonical_sha(subject)
+    if (receipt.get("confirmation") not in {"OK", "YES"}
+            or receipt.get("reviewed_subject_sha256") != subject_sha):
+        raise SeriesAdmissionError("local confirmation does not match the reviewed manifest/configuration")
+    expected_request = {"schema": AUTHORIZATION_SCHEMA,
+                        "authorization_mode": "LOCAL_INTERACTIVE_AUDIT_ONLY",
+                        "status": "LOCAL_OWNER_CONFIRMATION_RECORDED",
+                        "assurance": receipt["assurance"], "subject": subject,
+                        "launch_configuration": configuration,
+                        "execution_policy": policy,
+                        "reviewed_subject_sha256": subject_sha, "notice": receipt.get("notice")}
+    try:
+        actual_request = _read_object(Path(request_path), "authorization request")
+    except SeriesAdmissionError as exc:
+        raise SeriesAdmissionError("local confirmation review request is missing or unsafe") from exc
+    if actual_request != expected_request:
+        raise SeriesAdmissionError("local confirmation review request was changed")
+    _check_local_confirmation_files(Path(authorization_path), Path(request_path))
+    admitted = {"status": "ADMITTED_LOCAL_AUDIT_ONLY", "scope": SERIES_SCOPE,
+                "launch_id": subject["launch_id"], "manifest_sha256": subject["manifest_sha256"],
+                "source_commit": subject["source_commit"],
+                "preflight_sha256": subject["preflight_sha256"],
+                "authorization_sha256": canonical_sha(receipt),
+                "expires_at": subject["expires_at"],
+                "assurance": receipt["assurance"]}
+    if after_admission:
+        consumed_path = Path(state_root) / f"{admitted['launch_id']}.json"
+        if consumed_path.is_symlink() or not consumed_path.is_file():
+            raise SeriesAdmissionError("post-admission revalidation requires consumed launch receipt")
+        if _read_object(consumed_path, "consumed admission") != admitted:
+            raise SeriesAdmissionError("consumed admission receipt differs from local confirmation")
+    return admitted
+
+
 def _read_object(path: Path, label: str) -> dict[str, Any]:
     if path.is_symlink() or not path.is_file():
         raise SeriesAdmissionError(f"{label} is missing or unsafe")
@@ -297,7 +541,7 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
                                candidate_checkout: Path, runtime_root: Path,
                                codex_binary: str, harbor_binary: Path,
                                python_binary: str, authorization_path: Path,
-                               trust_policy_path: Path, state_root: Path,
+                               trust_policy_path: Path | None, state_root: Path,
                                result_root: Path, archive_root: Path,
                                now: datetime | None = None,
                                _after_admission: bool = False) -> dict[str, Any]:
@@ -312,6 +556,28 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
     if Path(authorization_path).is_symlink() or not Path(authorization_path).is_file():
         raise SeriesAdmissionError("owner receipt is missing or unsafe")
     receipt_raw = Path(authorization_path).read_bytes()
+    try:
+        untrusted_receipt = json.loads(receipt_raw)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        untrusted_receipt = None
+    if isinstance(untrusted_receipt, dict) and untrusted_receipt.get("schema") == LOCAL_CONFIRMATION_SCHEMA:
+        if trust_policy_path is not None:
+            raise SeriesAdmissionError("local confirmation cannot satisfy signed authorization mode")
+        canonical_local = (json.dumps(untrusted_receipt, sort_keys=True, separators=(",", ":"),
+                                      allow_nan=False).encode() + b"\n")
+        if canonical_local != receipt_raw:
+            raise SeriesAdmissionError("local confirmation receipt is not canonical JSON")
+        return verify_local_owner_confirmation(
+            receipt=untrusted_receipt, manifest_path=manifest_path, preflight_path=preflight_path,
+            candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+            codex_binary=codex_binary, harbor_binary=harbor_binary, python_binary=python_binary,
+            state_root=state_root, result_root=result_root, archive_root=archive_root,
+            request_path=Path(authorization_path).with_name("authorization-request.json"),
+            authorization_path=Path(authorization_path),
+            now=now, after_admission=_after_admission,
+        )
+    if trust_policy_path is None:
+        raise SeriesAdmissionError("signed owner receipt requires a protected trust policy")
     try:
         receipt = SignedEvidence.model_validate_json(receipt_raw, strict=True)
         policy, trust_sha = load_trust_policy(trust_policy_path)
@@ -401,7 +667,7 @@ def revalidate_consumed_owner_authorization(*, manifest_path: Path, preflight_pa
                                             candidate_checkout: Path, runtime_root: Path,
                                             codex_binary: str, harbor_binary: Path,
                                             python_binary: str, authorization_path: Path,
-                                            trust_policy_path: Path, state_root: Path,
+                                            trust_policy_path: Path | None, state_root: Path,
                                             result_root: Path, archive_root: Path,
                                             now: datetime | None = None) -> dict[str, Any]:
     """Recheck a consumed launch without restarting the preflight freshness window."""
@@ -418,7 +684,7 @@ def revalidate_consumed_owner_authorization(*, manifest_path: Path, preflight_pa
 
 def consume_launch_id(*, admitted: dict[str, Any], state_root: Path) -> Path:
     """Durably reserve a verified launch ID; repeated dispatch is prohibited."""
-    if admitted.get("status") != "ADMITTED" or not re.fullmatch(
+    if admitted.get("status") not in {"ADMITTED", "ADMITTED_LOCAL_AUDIT_ONLY"} or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}", str(admitted.get("launch_id"))):
         raise SeriesAdmissionError("cannot consume an unverified launch authorization")
     root = Path(state_root)

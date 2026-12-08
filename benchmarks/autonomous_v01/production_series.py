@@ -11,6 +11,8 @@ import json
 import os
 import subprocess
 import time
+import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -163,7 +165,7 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
                         harbor_binary: Path, python_binary: str,
                         model: str, reasoning: str, manifest_path: Path,
                         preflight_path: Path, authorization_path: Path,
-                        trust_policy_path: Path, result_root: Path,
+                        trust_policy_path: Path | None, result_root: Path,
                         archive_root: Path, clock: Callable[[], float] = time.time):
     """Build the production callback around the existing supervised launchers."""
     from .arm_watchdog import ArmDeadline
@@ -302,10 +304,66 @@ def public_dev_scorer(*, manifest: dict[str, Any], runtime_root: Path,
 
 def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                            candidate_checkout: Path, runtime_root: Path,
-                           authorization_path: Path, trust_policy_path: Path,
+                           authorization_path: Path, trust_policy_path: Path | None,
                            codex_binary: str, harbor_binary: Path, python_binary: str,
-                           state_root: Path, result_root: Path, archive_root: Path) -> dict[str, Any]:
+                           state_root: Path, result_root: Path, archive_root: Path,
+                           input_fn: Callable[[str], str] = input,
+                           output_fn: Callable[[str], None] = print) -> dict[str, Any]:
     manifest = _read_manifest(manifest_path)
+    if trust_policy_path is None:
+        # Explicit local prompt; this audit receipt does not authenticate identity.
+        if not sys.stdin.isatty() and input_fn is input:
+            raise SeriesAdmissionError("local owner approval requires an interactive terminal")
+        from datetime import timedelta
+        from .series_authorization import (
+            _valid_ready_preflight, build_launch_configuration,
+            create_local_owner_confirmation, sha256_file,
+        )
+        from .runner import canonical_sha
+        now = datetime.now(timezone.utc)
+        preflight = _read_object(preflight_path, "preflight")
+        if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
+                                      source_sha=manifest["candidate_source_sha"], now=now):
+            raise SeriesAdmissionError("preflight is not READY, fresh, and bound to manifest/source")
+        launch_id = f"are-{uuid.uuid4()}"
+        expires_at = (now + timedelta(hours=36)).isoformat().replace("+00:00", "Z")
+        configuration = build_launch_configuration(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+            codex_binary=codex_binary, harbor_binary=harbor_binary,
+            python_binary=python_binary, trust_policy_path=None,
+            state_root=state_root, result_root=result_root, archive_root=archive_root,
+            authorization_path=authorization_path,
+        )
+        policy = {"arm_count": 24, "seconds_per_arm": ARM_SECONDS,
+                  "usage_policy": "OBSERVE_ONLY", "paid_api": False,
+                  "provider_fallback": False, "hard_call_or_iteration_cap": False,
+                  "scoring": "after_all_24_arms_terminal_and_frozen",
+                  "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED"}
+        subject = {"manifest_sha256": manifest["manifest_sha256"],
+                   "preflight_sha256": sha256_file(Path(preflight_path)),
+                   "source_commit": manifest["candidate_source_sha"],
+                   "launch_configuration_sha256": canonical_sha(configuration),
+                   "launch_id": launch_id,
+                   "execution_policy_sha256": canonical_sha(policy),
+                   "expires_at": expires_at}
+        reviewed_subject_sha256 = canonical_sha(subject)
+        output_fn("LOCAL INTERACTIVE APPROVAL (not cryptographic identity):")
+        output_fn(json.dumps({"manifest": manifest, "launch_configuration": configuration,
+                              "execution_policy": policy, "expires_at": expires_at,
+                              "launch_id": launch_id,
+                              "reviewed_subject_sha256": reviewed_subject_sha256},
+                             indent=2, sort_keys=True))
+        typed = input_fn("Type OK (or YES) to create a one-use local audit receipt: ")
+        create_local_owner_confirmation(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+            codex_binary=codex_binary, harbor_binary=harbor_binary,
+            python_binary=python_binary, launch_id=launch_id,
+            state_root=state_root, result_root=result_root, archive_root=archive_root,
+            receipt_path=authorization_path, expires_at=expires_at, confirmation=typed,
+            reviewed_subject_sha256=reviewed_subject_sha256,
+        )
     dispatch = real_arm_dispatcher(
         codex_binary=codex_binary, candidate_checkout=candidate_checkout,
         runtime_root=runtime_root, state_root=state_root,
@@ -330,7 +388,7 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
 
 def run_authorized_series(*, manifest_path: Path, preflight_path: Path,
                           candidate_checkout: Path, runtime_root: Path,
-                          authorization_path: Path, trust_policy_path: Path,
+                          authorization_path: Path, trust_policy_path: Path | None,
                           codex_binary: str, harbor_binary: Path, python_binary: str,
                           state_root: Path, result_root: Path, archive_root: Path,
                           dispatch_arm: Callable[[dict[str, Any], str, Path, float, UsageLedger,

@@ -38,10 +38,31 @@ inherited grader deadline checks, and Harbor Optimization. The paired
 production path is `execute`; it verifies owner authorization at series
 admission and again at each real launcher boundary, consumes the launch ID,
 freezes all terminal arm receipts, archives/reindexes, and invokes public DEV
-scoring only after the global freeze. This path remains closed unless the
-exact manifest and fresh READY preflight have a valid trusted owner receipt.
+scoring only after the global freeze. If `--trust-policy` is omitted, `execute`
+uses explicit local interactive confirmation: it prints the full frozen
+manifest, command, runtime/pin digest, 24-arm policy, expiry and full SHA-256
+of the exact approval subject bound to the manifest/preflight/configuration.
+The operator may type `OK` or `YES` in the terminal; the
+resulting mode-0600 `authorization-request.json` and `owner-receipt.json` are
+saved and archived. This records a local audit event; it does not prove the
+operator's identity, provide a cryptographic signature, or resist a local user
+who can change the code/files. Use an externally signed owner receipt when
+cryptographic attribution or protection from this machine is required.
+
+Both approval modes still require a fresh READY preflight and revalidate the
+exact input bytes, source checkout, runtime/pins, expiry and one-use launch ID
+at admission and each real launcher boundary. For local approval, pass a new
+path such as `--authorization /secure/run/owner-receipt.json` and omit
+`--trust-policy`; do not pre-create that file or its sibling
+`authorization-request.json`. The CLI refuses non-interactive approval. Review
+the complete printed manifest, command and 64-hex approval digest before typing OK. The
+receipt expires after 36 hours and is consumed before dispatch; any changed
+manifest, preflight, runtime, pin or output destination requires fresh review.
+Run the command from the exact clean candidate checkout named in the manifest;
+the review output records that working directory and all other launch paths.
 The initial admission requires a preflight no older than one hour. Once the
-single-use launch ID is consumed, each launcher revalidates the signed request,
+single-use launch ID is consumed, each launcher revalidates the selected signed
+or local receipt,
 expiry, exact manifest/preflight bytes, source checkout, runtime-tree digest,
 and current Codex, Harbor, and task-image pins; the preflight freshness timer is
 not restarted mid-series. Any changed pin or expired approval stops dispatch

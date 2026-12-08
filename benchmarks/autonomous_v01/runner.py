@@ -2250,10 +2250,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.command == "execute":
         required = (args.out, args.candidate_checkout, args.preflight, args.authorization,
-                    args.trust_policy, args.state_root, args.result_root, args.archive_root)
+                    args.state_root, args.result_root, args.archive_root)
         if any(value is None for value in required):
             parser.error("execute requires --out, --candidate-checkout, --preflight, --authorization, "
-                         "--trust-policy, --state-root, --result-root, and --archive-root")
+                         "--state-root, --result-root, and --archive-root")
         if args.resume or args.seed is not None:
             parser.error("--resume and --seed are not supported by execute")
         from .production_series import execute_production_cli
