@@ -1123,6 +1123,7 @@ if os.name == "nt" or not hasattr(os, "geteuid"):
         }:
             globals()[_name] = pytest.mark.skip(reason="POSIX local receipt storage is not supported on Windows")(_test)
 
+@pytest.mark.skipif(os.name == "nt", reason="local interactive audit requires POSIX ownership semantics")
 def test_authorized_batch_dispatches_three_and_keeps_remaining_unlaunched(prepared):
     from benchmarks.autonomous_v01.production_series import run_authorized_batch, verify_archive_index
     from benchmarks.autonomous_v01.series_authorization import (
