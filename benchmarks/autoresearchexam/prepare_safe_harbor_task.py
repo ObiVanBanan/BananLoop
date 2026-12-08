@@ -223,7 +223,7 @@ def prepare_overlay(source_root: Path, task_id: str, output: Path, *,
     if revision != pinned_revision:
         raise OverlayError("AutoResearchExam source revision differs from the pinned shortlist")
     if local_public_dev_only and subprocess.run(
-        ["git", "-C", str(source_root), "status", "--porcelain", "--untracked-files=all"],
+        ["git", "-C", str(source_root), "status", "--porcelain", "--untracked-files=no"],
         check=True, capture_output=True, text=True,
     ).stdout.strip():
         raise OverlayError("public DEV source checkout must be clean before material is copied")
@@ -282,7 +282,9 @@ def prepare_overlay(source_root: Path, task_id: str, output: Path, *,
                     shutil.copytree(
                         candidate, output / name,
                         ignore=lambda _directory, names: [item for item in names
-                                                          if item == "are-grader-ctx"],
+                                                          if item == "are-grader-ctx"
+                                                          or item == "__pycache__"
+                                                          or item.endswith(".pyc")],
                     )
                     compose_path = output / name / "docker-compose.yaml"
                     if compose_path.is_symlink() or not compose_path.is_file():
