@@ -361,50 +361,71 @@ def run_authorized_series(*, manifest_path: Path, preflight_path: Path,
     usage = UsageLedger(result_root / "observed-usage.sqlite3")
     records: list[dict[str, Any]] = []
     freeze_path = result_root / "global-freeze.json"
-    for pair in manifest["tasks"]:
-        task = pair["task"]
-        task_id = task["task_id"]
-        for arm in pair["arms"]:
-            system = arm["system"]
+    arm_plan = [(pair["task"], arm) for pair in manifest["tasks"] for arm in pair["arms"]]
+
+    def persist_unlaunched(start_at: int, reason: str) -> int:
+        count = 0
+        for task, arm in arm_plan[start_at:]:
+            task_id, system = task["task_id"], arm["system"]
             arm_id = f"{task_id}--{system}"
             arm_root = result_root / arm_id
-            arm_root.mkdir(mode=0o700)
-            record = {"arm_id": arm_id, "task_id": task_id, "system": system}
-            _atomic_json(arm_root / "started.json", {**record, "status": "STARTED",
-                                                        "manifest_sha256": manifest_sha,
-                                                        "deadline_seconds": ARM_SECONDS}, replace=False)
-            try:
-                # Check signed inputs before each launcher invocation. The
-                # in-memory manifest is the exact validated value dispatched.
-                if _read_manifest(manifest_path) != manifest or sha256_file(preflight_path) != admitted["preflight_sha256"]:
-                    result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": "APPROVED_INPUT_MUTATED"}
-                else:
-                    result = dispatch_arm(task, system, arm_root, clock() + ARM_SECONDS, usage,
-                                          candidate_snapshot, approved_manifest,
-                                          approved_preflight)
-                if not _terminal(result):
-                    result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": "NONTERMINAL_OR_MALFORMED_RESULT"}
-            except BaseException as exc:
-                result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": type(exc).__name__}
-                _atomic_json(arm_root / "result.json", {**record, "result": result})
-                records.append({**record, "result": result})
-                _atomic_json(result_root / "dispatch-receipt.json", {
-                    "schema": "bananloop-autonomous-v01-series-dispatch-v1",
-                    "status": "STOPPED_UNKNOWN", "manifest_sha256": manifest_sha,
-                    "terminal_arms": len(records), "expected_arms": 24,
-                    "reason": type(exc).__name__,
-                })
-                raise
+            if not arm_root.exists():
+                arm_root.mkdir(mode=0o700)
+            receipt_path = arm_root / "result.json"
+            if not receipt_path.exists():
+                _atomic_json(receipt_path, {"arm_id": arm_id, "task_id": task_id,
+                    "system": system, "result": {"status": "NOT_DISPATCHED_AFTER_UNKNOWN",
+                                                     "failure_reason": reason}})
+                count += 1
+        return count
+
+    for position, (task, arm) in enumerate(arm_plan):
+        task_id = task["task_id"]
+        system = arm["system"]
+        arm_id = f"{task_id}--{system}"
+        arm_root = result_root / arm_id
+        arm_root.mkdir(mode=0o700)
+        record = {"arm_id": arm_id, "task_id": task_id, "system": system}
+        _atomic_json(arm_root / "started.json", {**record, "status": "STARTED",
+                                                    "manifest_sha256": manifest_sha,
+                                                    "deadline_seconds": ARM_SECONDS}, replace=False)
+        try:
+            # Check signed inputs before each launcher invocation. The
+            # in-memory manifest is the exact validated value dispatched.
+            if _read_manifest(manifest_path) != manifest or sha256_file(preflight_path) != admitted["preflight_sha256"]:
+                result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": "APPROVED_INPUT_MUTATED"}
+            else:
+                result = dispatch_arm(task, system, arm_root, clock() + ARM_SECONDS, usage,
+                                      candidate_snapshot, approved_manifest,
+                                      approved_preflight)
+            if not _terminal(result):
+                result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": "NONTERMINAL_OR_MALFORMED_RESULT"}
+        except BaseException as exc:
+            result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": type(exc).__name__}
             _atomic_json(arm_root / "result.json", {**record, "result": result})
             records.append({**record, "result": result})
-            if result["status"] in UNKNOWN_ARM_STATUSES:
-                _atomic_json(result_root / "dispatch-receipt.json", {
-                    "schema": "bananloop-autonomous-v01-series-dispatch-v1",
-                    "status": "STOPPED_UNKNOWN", "manifest_sha256": manifest_sha,
-                    "terminal_arms": len(records), "expected_arms": 24,
-                })
-                return {"status": "STOPPED_UNKNOWN", "terminal_arms": len(records),
-                        "archive": None, "scores": None}
+            unlaunched = persist_unlaunched(position + 1, type(exc).__name__)
+            _atomic_json(result_root / "dispatch-receipt.json", {
+                "schema": "bananloop-autonomous-v01-series-dispatch-v1",
+                "status": "STOPPED_UNKNOWN", "manifest_sha256": manifest_sha,
+                "dispatched_arms": len(records), "unlaunched_arms": unlaunched,
+                "arm_receipts": len(records) + unlaunched, "expected_arms": 24,
+                "reason": type(exc).__name__,
+            })
+            raise
+        _atomic_json(arm_root / "result.json", {**record, "result": result})
+        records.append({**record, "result": result})
+        if result["status"] in UNKNOWN_ARM_STATUSES:
+            unlaunched = persist_unlaunched(position + 1, result["status"])
+            _atomic_json(result_root / "dispatch-receipt.json", {
+                "schema": "bananloop-autonomous-v01-series-dispatch-v1",
+                "status": "STOPPED_UNKNOWN", "manifest_sha256": manifest_sha,
+                "dispatched_arms": len(records), "unlaunched_arms": unlaunched,
+                "arm_receipts": len(records) + unlaunched, "expected_arms": 24,
+            })
+            return {"status": "STOPPED_UNKNOWN", "terminal_arms": len(records),
+                    "arm_receipts": len(records) + unlaunched,
+                    "unlaunched_arms": unlaunched, "archive": None, "scores": None}
     if len(records) != 24 or any(not _terminal(r["result"]) for r in records):
         raise ValueError("global freeze requires all 24 terminal arm results")
     # Freeze binds every terminal result and its final artifact receipts before

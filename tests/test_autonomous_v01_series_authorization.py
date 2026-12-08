@@ -222,6 +222,7 @@ def test_authorized_dispatcher_stops_on_unknown_without_scoring_or_replay(prepar
     )
     assert result["status"] == "STOPPED_UNKNOWN"
     assert len(calls) == 1 and score_calls == []
+    assert result["arm_receipts"] == 24 and result["unlaunched_arms"] == 23
     assert not (prepared["tmp_path"] / "archive").exists()
 
 
@@ -285,8 +286,9 @@ def test_authorized_dispatcher_stops_when_approved_inputs_change_midseries(prepa
     assert result["status"] == "STOPPED_UNKNOWN"
     assert len(calls) == 1 and score_calls == []
     arm_results = list((prepared["tmp_path"] / "results").glob("*/result.json"))
-    assert len(arm_results) == 2
+    assert len(arm_results) == 24
     assert any("APPROVED_INPUT_MUTATED" in path.read_text() for path in arm_results)
+    assert sum("NOT_DISPATCHED_AFTER_UNKNOWN" in path.read_text() for path in arm_results) == 22
 
 
 def test_blocked_preflight_can_only_produce_review_request_not_signable_approval(prepared):
