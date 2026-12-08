@@ -173,6 +173,21 @@ def _copy_pinned_public_material(source: Path, destination: Path) -> dict[str, s
     """Copy public source material into an isolated runtime without preserving links."""
     if source.is_symlink() or not source.exists():
         raise OverlayError("public task material is missing or symlinked")
+    def file_hashes(root: Path, *, single_file: bool = False) -> dict[str, str]:
+        paths = [root] if single_file else sorted(root.rglob("*"))
+        hashes: dict[str, str] = {}
+        for path in paths:
+            if path.is_symlink():
+                raise OverlayError("public task material contains a symlink")
+            if path.is_file():
+                relative = "" if single_file else path.relative_to(root).as_posix()
+                hashes[relative] = sha256(path.read_bytes())
+            elif not path.is_dir():
+                raise OverlayError("public task material contains a non-file entry")
+        return hashes
+
+    single_file = source.is_file()
+    source_hashes = file_hashes(source, single_file=single_file)
     if source.is_dir():
         shutil.copytree(source, destination, symlinks=True)
     elif source.is_file():
@@ -180,18 +195,10 @@ def _copy_pinned_public_material(source: Path, destination: Path) -> dict[str, s
         shutil.copy2(source, destination, follow_symlinks=False)
     else:
         raise OverlayError("public task material is not a regular file or directory")
-    copied = [destination] if destination.is_file() else sorted(destination.rglob("*"))
-    hashes: dict[str, str] = {}
-    base = destination if destination.is_dir() else destination.parent
-    for path in copied:
-        if path.is_symlink():
-            raise OverlayError("public task material contains a symlink")
-        if path.is_file():
-            relative = "" if path == destination and path.is_file() else path.relative_to(base).as_posix()
-            hashes[relative] = sha256(path.read_bytes())
-        elif not path.is_dir():
-            raise OverlayError("public task material contains a non-file entry")
-    return hashes
+    copied_hashes = file_hashes(destination, single_file=single_file)
+    if source_hashes != copied_hashes:
+        raise OverlayError("public task material bytes changed during isolated copy")
+    return copied_hashes
 
 
 def prepare_overlay(source_root: Path, task_id: str, output: Path, *,

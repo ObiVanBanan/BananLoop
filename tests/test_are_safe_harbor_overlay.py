@@ -14,6 +14,7 @@ from benchmarks.autoresearchexam.prepare_safe_harbor_task import (
     strip_grader_collection,
     validate_local_public_dev_overlay,
 )
+from benchmarks.autoresearchexam import prepare_safe_harbor_task as safe_overlay
 
 
 SOURCE_TASK_TOML = '''\
@@ -123,6 +124,22 @@ def test_isolated_public_material_copy_binds_bytes_and_refuses_symlinks(tmp_path
     (linked_source / "escape").symlink_to(tmp_path / "outside")
     with pytest.raises(OverlayError, match="contains a symlink"):
         _copy_pinned_public_material(linked_source, tmp_path / "runtime" / "linked")
+
+
+def test_isolated_public_material_copy_fails_if_source_changes_during_copy(tmp_path, monkeypatch):
+    source = tmp_path / "source.md"
+    source.write_bytes(b"pinned before copy\n")
+    destination = tmp_path / "runtime" / "source.md"
+    original_copy = safe_overlay.shutil.copy2
+
+    def mutate_then_copy(src, dst, **kwargs):
+        if Path(src) == source:
+            source.write_bytes(b"changed during copy\n")
+        return original_copy(src, dst, **kwargs)
+
+    monkeypatch.setattr(safe_overlay.shutil, "copy2", mutate_then_copy)
+    with pytest.raises(OverlayError, match="bytes changed during isolated copy"):
+        _copy_pinned_public_material(source, destination)
 
 
 def test_local_public_dev_overlay_rejects_changed_compose(tmp_path: Path):
