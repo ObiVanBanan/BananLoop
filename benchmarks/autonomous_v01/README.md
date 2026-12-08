@@ -34,8 +34,12 @@ symlinks, credential-like paths, and common API-key/Bearer-token patterns.
 `CodexDirectBackend` can run a persistent Codex CLI task and snapshot its final
 task output directory as-is, including missing or invalid output status.
 `BananLoopFullBackend` links Exploration, frozen auto-pivot authorization,
-inherited grader deadline checks, and Harbor Optimization. The complete
-production series launcher is tracked in BL-043.
+inherited grader deadline checks, and Harbor Optimization. The paired
+production path is `execute`; it verifies owner authorization at series
+admission and again at each real launcher boundary, consumes the launch ID,
+freezes all terminal arm receipts, archives/reindexes, and invokes public DEV
+scoring only after the global freeze. This path remains closed unless the
+exact manifest and fresh READY preflight have a valid trusted owner receipt.
 
 ## Prepare an offline launch manifest
 
@@ -47,6 +51,11 @@ pins, and the Full feature flags. It creates a new file of kind
 python -m benchmarks.autonomous_v01.runner prepare --out /tmp/are-plan.json \
   --seed 7 --model gpt-6-luna --reasoning medium --codex-version 'codex-cli 0.171.0'
 ```
+
+`execute` requires a separately signed `SPEND_AUTHORIZATION` receipt and the
+externally provisioned protected trust policy. Its signed launch configuration
+also pins the state, result, and archive roots. Do not copy a test key or create
+the policy in the benchmark checkout.
 
 A proposed full candidate Git SHA can be recorded with
 `--candidate-source-sha`. Its availability and the actual runtime pins are

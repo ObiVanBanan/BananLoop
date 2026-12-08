@@ -3,7 +3,7 @@
 ## Contract
 
 `benchmarks.autonomous_v01.series_authorization` implements a fail-closed,
-manifest-bound authorization verifier for a future 12-pair production command.
+manifest-bound authorization verifier for the 12-pair production command.
 It accepts only the existing `benchmarks.v02_full.evidence` Ed25519 evidence
 format and its protected public trust policy. It does not create, discover, or
 trust a key passed on the command line. The selected key must be configured in
@@ -16,7 +16,8 @@ ownership/permissions.
 
 The authorization request binds the canonical frozen manifest digest, the
 byte digest of the READY preflight, candidate Git SHA, unique launch ID, exact
-launch configuration/command digest, protected trust-policy digest, expiry,
+launch command, protected trust-policy path and digest, and the state/result/
+archive roots. It also binds expiry,
 12×2 arm count, 3600-second
 per-arm deadline, `OBSERVE_ONLY`, no paid API or fallback, and post-run-only
 scoring. Its signed receipt is `SPEND_AUTHORIZATION` / `ACCEPTED` with issuer
@@ -39,18 +40,20 @@ configured project/workspace paths during this task.
 
 ## Current limitation
 
-This verifier is an offline gate component, not a production launcher. The
-`runner` CLI still has only `preflight`, `dry-run`, and `prepare`; the existing
-`full_arm_series` launches only BananLoop Full and the paired 12×2 dispatcher
-and scoring barrier are not wired to this gate. Therefore no `execute` command
-is currently safe to run, even if a receipt is supplied. Do not start arms
-until a paired dispatcher calls `verify_owner_authorization()` before any
-provider, Harbor, or public DEV side effect and consumes the launch ID before
-the first dispatch.
+The `runner execute` command is wired to `production_series.run_authorized_series`.
+It reserves the launch ID before side effects, takes a clean candidate Git
+snapshot, uses immutable copies of the approved manifest and preflight, and
+rechecks the signed receipt immediately before each real Codex or Full launcher.
+It persists a result receipt for every planned arm if an unknown outcome stops
+dispatch. Scoring cannot start until 24 terminal arms are recorded and the
+global freeze receipt binds every per-arm file; public DEV scorers then consume
+only the SHA-indexed archive. The archive is reindexed after score receipts and
+the original frozen arm-file hashes are rechecked before and after each score.
 
-When a clean candidate, fresh READY preflight, and paired dispatcher are
-available, prepare the request with `build_authorization_request()` for an
-exact command/configuration; share the request with the owner for a separately
-signed `SPEND_AUTHORIZATION` receipt. A broad statement that live runs are
-permitted does not sign or bind that request. This diagnostic authorization
-also does not imply any RPDI-14 eligibility.
+No ARE-specific trusted owner policy or receipt is provisioned in this
+workspace, so the exact launch request remains
+`REVIEW_ONLY_TRUST_ANCHOR_UNAVAILABLE`; no live arms were started. The
+production entry point is not live-ready until an owner provisions the
+protected public trust policy outside the repository and signs the exact
+request. A general statement that live runs are permitted does not sign or bind
+that request. This internal diagnostic does not imply any RPDI-14 eligibility.
