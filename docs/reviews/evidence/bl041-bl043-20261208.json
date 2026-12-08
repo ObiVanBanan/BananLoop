@@ -36,21 +36,35 @@
     "arm_count": 24,
     "authorization_receipt": "NOT_PRESENT",
     "completed_arm_count": 24,
+    "execute_command_available": true,
+    "execute_invoked": false,
     "harbor_evaluations": 0,
     "live_series": "NOT_STARTED",
     "model_calls": 0,
     "offline_fake_status": "OFFLINE_FAKE_COMPLETE",
-    "production_series_cli": "NOT_PRESENT"
+    "production_series_cli": "PRESENT: runner execute is wired to production_series.execute_production_cli on latest reviewed implementation."
+  },
+  "historical_result_note": "BL-041 public DEV evidence and BL-043 offline archive checks below describe the historical source SHA, not current production integration.",
+  "historical_source_sha": "5327417ec6fffddb9b5378ded9479bf82e406447",
+  "historical_verified_at_utc": "2026-12-08T03:31:26.726260Z",
+  "latest_bl043_review": {
+    "codex_stderr_limit_bytes": 1048576,
+    "codex_stdout_limit_bytes": 8388608,
+    "exact_sha_preflight": "Regenerated after this evidence record is committed; see external final review package.",
+    "implementation_source_sha": "a70add3950a416e64f060959c54ebe81d342a312",
+    "production_dispatcher": "PRESENT; owner receipt required",
+    "production_run_started": false,
+    "receipt_found": false,
+    "tests": "136 passed in 39.26s on the reviewed implementation tree",
+    "trust_policy_found": false
   },
   "live_limits": {
     "dispatches": 0,
-    "reason": "No 24-pair production execute command or explicit authorization-receipt interface is wired to the CLI; existing preflight is diagnostic-ready only."
+    "reason": "A production execute path exists, but the protected ARE owner trust policy and signed receipt are absent; no launch occurred."
   },
-  "schema": "bl041-bl043-verification-summary-v1",
-  "source_sha": "5327417ec6fffddb9b5378ded9479bf82e406447",
+  "schema": "bl041-bl043-verification-summary-v2",
   "tests": {
     "command_group": "BL-041 public scorer/catalogue; BL-043 runner, paired scoring, launcher, worker, watchdog and cleanup",
     "result": "136 passed in 42.11s"
-  },
-  "verified_at_utc": "2026-12-08T03:31:26.726260Z"
+  }
 }
