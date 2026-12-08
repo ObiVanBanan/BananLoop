@@ -114,6 +114,10 @@ def test_isolated_public_material_copy_binds_bytes_and_refuses_symlinks(tmp_path
     }
     assert not any(path.is_symlink() for path in destination.rglob("*"))
 
+    single_destination = tmp_path / "runtime" / "instruction.md"
+    single_hashes = _copy_pinned_public_material(source / "README.md", single_destination)
+    assert single_hashes == {"": hashlib.sha256(b"public pinned material\n").hexdigest()}
+
     linked_source = tmp_path / "linked-source"
     linked_source.mkdir()
     (linked_source / "escape").symlink_to(tmp_path / "outside")

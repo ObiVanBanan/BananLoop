@@ -187,7 +187,8 @@ def _copy_pinned_public_material(source: Path, destination: Path) -> dict[str, s
         if path.is_symlink():
             raise OverlayError("public task material contains a symlink")
         if path.is_file():
-            hashes[path.relative_to(base).as_posix()] = sha256(path.read_bytes())
+            relative = "" if path == destination and path.is_file() else path.relative_to(base).as_posix()
+            hashes[relative] = sha256(path.read_bytes())
         elif not path.is_dir():
             raise OverlayError("public task material contains a non-file entry")
     return hashes
@@ -303,7 +304,8 @@ def prepare_overlay(source_root: Path, task_id: str, output: Path, *,
                 elif local_public_dev_only:
                     copied_hashes = _copy_pinned_public_material(candidate, output / name)
                     public_material_hashes.update({
-                        f"{name}/{relative}": digest for relative, digest in copied_hashes.items()
+                        f"{name}/{relative}" if relative else name: digest
+                        for relative, digest in copied_hashes.items()
                     })
                 else:
                     (output / name).symlink_to(candidate, target_is_directory=candidate.is_dir())
