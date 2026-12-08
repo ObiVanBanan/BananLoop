@@ -43,15 +43,19 @@ def sha256_file(path: Path) -> str:
 def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                                candidate_checkout: Path, runtime_root: Path,
                                codex_binary: str, harbor_binary: Path,
-                               python_binary: str) -> dict[str, Any]:
+                               python_binary: str, trust_policy_path: Path,
+                               state_root: Path, result_root: Path,
+                               archive_root: Path) -> dict[str, Any]:
     """Return the non-secret, exact launch inputs to be approved and hashed."""
     raw_paths = (Path(manifest_path), Path(preflight_path), Path(candidate_checkout),
-                 Path(runtime_root), Path(harbor_binary))
+                 Path(runtime_root), Path(harbor_binary), Path(trust_policy_path),
+                 Path(state_root), Path(result_root), Path(archive_root))
     if any(path.is_symlink() for path in raw_paths):
         raise SeriesAdmissionError("launch inputs must not be symlinks")
-    manifest_path, preflight_path, candidate_checkout, runtime_root, harbor_binary = (
-        path.resolve(strict=True) for path in raw_paths
-    )
+    (manifest_path, preflight_path, candidate_checkout, runtime_root,
+     harbor_binary) = (path.resolve(strict=True) for path in raw_paths[:5])
+    trust_policy_path = raw_paths[5].resolve(strict=False)
+    state_root, result_root, archive_root = (path.resolve(strict=False) for path in raw_paths[6:])
     manifest = _read_object(manifest_path, "manifest")
     return {
         "schema": "bananloop-autonomous-v01-production-launch-v1",
@@ -59,11 +63,17 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                     "--manifest", str(manifest_path), "--preflight", str(preflight_path),
                     "--candidate-checkout", str(candidate_checkout),
                     "--runtime-root", str(runtime_root), "--authorization", "owner-receipt.json",
+                    "--trust-policy", str(trust_policy_path), "--state-root", str(state_root),
+                    "--result-root", str(result_root), "--archive-root", str(archive_root),
                     "--codex-binary", codex_binary, "--harbor-binary", str(harbor_binary)],
         "manifest_sha256": manifest.get("manifest_sha256"),
         "preflight_file_sha256": sha256_file(preflight_path),
         "candidate_source_sha": manifest.get("candidate_source_sha"),
         "runtime_root": str(runtime_root),
+        "trust_policy_path": str(trust_policy_path),
+        "series_state_root": str(state_root),
+        "series_result_root": str(result_root),
+        "series_archive_root": str(archive_root),
         "codex_binary": codex_binary,
         "harbor_binary": str(harbor_binary),
         "python_binary": python_binary,
@@ -84,6 +94,7 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
                                candidate_checkout: Path, runtime_root: Path,
                                codex_binary: str, harbor_binary: Path,
                                python_binary: str, launch_id: str,
+                               state_root: Path, result_root: Path, archive_root: Path,
                                trust_policy_path: Path | None,
                                expires_at: str) -> dict[str, Any]:
     """Create the exact approval request; it is not an authorization receipt."""
@@ -94,8 +105,11 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=candidate_checkout, runtime_root=runtime_root,
         codex_binary=codex_binary, harbor_binary=harbor_binary,
-        python_binary=python_binary,
+        python_binary=python_binary, trust_policy_path=trust_policy_path,
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
     )
+    if Path(result_root).exists() or Path(archive_root).exists():
+        raise SeriesAdmissionError("approved result/archive roots must be new")
     manifest = _read_object(Path(manifest_path), "manifest")
     preflight = _read_object(Path(preflight_path), "preflight")
     _validate_manifest(manifest)
@@ -260,7 +274,8 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
                                candidate_checkout: Path, runtime_root: Path,
                                codex_binary: str, harbor_binary: Path,
                                python_binary: str, authorization_path: Path,
-                               trust_policy_path: Path,
+                               trust_policy_path: Path, state_root: Path,
+                               result_root: Path, archive_root: Path,
                                now: datetime | None = None) -> dict[str, Any]:
     """Verify protected trust root, fresh READY, exact request bindings and signature."""
     manifest = _read_object(Path(manifest_path), "manifest")
@@ -290,7 +305,8 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=candidate_checkout, runtime_root=runtime_root,
         codex_binary=codex_binary, harbor_binary=harbor_binary,
-        python_binary=python_binary,
+        python_binary=python_binary, trust_policy_path=trust_policy_path,
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
     )
     request = _read_object(Path(authorization_path).with_name("authorization-request.json"),
                            "authorization request")

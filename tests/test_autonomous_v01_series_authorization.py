@@ -82,6 +82,8 @@ def prepared(tmp_path):
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=repo, runtime_root=runtime, codex_binary="codex",
         harbor_binary=harbor, python_binary="python3", launch_id="are-test-20261208",
+        state_root=tmp_path / "used", result_root=tmp_path / "results",
+        archive_root=tmp_path / "archive",
         trust_policy_path=trust_policy_path,
         expires_at=(now + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
     )
@@ -107,6 +109,9 @@ def _verify(prepared, receipt_path, *, now=None):
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
         authorization_path=receipt_path, trust_policy_path=prepared["trust_policy_path"], now=now,
+        state_root=prepared["tmp_path"] / "used",
+        result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive",
     )
 
 
@@ -150,6 +155,140 @@ def test_authorization_is_bound_to_exact_request_bytes(prepared):
         _verify(prepared, receipt)
 
 
+def test_authorized_dispatcher_freezes_all_24_before_scoring_and_reindexes(prepared):
+    import hashlib
+
+    from benchmarks.autonomous_v01.production_series import run_authorized_series, verify_archive_index
+
+    receipt = _write_receipt(prepared)
+    dispatches, scores = [], []
+
+    def dispatch(task, system, arm_root, deadline, usage, candidate, manifest, preflight):
+        assert candidate.is_dir() and manifest.is_file() and preflight.is_file()
+        arm_id = f"{task['task_id']}--{system}"
+        dispatches.append(arm_id)
+        artifact_dir = arm_root / "final-artifacts"
+        artifact_dir.mkdir()
+        data = (arm_id + "\n").encode()
+        (artifact_dir / "result.txt").write_bytes(data)
+        return {"status": "COMPLETED", "final_artifact": {
+            "status": "CAPTURED", "files": [{"path": "result.txt",
+                "sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)}]}}
+
+    def scorer(task_id, files):
+        assert len(dispatches) == 24
+        scores.append(task_id)
+        return len(files["result.txt"])
+
+    result = run_authorized_series(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive", dispatch_arm=dispatch, scorer=scorer,
+    )
+    assert result["status"] == "ARCHIVED_AND_SCORED"
+    assert len(dispatches) == 24 and len(scores) == 24
+    assert len(result["scores"]) == 12
+    archive = prepared["tmp_path"] / "archive"
+    assert verify_archive_index(archive)
+    assert (archive / "global-freeze.json").is_file()
+    assert (archive / "admission.json").is_file()
+    assert (archive / "observed-usage.sqlite3").is_file()
+    # A post-freeze mutation is detected by the rebuilt SHA index.
+    (archive / "scores" / f"{scores[0]}.json").write_text("{}\n")
+    assert not verify_archive_index(archive)
+
+
+def test_authorized_dispatcher_stops_on_unknown_without_scoring_or_replay(prepared):
+    from benchmarks.autonomous_v01.production_series import run_authorized_series
+
+    receipt = _write_receipt(prepared)
+    calls, score_calls = [], []
+
+    def dispatch(task, system, arm_root, deadline, usage, candidate, manifest, preflight):
+        calls.append((task["task_id"], system))
+        return {"status": "INTERRUPTED_UNKNOWN", "usage_unknown": True}
+
+    result = run_authorized_series(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive", dispatch_arm=dispatch,
+        scorer=lambda *_: score_calls.append(True) or 1,
+    )
+    assert result["status"] == "STOPPED_UNKNOWN"
+    assert len(calls) == 1 and score_calls == []
+    assert not (prepared["tmp_path"] / "archive").exists()
+
+
+def test_authorized_dispatcher_invalid_receipt_has_zero_dispatch_side_effects(prepared):
+    from benchmarks.autonomous_v01.production_series import real_arm_dispatcher, run_authorized_series
+
+    calls = []
+    with pytest.raises(SeriesAdmissionError, match="owner receipt"):
+        run_authorized_series(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=prepared["tmp_path"] / "missing-receipt.json",
+            trust_policy_path=prepared["trust_policy_path"], codex_binary="codex",
+            harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+            archive_root=prepared["tmp_path"] / "archive",
+            dispatch_arm=lambda *args: calls.append(args), scorer=lambda *_: 1,
+        )
+    assert calls == []
+    assert not (prepared["tmp_path"] / "used").exists()
+    assert not (prepared["tmp_path"] / "results").exists()
+    actual_launcher = real_arm_dispatcher(
+        codex_binary="codex", candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        state_root=prepared["tmp_path"] / "used", jobs_root=prepared["tmp_path"] / "jobs",
+        harbor_binary=prepared["harbor"], python_binary="python3", model="gpt-6-luna",
+        reasoning="medium", manifest_path=prepared["manifest_path"],
+        preflight_path=prepared["preflight_path"],
+        authorization_path=prepared["tmp_path"] / "missing-receipt.json",
+        trust_policy_path=prepared["trust_policy_path"],
+        result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
+    )
+    with pytest.raises(SeriesAdmissionError, match="owner receipt"):
+        actual_launcher({"task_id": "unused"}, "codex_direct", prepared["tmp_path"] / "direct-arm",
+                        9999999999, object(),
+                        prepared["repo"], prepared["manifest_path"], prepared["preflight_path"])
+    assert not (prepared["tmp_path"] / "direct-arm").exists()
+
+
+def test_authorized_dispatcher_stops_when_approved_inputs_change_midseries(prepared):
+    from benchmarks.autonomous_v01.production_series import run_authorized_series
+
+    receipt = _write_receipt(prepared)
+    calls, score_calls = [], []
+
+    def dispatch(task, system, arm_root, deadline, usage, candidate, manifest, preflight):
+        calls.append((task["task_id"], system))
+        preflight = json.loads(prepared["preflight_path"].read_text())
+        preflight["status"] = "PREP_BLOCKED"
+        prepared["preflight_path"].write_text(json.dumps(preflight))
+        return {"status": "COMPLETED", "final_artifact": {"status": "MISSING_OUTPUT", "files": []}}
+
+    result = run_authorized_series(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive", dispatch_arm=dispatch,
+        scorer=lambda *_: score_calls.append(True) or 1,
+    )
+    assert result["status"] == "STOPPED_UNKNOWN"
+    assert len(calls) == 1 and score_calls == []
+    arm_results = list((prepared["tmp_path"] / "results").glob("*/result.json"))
+    assert len(arm_results) == 2
+    assert any("APPROVED_INPUT_MUTATED" in path.read_text() for path in arm_results)
+
+
 def test_blocked_preflight_can_only_produce_review_request_not_signable_approval(prepared):
     preflight = json.loads(prepared["preflight_path"].read_text())
     preflight["status"] = "PREP_BLOCKED"
@@ -160,6 +299,8 @@ def test_blocked_preflight_can_only_produce_review_request_not_signable_approval
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         codex_binary="codex", harbor_binary=prepared["harbor"],
         python_binary="python3", launch_id="are-blocked-20261208",
+        state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive",
         trust_policy_path=prepared["trust_policy_path"],
         expires_at=(datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
     )
@@ -175,6 +316,8 @@ def test_missing_external_trust_anchor_cannot_make_signable_request(prepared):
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         codex_binary="codex", harbor_binary=prepared["harbor"],
         python_binary="python3", launch_id="are-no-trust-20261208",
+        state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+        archive_root=prepared["tmp_path"] / "archive",
         trust_policy_path=prepared["tmp_path"] / "missing-policy.json",
         expires_at=(datetime.now(timezone.utc) + timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
     )

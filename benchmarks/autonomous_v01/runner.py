@@ -427,6 +427,8 @@ def _implementation_gates() -> dict[str, bool]:
     from benchmarks.autoresearchexam.public_grader import PublicAREGrader
 
     public_grader_parameters = set(inspect.signature(PublicAREGrader).parameters)
+    from benchmarks.autonomous_v01 import production_series
+
     return {
         "codex_direct_backend": callable(globals().get("CodexDirectBackend")),
         "codex_final_artifact_export": callable(
@@ -442,6 +444,15 @@ def _implementation_gates() -> dict[str, bool]:
             and {"deadline_epoch", "max_candidate_iterations"} <= public_grader_parameters
         ),
         "24_arm_result_archiver": callable(globals().get("archive_series_results", None)),
+        "signed_production_series_dispatcher": (
+            callable(production_series.execute_production_cli)
+            and callable(production_series.real_arm_dispatcher)
+        ),
+        "global_freeze_postrun_scoring_archive_reindex": (
+            callable(production_series.run_authorized_series)
+            and callable(production_series.verify_archive_index)
+            and callable(production_series.public_dev_scorer)
+        ),
     }
 
 
@@ -2087,7 +2098,7 @@ def _prepare_series_manifest(*, catalogue: dict[str, Any], seed: int, model: str
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "dry-run", "prepare"))
+    parser.add_argument("command", choices=("preflight", "dry-run", "prepare", "execute"))
     parser.add_argument("--catalogue", type=Path, default=CATALOGUE)
     parser.add_argument("--codex-auth-status")
     parser.add_argument("--codex-version")
@@ -2097,13 +2108,45 @@ def main() -> int:
         "BANANLOOP_AUTONOMOUS_V01_RUNTIME_ROOT",
         "/home/sonik/bananloop-benchmark-env/autonomous-v01-task-runtime-v1",
     )))
-    parser.add_argument("--out", type=Path)
+    parser.add_argument("--out", "--manifest", dest="out", type=Path)
     parser.add_argument("--resume", action="store_true", help="continue an unarchived dry run")
     parser.add_argument("--seed", type=int, help="freeze the paired arm order for prepare")
     parser.add_argument("--model", help="model pin for prepare")
     parser.add_argument("--reasoning", help="reasoning pin for prepare")
     parser.add_argument("--candidate-source-sha", help="proposed exact candidate checkout for prepare")
+    parser.add_argument("--candidate-checkout", type=Path)
+    parser.add_argument("--preflight", type=Path)
+    parser.add_argument("--authorization", type=Path)
+    parser.add_argument("--trust-policy", type=Path)
+    parser.add_argument("--state-root", type=Path)
+    parser.add_argument("--result-root", type=Path)
+    parser.add_argument("--archive-root", type=Path)
+    parser.add_argument("--codex-binary", default="codex")
+    parser.add_argument("--python-binary", default=sys.executable)
     args = parser.parse_args()
+    if args.command == "execute":
+        required = (args.out, args.candidate_checkout, args.preflight, args.authorization,
+                    args.trust_policy, args.state_root, args.result_root, args.archive_root)
+        if any(value is None for value in required):
+            parser.error("execute requires --out, --candidate-checkout, --preflight, --authorization, "
+                         "--trust-policy, --state-root, --result-root, and --archive-root")
+        if args.resume or args.seed is not None:
+            parser.error("--resume and --seed are not supported by execute")
+        from .production_series import execute_production_cli
+        try:
+            report = execute_production_cli(
+                manifest_path=args.out, preflight_path=args.preflight,
+                candidate_checkout=args.candidate_checkout,
+                runtime_root=args.runtime_root, authorization_path=args.authorization,
+                trust_policy_path=args.trust_policy, codex_binary=args.codex_binary,
+                harbor_binary=args.harbor_binary, python_binary=args.python_binary,
+                state_root=args.state_root, result_root=args.result_root,
+                archive_root=args.archive_root,
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report.get("status") == "ARCHIVED_AND_SCORED" else 2
     if args.command == "prepare":
         if args.resume:
             parser.error("--resume is only supported by dry-run")
