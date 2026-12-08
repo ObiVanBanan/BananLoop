@@ -1,0 +1,545 @@
+"""Fail-closed paired-series execution and post-freeze archive scoring.
+
+This module deliberately keeps live dispatch behind the signed admission gate.
+The orchestration accepts injectable arm/scoring callables so the exact same
+state machine can be exercised offline without model or Harbor traffic.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from .runner import ARM_SECONDS, EXPECTED_TASK_COUNT, TASK_IDS, UsageLedger, _atomic_json, archive_series_results, canonical_sha
+from .paired_scoring import score_frozen_pair
+from .series_authorization import (
+    SeriesAdmissionError, _read_object, _validate_manifest, consume_launch_id, sha256_file,
+    revalidate_consumed_owner_authorization, verify_owner_authorization,
+)
+
+NONTERMINAL_ARM_STATUSES = frozenset({"RUNNING", "PENDING", "READY", "STARTED", "QUEUED",
+                                     "LEASED", "DISPATCHED", "IN_PROGRESS"})
+UNKNOWN_ARM_STATUSES = frozenset({"UNKNOWN", "INTERRUPTED_UNKNOWN", "DISPATCH_UNKNOWN",
+                                  "STOPPED_UNKNOWN", "INDETERMINATE"})
+
+
+def _terminal(result: object) -> bool:
+    return (isinstance(result, dict) and isinstance(result.get("status"), str)
+            and bool(result["status"]) and result["status"] not in NONTERMINAL_ARM_STATUSES)
+
+
+def _read_manifest(path: Path) -> dict[str, Any]:
+    if path.is_symlink() or not path.is_file():
+        raise SeriesAdmissionError("manifest is missing or unsafe")
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise SeriesAdmissionError("manifest must be a JSON object")
+    try:
+        _validate_manifest(value)
+    except SeriesAdmissionError:
+        raise
+    except (ValueError, KeyError, TypeError) as exc:
+        raise SeriesAdmissionError(f"manifest violates the frozen paired protocol: {exc}") from exc
+    body = {key: item for key, item in value.items() if key != "manifest_sha256"}
+    if value.get("manifest_sha256") != canonical_sha(body):
+        raise SeriesAdmissionError("manifest digest changed before dispatch")
+    if len(value.get("tasks", [])) != EXPECTED_TASK_COUNT:
+        raise SeriesAdmissionError("manifest must contain exactly 12 task pairs")
+    if {entry.get("task", {}).get("task_id") for entry in value["tasks"]} != set(TASK_IDS):
+        raise SeriesAdmissionError("manifest task set differs from curated protocol")
+    return value
+
+
+def _validate_launcher_infrastructure(*, task: dict[str, Any], preflight: dict[str, Any],
+                                      codex_binary: str, harbor_binary: Path) -> None:
+    """Recheck the preflight-pinned local tools and task image before dispatch."""
+    from .runner import inspect_docker_image, inspect_harbor
+
+    if inspect_harbor(harbor_binary) != preflight.get("harbor_version"):
+        raise SeriesAdmissionError("Harbor version no longer matches approved preflight")
+    image = task.get("public_dev_image")
+    expected_image_id = task.get("public_dev_image_id")
+    observed_image_id = inspect_docker_image(image) if isinstance(image, str) else None
+    if not isinstance(expected_image_id, str) or observed_image_id != expected_image_id:
+        raise SeriesAdmissionError("task DEV image ID no longer matches the frozen manifest pin")
+    try:
+        auth = subprocess.run([codex_binary, "login", "status"], capture_output=True,
+                              text=True, timeout=10, check=False)
+        messages = [line.strip() for line in (auth.stdout or auth.stderr).splitlines()
+                    if line.strip() and not line.startswith("WARNING:")]
+        version = subprocess.run([codex_binary, "--version"], capture_output=True,
+                                 text=True, timeout=10, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SeriesAdmissionError("Codex CLI preflight pin is unavailable at launcher boundary") from exc
+    if (auth.returncode != 0 or messages != [preflight.get("codex_auth_status")]
+            or version.returncode != 0
+            or version.stdout.strip() != preflight.get("codex_version")):
+        raise SeriesAdmissionError("Codex CLI authentication/version no longer matches approved preflight")
+
+
+def _index_archive(root: Path, manifest_sha256: str) -> dict[str, Any]:
+    """Rebuild SHA256SUMS.json from all regular archive files, excluding itself."""
+    entries = []
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"archive contains symlink: {path.relative_to(root)}")
+        if not path.is_file() or path.name == "SHA256SUMS.json":
+            continue
+        relative = path.relative_to(root).as_posix()
+        raw = path.read_bytes()
+        entries.append({"path": relative, "sha256": hashlib.sha256(raw).hexdigest(),
+                        "size_bytes": len(raw)})
+    index = {"schema": "bananloop-autonomous-v01-archive-index-v1",
+             "manifest_sha256": manifest_sha256, "files": entries}
+    _atomic_json(root / "SHA256SUMS.json", index)
+    return index
+
+
+def verify_archive_index(root: Path) -> bool:
+    """Verify every indexed byte and reject unindexed regular files."""
+    if root.is_symlink() or not root.is_dir():
+        return False
+    index_path = root / "SHA256SUMS.json"
+    if index_path.is_symlink() or not index_path.is_file():
+        return False
+    try:
+        index = json.loads(index_path.read_text(encoding="utf-8"))
+        rows = index["files"]
+        if not isinstance(rows, list) or len({row["path"] for row in rows}) != len(rows):
+            return False
+        seen = set()
+        for row in rows:
+            name = row["path"]
+            path = root / name
+            if (not isinstance(name, str) or Path(name).is_absolute() or ".." in Path(name).parts
+                    or path.is_symlink() or not path.is_file()):
+                return False
+            raw = path.read_bytes()
+            if len(raw) != row["size_bytes"] or hashlib.sha256(raw).hexdigest() != row["sha256"]:
+                return False
+            seen.add(name)
+        actual = {p.relative_to(root).as_posix() for p in root.rglob("*")
+                  if p.is_file() and p.name != "SHA256SUMS.json"}
+        return seen == actual
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _freeze_file_map(result_root: Path) -> dict[str, dict[str, Any]]:
+    frozen: dict[str, dict[str, Any]] = {}
+    for arm_root in sorted(path for path in result_root.iterdir()
+                           if path.is_dir() and "--" in path.name):
+        for path in sorted(arm_root.rglob("*")):
+            if path.is_symlink():
+                raise ValueError(f"arm contains symlink at freeze: {path.relative_to(result_root)}")
+            if not path.is_file():
+                continue
+            relative = path.relative_to(result_root).as_posix()
+            raw = path.read_bytes()
+            frozen[relative] = {"sha256": hashlib.sha256(raw).hexdigest(),
+                                "size_bytes": len(raw)}
+    if len(frozen) < 48:  # each arm has at least started.json and result.json
+        raise ValueError("global freeze requires receipts for all 24 arm roots")
+    return frozen
+
+
+def _archive_matches_freeze(root: Path, frozen: dict[str, dict[str, Any]]) -> bool:
+    if not verify_archive_index(root):
+        return False
+    index = json.loads((root / "SHA256SUMS.json").read_text(encoding="utf-8"))
+    actual = {row["path"]: row for row in index["files"]}
+    return all(name in actual and all(actual[name].get(key) == value.get(key)
+                                      for key in ("sha256", "size_bytes"))
+               for name, value in frozen.items())
+
+
+def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
+                        runtime_root: Path, state_root: Path, jobs_root: Path,
+                        harbor_binary: Path, python_binary: str,
+                        model: str, reasoning: str, manifest_path: Path,
+                        preflight_path: Path, authorization_path: Path,
+                        trust_policy_path: Path, result_root: Path,
+                        archive_root: Path, clock: Callable[[], float] = time.time):
+    """Build the production callback around the existing supervised launchers."""
+    from .arm_watchdog import ArmDeadline
+    from .full_arm_launch import launch_full_arm
+    from .runner import (
+        BananLoopFullBackend, CodexDirectBackend, read_json,
+        validate_task_runtime_descriptors,
+    )
+
+    def dispatch(task: dict[str, Any], system: str, arm_root: Path, deadline_epoch: float,
+                 usage: UsageLedger, checkout: Path, manifest_file: Path,
+                 preflight_file: Path) -> dict[str, Any]:
+        # Re-verify signed authorization at the actual launcher boundary; the
+        # helper factory is not a bypass for direct callers.
+        admitted = revalidate_consumed_owner_authorization(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+            codex_binary=codex_binary, harbor_binary=harbor_binary,
+            python_binary=python_binary, authorization_path=authorization_path,
+            trust_policy_path=trust_policy_path, state_root=state_root,
+            result_root=result_root, archive_root=archive_root,
+            now=datetime.fromtimestamp(clock(), timezone.utc),
+        )
+        consumed_path = Path(state_root) / f"{admitted['launch_id']}.json"
+        if consumed_path.is_symlink() or not consumed_path.is_file():
+            raise SeriesAdmissionError("launcher boundary has no consumed admission receipt")
+        consumed = _read_object(consumed_path, "consumed admission")
+        if consumed != admitted:
+            raise SeriesAdmissionError("consumed admission receipt differs from the verified owner receipt")
+        if (sha256_file(manifest_file) != sha256_file(manifest_path)
+                or sha256_file(preflight_file) != sha256_file(preflight_path)):
+            raise SeriesAdmissionError("frozen launcher inputs differ from owner-approved files")
+        _validate_launcher_infrastructure(
+            task=task, preflight=_read_object(preflight_path, "preflight"),
+            codex_binary=codex_binary, harbor_binary=harbor_binary,
+        )
+        descriptor_blockers = validate_task_runtime_descriptors(runtime_root, [task])
+        if descriptor_blockers:
+            raise SeriesAdmissionError(
+                "runtime descriptor or external pinned inputs changed before dispatch: "
+                + "; ".join(descriptor_blockers)
+            )
+        checkout_head = subprocess.run(
+            ["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD"],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        if checkout_head != admitted["source_commit"]:
+            raise SeriesAdmissionError("launcher candidate snapshot differs from owner-approved source")
+        task_id = task["task_id"]
+        arm_id = f"{task_id}--{system}"
+        descriptor = read_json(runtime_root / f"{task_id}.json")
+        if system == "codex_direct":
+            backend = CodexDirectBackend(
+                codex_binary=codex_binary, model=model, reasoning=reasoning,
+                task_instruction=Path(descriptor["source_task_root"]) / "instruction.md",
+                dev_command=descriptor["dev_command"], initial_repo=checkout,
+                base_sha=task.get("candidate_source_sha") or _read_manifest(manifest_file)["candidate_source_sha"],
+                runtime_root=runtime_root,
+            )
+            return backend.run(arm_id, task, arm_root, deadline_epoch, usage)
+        if system != "bananloop_full":
+            raise ValueError(f"unsupported system in frozen pair: {system}")
+        launch_root = arm_root / "full-launch"
+        deadline = ArmDeadline(time.time() + max(0.0, deadline_epoch - time.time()),
+                               time.monotonic() + max(0.0, deadline_epoch - time.time()))
+        kwargs = {
+            "initial_repo": str(checkout), "base_sha": _read_manifest(manifest_file)["candidate_source_sha"],
+            "runtime_root": str(runtime_root), "state_root": str(state_root / arm_id),
+            "jobs_root": str(jobs_root / arm_id), "manifest_sha256": _read_manifest(manifest_file)["manifest_sha256"],
+            "model": model, "python_binary": python_binary, "harbor_binary": str(harbor_binary),
+        }
+        launch_receipt = launch_full_arm(
+            manifest_path=manifest_file, preflight_path=preflight_file,
+            candidate_checkout=checkout,
+            expected_manifest_sha256=_read_manifest(manifest_file)["manifest_sha256"],
+            task_id=task_id,
+            candidate_source_sha=_read_manifest(manifest_file)["candidate_source_sha"],
+            arm_id=arm_id, backend_config={"backend_kwargs": kwargs}, arm_root=launch_root,
+            candidate_path=checkout / task["adapter"]["candidate_path"], deadline=deadline,
+        )
+        result = dict(launch_receipt.get("result", {}))
+        if launch_receipt.get("cleanup_status") != "CLEANED":
+            result.update(status="INTERRUPTED_UNKNOWN", cleanup_status="UNKNOWN")
+        else:
+            result["cleanup_status"] = "CLEANED"
+        if result.get("final_artifact", {}).get("status") == "CAPTURED":
+            source_artifacts = launch_root / "final-artifacts"
+            target_artifacts = arm_root / "final-artifacts"
+            if source_artifacts.is_dir() and not target_artifacts.exists():
+                os.replace(source_artifacts, target_artifacts)
+        result["cleanup_status"] = result.get("cleanup_status", "UNKNOWN")
+        return result
+
+    return dispatch
+
+
+def public_dev_scorer(*, manifest: dict[str, Any], runtime_root: Path,
+                      timeout_seconds: int = 3600):
+    """Use the task-catalogue public DEV adapters on captured immutable bytes."""
+    import tempfile as _tempfile
+    from .public_dev_cli import score
+    from .runner import read_json
+
+    tasks = {entry["task"]["task_id"]: entry["task"] for entry in manifest["tasks"]}
+
+    def score_files(task_id: str, files: Mapping[str, bytes]) -> float:
+        task = tasks[task_id]
+        adapter = task["adapter"]
+        candidate_path = Path(adapter["candidate_path"])
+        source_root = Path(read_json(runtime_root / f"{task_id}.json")["source_task_root"])
+        with _tempfile.TemporaryDirectory(prefix="are-frozen-score-") as temporary:
+            root = Path(temporary)
+            for name, content in files.items():
+                relative = Path(name)
+                if relative.is_absolute() or ".." in relative.parts or relative.as_posix() != name:
+                    raise ValueError("frozen artifact path is unsafe")
+                target = root / candidate_path.parent / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                result = score(
+                    task_id=task_id, candidate_path=candidate_path, source_task=source_root,
+                    image=task["public_dev_image"], image_id=task["public_dev_image_id"],
+                    timeout_seconds=timeout_seconds,
+                )
+            finally:
+                os.chdir(previous)
+        if result.get("status") != "GRADED" or not isinstance(result.get("dev_score"), (int, float)):
+            raise ValueError("public DEV scorer did not produce a valid terminal score")
+        return float(result["dev_score"])
+
+    return score_files
+
+
+def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
+                           candidate_checkout: Path, runtime_root: Path,
+                           authorization_path: Path, trust_policy_path: Path,
+                           codex_binary: str, harbor_binary: Path, python_binary: str,
+                           state_root: Path, result_root: Path, archive_root: Path) -> dict[str, Any]:
+    manifest = _read_manifest(manifest_path)
+    dispatch = real_arm_dispatcher(
+        codex_binary=codex_binary, candidate_checkout=candidate_checkout,
+        runtime_root=runtime_root, state_root=state_root,
+        jobs_root=Path(result_root) / "jobs", harbor_binary=harbor_binary,
+        python_binary=python_binary, model=manifest["model"],
+        reasoning=manifest["reasoning"], manifest_path=manifest_path,
+        preflight_path=preflight_path, authorization_path=authorization_path,
+        trust_policy_path=trust_policy_path, result_root=result_root,
+        archive_root=archive_root,
+    )
+    scorer = public_dev_scorer(manifest=manifest, runtime_root=runtime_root)
+    return run_authorized_series(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+        authorization_path=authorization_path, trust_policy_path=trust_policy_path,
+        codex_binary=codex_binary, harbor_binary=harbor_binary,
+        python_binary=python_binary, state_root=state_root,
+        result_root=result_root, archive_root=archive_root,
+        dispatch_arm=dispatch, scorer=scorer,
+    )
+
+
+def run_authorized_series(*, manifest_path: Path, preflight_path: Path,
+                          candidate_checkout: Path, runtime_root: Path,
+                          authorization_path: Path, trust_policy_path: Path,
+                          codex_binary: str, harbor_binary: Path, python_binary: str,
+                          state_root: Path, result_root: Path, archive_root: Path,
+                          dispatch_arm: Callable[[dict[str, Any], str, Path, float, UsageLedger,
+                                                  Path, Path, Path], dict[str, Any]],
+                          scorer: Callable[[str, Mapping[str, bytes]], int | float],
+                          clock: Callable[[], float] = time.time) -> dict[str, Any]:
+    """Admit once, dispatch 24 sequential arms, freeze globally, then score/archive.
+
+    A started arm without a terminal receipt is persisted UNKNOWN and halts the
+    series; resume is intentionally unsupported so it cannot double-dispatch.
+    """
+    manifest_path, preflight_path = Path(manifest_path), Path(preflight_path)
+    manifest = _read_manifest(manifest_path)
+    # This gate is intentionally in the operational function, immediately
+    # before any result directory, ledger, or backend side effect is created.
+    admitted = verify_owner_authorization(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+        codex_binary=codex_binary, harbor_binary=harbor_binary,
+        python_binary=python_binary, authorization_path=authorization_path,
+        trust_policy_path=trust_policy_path, state_root=state_root,
+        result_root=result_root, archive_root=archive_root,
+        now=datetime.fromtimestamp(clock(), timezone.utc),
+    )
+    manifest_sha = admitted["manifest_sha256"]
+    # Re-open and recheck all byte-bound files after signature verification.
+    if _read_manifest(manifest_path) != manifest or sha256_file(preflight_path) != admitted["preflight_sha256"]:
+        raise SeriesAdmissionError("approved launch inputs changed before dispatch")
+    if any(path.exists() or path.is_symlink() for path in (result_root, archive_root)):
+        raise SeriesAdmissionError("series output roots must be new; automatic replay is forbidden")
+    # O_EXCL reservation makes concurrent use of an approval fail closed.
+    consume_launch_id(admitted=admitted, state_root=state_root)
+    result_root.mkdir(parents=True, mode=0o700)
+    approved_root = result_root / "approved-inputs"
+    approved_root.mkdir(mode=0o700)
+    approved_manifest = approved_root / "experiment-manifest.json"
+    approved_preflight = approved_root / "preflight.json"
+    approved_manifest.write_bytes(manifest_path.read_bytes())
+    approved_preflight.write_bytes(preflight_path.read_bytes())
+    os.chmod(approved_manifest, 0o400)
+    os.chmod(approved_preflight, 0o400)
+    # Freeze an exact clean Git checkout for all real launcher calls. A later
+    # edit to the operator's source checkout cannot change an approved run.
+    candidate_snapshot = result_root / "candidate-checkout"
+    source_sha = manifest["candidate_source_sha"]
+    clone = subprocess.run(
+        ["git", "clone", "--no-hardlinks", "--no-checkout", "--quiet",
+         str(Path(candidate_checkout).resolve(strict=True)), str(candidate_snapshot)],
+        capture_output=True, check=False,
+    )
+    if clone.returncode != 0:
+        raise SeriesAdmissionError("could not create isolated candidate checkout snapshot")
+    checkout = subprocess.run(
+        ["git", "-C", str(candidate_snapshot), "checkout", "--detach", "--quiet", source_sha],
+        capture_output=True, check=False,
+    )
+    if checkout.returncode != 0:
+        raise SeriesAdmissionError("isolated candidate snapshot does not contain approved source SHA")
+    snapshot_head = subprocess.run(
+        ["git", "-C", str(candidate_snapshot), "rev-parse", "--verify", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    snapshot_dirty = subprocess.run(
+        ["git", "-C", str(candidate_snapshot), "status", "--porcelain", "--untracked-files=all"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    if snapshot_head != source_sha or snapshot_dirty:
+        raise SeriesAdmissionError("candidate snapshot does not match the clean approved source")
+    _atomic_json(result_root / "experiment-manifest.json", manifest, replace=False)
+    _atomic_json(result_root / "admission.json", admitted, replace=False)
+    usage = UsageLedger(result_root / "observed-usage.sqlite3")
+    records: list[dict[str, Any]] = []
+    freeze_path = result_root / "global-freeze.json"
+    arm_plan = [(pair["task"], arm) for pair in manifest["tasks"] for arm in pair["arms"]]
+
+    def persist_unlaunched(start_at: int, reason: str) -> int:
+        count = 0
+        for task, arm in arm_plan[start_at:]:
+            task_id, system = task["task_id"], arm["system"]
+            arm_id = f"{task_id}--{system}"
+            arm_root = result_root / arm_id
+            if not arm_root.exists():
+                arm_root.mkdir(mode=0o700)
+            receipt_path = arm_root / "result.json"
+            if not receipt_path.exists():
+                _atomic_json(receipt_path, {"arm_id": arm_id, "task_id": task_id,
+                    "system": system, "result": {"status": "NOT_DISPATCHED_AFTER_UNKNOWN",
+                                                     "failure_reason": reason}})
+                count += 1
+        return count
+
+    for position, (task, arm) in enumerate(arm_plan):
+        task_id = task["task_id"]
+        system = arm["system"]
+        arm_id = f"{task_id}--{system}"
+        arm_root = result_root / arm_id
+        arm_root.mkdir(mode=0o700)
+        record = {"arm_id": arm_id, "task_id": task_id, "system": system}
+        _atomic_json(arm_root / "started.json", {**record, "status": "STARTED",
+                                                    "manifest_sha256": manifest_sha,
+                                                    "deadline_seconds": ARM_SECONDS}, replace=False)
+        try:
+            current_admission = revalidate_consumed_owner_authorization(
+                manifest_path=manifest_path, preflight_path=preflight_path,
+                candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+                codex_binary=codex_binary, harbor_binary=harbor_binary,
+                python_binary=python_binary, authorization_path=authorization_path,
+                trust_policy_path=trust_policy_path, state_root=state_root,
+                result_root=result_root, archive_root=archive_root,
+                now=datetime.fromtimestamp(clock(), timezone.utc),
+            )
+            if current_admission != admitted:
+                raise SeriesAdmissionError("current launcher admission differs from initial consumed authorization")
+            # Check signed inputs before each launcher invocation. The
+            # in-memory manifest is the exact validated value dispatched.
+            if _read_manifest(manifest_path) != manifest or sha256_file(preflight_path) != admitted["preflight_sha256"]:
+                result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": "APPROVED_INPUT_MUTATED"}
+            else:
+                result = dispatch_arm(task, system, arm_root, clock() + ARM_SECONDS, usage,
+                                      candidate_snapshot, approved_manifest,
+                                      approved_preflight)
+            if not _terminal(result):
+                result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": "NONTERMINAL_OR_MALFORMED_RESULT"}
+        except BaseException as exc:
+            result = {"status": "INTERRUPTED_UNKNOWN", "failure_reason": type(exc).__name__}
+            _atomic_json(arm_root / "result.json", {**record, "result": result})
+            records.append({**record, "result": result})
+            unlaunched = persist_unlaunched(position + 1, type(exc).__name__)
+            _atomic_json(result_root / "dispatch-receipt.json", {
+                "schema": "bananloop-autonomous-v01-series-dispatch-v1",
+                "status": "STOPPED_UNKNOWN", "manifest_sha256": manifest_sha,
+                "dispatched_arms": len(records), "unlaunched_arms": unlaunched,
+                "arm_receipts": len(records) + unlaunched, "expected_arms": 24,
+                "reason": type(exc).__name__,
+            })
+            raise
+        _atomic_json(arm_root / "result.json", {**record, "result": result})
+        records.append({**record, "result": result})
+        if result["status"] in UNKNOWN_ARM_STATUSES:
+            unlaunched = persist_unlaunched(position + 1, result["status"])
+            _atomic_json(result_root / "dispatch-receipt.json", {
+                "schema": "bananloop-autonomous-v01-series-dispatch-v1",
+                "status": "STOPPED_UNKNOWN", "manifest_sha256": manifest_sha,
+                "dispatched_arms": len(records), "unlaunched_arms": unlaunched,
+                "arm_receipts": len(records) + unlaunched, "expected_arms": 24,
+            })
+            return {"status": "STOPPED_UNKNOWN", "terminal_arms": len(records),
+                    "arm_receipts": len(records) + unlaunched,
+                    "unlaunched_arms": unlaunched, "archive": None, "scores": None}
+    if len(records) != 24 or any(not _terminal(r["result"]) for r in records):
+        raise ValueError("global freeze requires all 24 terminal arm results")
+    # Freeze binds every terminal result and its final artifact receipts before
+    # any scorer can be called.
+    result_hashes = {r["arm_id"]: sha256_file(result_root / r["arm_id"] / "result.json")
+                     for r in records}
+    frozen_files = _freeze_file_map(result_root)
+    _atomic_json(freeze_path, {"schema": "bananloop-autonomous-v01-global-freeze-v1",
+                               "manifest_sha256": manifest_sha, "arm_count": 24,
+                               "result_sha256": result_hashes,
+                               "frozen_arm_files": frozen_files,
+                               "scoring_started": False}, replace=False)
+    dispatch_receipt = {"schema": "bananloop-autonomous-v01-series-dispatch-v1",
+                        "status": "GLOBAL_FREEZE_COMPLETE", "manifest_sha256": manifest_sha,
+                        "terminal_arms": 24}
+    _atomic_json(result_root / "dispatch-receipt.json", dispatch_receipt, replace=False)
+    archive_series_results(manifest=manifest, run_records=records, result_root=result_root,
+                           archive_root=archive_root, usage_summary=usage.summary())
+    # Preserve the admission, series barrier, runner ledger and run-level
+    # receipts in addition to per-arm files and the archive summary.
+    for name in ("admission.json", "global-freeze.json", "dispatch-receipt.json",
+                 "observed-usage.sqlite3", "observed-usage.sqlite3-wal",
+                 "observed-usage.sqlite3-shm"):
+        source = result_root / name
+        if not source.exists():
+            continue
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"unsafe run-level archive input: {name}")
+        target = archive_root / name
+        with target.open("xb") as stream:
+            stream.write(source.read_bytes())
+        os.chmod(target, 0o600)
+    audit_inputs = (
+        (approved_preflight, archive_root / "preflight.json"),
+        (Path(authorization_path), archive_root / "owner-receipt.json"),
+        (Path(authorization_path).with_name("authorization-request.json"),
+         archive_root / "authorization-request.json"),
+    )
+    for source, target in audit_inputs:
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"required admission evidence is missing or unsafe: {source.name}")
+        with target.open("xb") as stream:
+            stream.write(source.read_bytes())
+        os.chmod(target, 0o600)
+    _index_archive(archive_root, manifest_sha)
+    # Scoring only reads the immutable archive; verify the seal before and
+    # after each task. Failure records remain archived even when no score exists.
+    scores = []
+    for task_id in TASK_IDS:
+        if not _archive_matches_freeze(archive_root, frozen_files):
+            raise ValueError("archive bytes differ from the global artifact freeze")
+        score = score_frozen_pair(archive_root, task_id, scorer)
+        if not _archive_matches_freeze(archive_root, frozen_files):
+            raise ValueError("scorer mutated globally frozen arm artifacts")
+        _atomic_json(archive_root / "scores" / f"{task_id}.json", score, replace=False)
+        scores.append(score)
+        _index_archive(archive_root, manifest_sha)
+    _index_archive(archive_root, manifest_sha)
+    if not verify_archive_index(archive_root):
+        raise ValueError("archive integrity failed after scoring reindex")
+    return {"status": "ARCHIVED_AND_SCORED", "terminal_arms": 24,
+            "archive": str(archive_root), "scores": scores,
+            "archive_index_sha256": hashlib.sha256((archive_root / "SHA256SUMS.json").read_bytes()).hexdigest()}

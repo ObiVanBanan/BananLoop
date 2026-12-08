@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from contextlib import closing
@@ -43,6 +44,31 @@ from benchmarks.autonomous_v01.arm_watchdog import (
 
 CATALOGUE = Path(__file__).with_name("task-catalogue.json")
 SOURCE_ACCESS_DECLARATION = Path(__file__).with_name("source-access-declaration.json")
+CODEX_STDOUT_LOG_MAX_BYTES = 8 * 1024 * 1024
+CODEX_STDERR_LOG_MAX_BYTES = 1 * 1024 * 1024
+_CODEX_LOG_CHUNK_BYTES = 64 * 1024
+
+
+def _drain_capped_process_stream(pipe, target: Path, limit: int,
+                                 output_limited: threading.Event,
+                                 result: dict[str, Any], stream_name: str) -> None:
+    """Drain a child pipe while writing at most its configured byte limit."""
+    written = 0
+    with target.open("wb") as stream:
+        while True:
+            chunk = pipe.read(_CODEX_LOG_CHUNK_BYTES)
+            if not chunk:
+                break
+            available = max(0, limit - written)
+            if available:
+                keep = chunk[:available]
+                stream.write(keep)
+                written += len(keep)
+            if len(chunk) > available:
+                output_limited.set()
+                result[f"{stream_name}_truncated"] = True
+        stream.flush()
+    result[f"{stream_name}_bytes_written"] = written
 
 
 def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str]]:
@@ -427,6 +453,8 @@ def _implementation_gates() -> dict[str, bool]:
     from benchmarks.autoresearchexam.public_grader import PublicAREGrader
 
     public_grader_parameters = set(inspect.signature(PublicAREGrader).parameters)
+    from benchmarks.autonomous_v01 import production_series
+
     return {
         "codex_direct_backend": callable(globals().get("CodexDirectBackend")),
         "codex_final_artifact_export": callable(
@@ -442,6 +470,15 @@ def _implementation_gates() -> dict[str, bool]:
             and {"deadline_epoch", "max_candidate_iterations"} <= public_grader_parameters
         ),
         "24_arm_result_archiver": callable(globals().get("archive_series_results", None)),
+        "signed_production_series_dispatcher": (
+            callable(production_series.execute_production_cli)
+            and callable(production_series.real_arm_dispatcher)
+        ),
+        "global_freeze_postrun_scoring_archive_reindex": (
+            callable(production_series.run_authorized_series)
+            and callable(production_series.verify_archive_index)
+            and callable(production_series.public_dev_scorer)
+        ),
     }
 
 
@@ -1195,28 +1232,126 @@ class CodexDirectBackend:
                    "--model", self.model, "-c", f"model_reasoning_effort={self.reasoning}",
                    "-C", str(repo), "--output-last-message",
                    str(arm_root / "codex-last-message.txt"), "-"]
-        with log.open("wb") as stdout_file, stderr.open("wb") as stderr_file:
-            process = subprocess.Popen(command, cwd=repo, stdin=subprocess.PIPE,
-                                       stdout=stdout_file, stderr=stderr_file, env=env,
-                                       start_new_session=(os.name != "nt" and inherited is None))
+        output_limited = threading.Event()
+        log_limits = {
+            "stdout_limit_bytes": CODEX_STDOUT_LOG_MAX_BYTES,
+            "stderr_limit_bytes": CODEX_STDERR_LOG_MAX_BYTES,
+            "stdout_truncated": False,
+            "stderr_truncated": False,
+            "stdout_bytes_written": 0,
+            "stderr_bytes_written": 0,
+        }
+        process = subprocess.Popen(
+            command, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env,
+            start_new_session=(os.name != "nt" and inherited is None),
+        )
+        assert process.stdout is not None and process.stderr is not None and process.stdin is not None
+        stdout_thread = threading.Thread(
+            target=_drain_capped_process_stream,
+            args=(process.stdout, log, CODEX_STDOUT_LOG_MAX_BYTES, output_limited,
+                  log_limits, "stdout"),
+            daemon=True,
+        )
+        stderr_result: dict[str, Any] = {}
+        stderr_thread = threading.Thread(
+            target=_drain_capped_process_stream,
+            args=(process.stderr, stderr, CODEX_STDERR_LOG_MAX_BYTES, output_limited,
+                  stderr_result, "stderr"),
+            daemon=True,
+        )
+
+        def send_prompt() -> None:
             try:
-                available = remaining()
-                if available <= 0:
-                    raise subprocess.TimeoutExpired(command, 0)
-                process.communicate(prompt.encode("utf-8"), timeout=available)
-                if remaining() <= 0:
-                    raise subprocess.TimeoutExpired(command, available)
-                status = "COMPLETED" if process.returncode == 0 else "FAILED"
+                process.stdin.write(prompt.encode("utf-8"))
+                process.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
+        stdout_thread.start()
+        stderr_thread.start()
+        input_thread = threading.Thread(target=send_prompt, daemon=True)
+        input_thread.start()
+        status: str | None = None
+        stop_proven = True
+        output_limit_stop_checked = False
+        while process.poll() is None:
+            if output_limited.is_set():
+                output_limit_stop_checked = True
+                if os.name == "nt" or inherited is not None:
+                    stop_proven = False
+                else:
+                    stop_proven = _terminate_arm_process(
+                        process, own_group=True, graceful=False,
+                    )
+                status = "FAILED_OUTPUT_LIMIT" if stop_proven else "INTERRUPTED_UNKNOWN"
+                break
+            available = remaining()
+            if available <= 0:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=inherited is None,
+                )
+                status = "TIMED_OUT" if stop_proven else "INTERRUPTED_UNKNOWN"
+                break
+            time.sleep(min(0.02, available))
+        if process.poll() is None:
+            try:
+                process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                status = "TIMED_OUT"
-                _terminate_arm_process(process, own_group=inherited is None)
-        observed = parse_codex_jsonl_usage(log)
+                stop_proven = _terminate_arm_process(
+                    process, own_group=(os.name != "nt" and inherited is None), graceful=False,
+                ) and stop_proven
+        input_thread.join(timeout=1)
+        stdout_thread.join(timeout=1)
+        stderr_thread.join(timeout=1)
+        if stdout_thread.is_alive() or stderr_thread.is_alive():
+            # A descendant retaining either pipe is still active; try to reap
+            # the isolated group and refuse a terminal result if quiescence is
+            # not proved (or if Windows/inherited supervision cannot prove it).
+            if os.name == "nt" or inherited is not None:
+                stop_proven = False
+            else:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=True, graceful=False,
+                ) and stop_proven
+            stdout_thread.join(timeout=1)
+            stderr_thread.join(timeout=1)
+            if stdout_thread.is_alive() or stderr_thread.is_alive():
+                stop_proven = False
+        log_limits["stderr_bytes_written"] = stderr_result.get("stderr_bytes_written", 0)
+        log_limits["stderr_truncated"] = bool(stderr_result.get("stderr_truncated", False))
+        log_limits["output_truncated"] = output_limited.is_set()
+        if output_limited.is_set() and not output_limit_stop_checked:
+            if os.name == "nt" or inherited is not None:
+                stop_proven = False
+            else:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=True, graceful=False,
+                ) and stop_proven
+        if status is None:
+            status = "COMPLETED" if process.returncode == 0 else "FAILED"
+        if log_limits["output_truncated"]:
+            observed = parse_codex_jsonl_usage(log)
+            observed["usage"] = None
+            observed["usage_unknown"] = True
+            if not stop_proven:
+                status = "INTERRUPTED_UNKNOWN"
+            elif status not in {"TIMED_OUT", "INTERRUPTED_UNKNOWN"}:
+                status = "FAILED_OUTPUT_LIMIT"
+        else:
+            observed = parse_codex_jsonl_usage(log)
         usage.record(arm_id, "codex_direct", observed)
         final_artifact = self.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm_root)
         return {"status":status, "returncode":process.returncode,
                 "model_turns_observed":observed["model_turns_observed"],
                 "usage_unknown":observed["usage_unknown"],
-                "repo":str(repo), "codex_events":str(log),
+                "repo":str(repo), "codex_events":str(log), "codex_stderr":str(stderr),
+                "codex_log_limits": log_limits,
                 "final_artifact":final_artifact}
 
     @staticmethod
@@ -2087,7 +2222,7 @@ def _prepare_series_manifest(*, catalogue: dict[str, Any], seed: int, model: str
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "dry-run", "prepare"))
+    parser.add_argument("command", choices=("preflight", "dry-run", "prepare", "execute"))
     parser.add_argument("--catalogue", type=Path, default=CATALOGUE)
     parser.add_argument("--codex-auth-status")
     parser.add_argument("--codex-version")
@@ -2097,13 +2232,45 @@ def main() -> int:
         "BANANLOOP_AUTONOMOUS_V01_RUNTIME_ROOT",
         "/home/sonik/bananloop-benchmark-env/autonomous-v01-task-runtime-v1",
     )))
-    parser.add_argument("--out", type=Path)
+    parser.add_argument("--out", "--manifest", dest="out", type=Path)
     parser.add_argument("--resume", action="store_true", help="continue an unarchived dry run")
     parser.add_argument("--seed", type=int, help="freeze the paired arm order for prepare")
     parser.add_argument("--model", help="model pin for prepare")
     parser.add_argument("--reasoning", help="reasoning pin for prepare")
     parser.add_argument("--candidate-source-sha", help="proposed exact candidate checkout for prepare")
+    parser.add_argument("--candidate-checkout", type=Path)
+    parser.add_argument("--preflight", type=Path)
+    parser.add_argument("--authorization", type=Path)
+    parser.add_argument("--trust-policy", type=Path)
+    parser.add_argument("--state-root", type=Path)
+    parser.add_argument("--result-root", type=Path)
+    parser.add_argument("--archive-root", type=Path)
+    parser.add_argument("--codex-binary", default="codex")
+    parser.add_argument("--python-binary", default=sys.executable)
     args = parser.parse_args()
+    if args.command == "execute":
+        required = (args.out, args.candidate_checkout, args.preflight, args.authorization,
+                    args.trust_policy, args.state_root, args.result_root, args.archive_root)
+        if any(value is None for value in required):
+            parser.error("execute requires --out, --candidate-checkout, --preflight, --authorization, "
+                         "--trust-policy, --state-root, --result-root, and --archive-root")
+        if args.resume or args.seed is not None:
+            parser.error("--resume and --seed are not supported by execute")
+        from .production_series import execute_production_cli
+        try:
+            report = execute_production_cli(
+                manifest_path=args.out, preflight_path=args.preflight,
+                candidate_checkout=args.candidate_checkout,
+                runtime_root=args.runtime_root, authorization_path=args.authorization,
+                trust_policy_path=args.trust_policy, codex_binary=args.codex_binary,
+                harbor_binary=args.harbor_binary, python_binary=args.python_binary,
+                state_root=args.state_root, result_root=args.result_root,
+                archive_root=args.archive_root,
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report.get("status") == "ARCHIVED_AND_SCORED" else 2
     if args.command == "prepare":
         if args.resume:
             parser.error("--resume is only supported by dry-run")

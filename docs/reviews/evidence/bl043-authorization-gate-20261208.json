@@ -1,0 +1,44 @@
+{
+  "authorization": {
+    "owner_receipt_found": false,
+    "protected_trust_policy_found": false,
+    "provisioning": "Owner must provision canonical protected public-key policy and sign exact final-SHA request with the owner-controlled private key; no local initializer was found.",
+    "ready_to_authorize": false,
+    "receipt_payload_created": false,
+    "required_policy_path": "/home/sonik/.config/bananloop/autonomous-v01-trust-policy.json",
+    "signature_created": false,
+    "status": "REVIEW_ONLY_TRUST_ANCHOR_UNAVAILABLE"
+  },
+  "current_execution_claims": {
+    "ai_judge_calls": 0,
+    "drive_archive_found": false,
+    "harbor_evaluations": 0,
+    "model_calls": 0,
+    "production_launch_started": false,
+    "production_scores_claimed": false
+  },
+  "implementation": {
+    "authorization_verifier": "benchmarks/autonomous_v01/series_authorization.py",
+    "codex_direct_log_limits": {
+      "stderr_bytes_per_arm": 1048576,
+      "stdout_bytes_per_arm": 8388608
+    },
+    "execute_command_status": "IMPLEMENTED_AND_GATED; NOT_INVOKED",
+    "output_limit_outcome": "FAILED_OUTPUT_LIMIT only after isolated process-group quiescence; otherwise INTERRUPTED_UNKNOWN and series stop",
+    "owner_role": "ARE_AUTONOMOUS_V01_AUTHORIZER",
+    "production_dispatcher": "benchmarks/autonomous_v01/production_series.py",
+    "runner_execute_command_available": true,
+    "source_and_runtime_pins_rechecked_before_launcher": true
+  },
+  "independent_review_findings_and_response": {
+    "reviewer_findings": "No reproducible defects reported; uncapped Codex Direct stdout/stderr and stale evidence assertions were called out. The separate HUMAN_REVIEW_REQUIRED verdict referred to a specific uncapped live call and is not acceptance of this production series.",
+    "reviewer_tests_on_prior_snapshot": "135 focused tests passed on reviewer snapshot; current post-fix focused suite is recorded in latest evidence package.",
+    "stale_execute_assertion": "Replaced by this versioned current review record; historical pre-execute evidence is retained below.",
+    "uncapped_logs": "Fixed with bounded draining, truncation receipts, unknown usage, and fail-closed termination handling."
+  },
+  "latest_exact_sha_evidence": "See the external BL-043 review package generated after the evidence commit; it carries the exact final feature SHA, bound manifest/preflight and review-only request. The in-repo record intentionally identifies the reviewed implementation commit, not a self-referential commit hash.",
+  "latest_reviewed_implementation_sha": "a70add3950a416e64f060959c54ebe81d342a312",
+  "review_date": "2026-12-08",
+  "schema": "bananloop-bl043-authorization-review-v2",
+  "status": "IMPLEMENTED_REVIEWABLE; OWNER_TRUST_AND_LIVE_ACCEPTANCE_BLOCKED"
+}
