@@ -38,8 +38,10 @@ inherited grader deadline checks, and Harbor Optimization. The paired
 production path is `execute`; it verifies owner authorization at series
 admission and again at each real launcher boundary, consumes the launch ID,
 freezes all terminal arm receipts, archives/reindexes, and invokes public DEV
-scoring only after the global freeze. If `--trust-policy` is omitted, `execute`
-uses explicit local interactive confirmation: it prints the full frozen
+scoring only after the global freeze. The default `--authorization-mode
+signed-ed25519` requires `--trust-policy` and never falls back. To select local
+confirmation explicitly, use `--authorization-mode local-interactive` and omit
+`--trust-policy`; the command prints the full frozen
 manifest, command, runtime/pin digest, 24-arm policy, expiry and full SHA-256
 of the exact approval subject bound to the manifest/preflight/configuration.
 The operator may type `OK` or `YES` in the terminal; the
@@ -52,8 +54,8 @@ cryptographic attribution or protection from this machine is required.
 Both approval modes still require a fresh READY preflight and revalidate the
 exact input bytes, source checkout, runtime/pins, expiry and one-use launch ID
 at admission and each real launcher boundary. For local approval, pass a new
-path such as `--authorization /secure/run/owner-receipt.json` and omit
-`--trust-policy`; do not pre-create that file or its sibling
+path such as `--authorization /secure/run/owner-receipt.json`, select
+`--authorization-mode local-interactive`, and omit `--trust-policy`; do not pre-create that file or its sibling
 `authorization-request.json`. The CLI refuses non-interactive approval. Review
 the complete printed manifest, command and 64-hex approval digest before typing OK. The
 receipt expires after 36 hours and is consumed before dispatch; any changed

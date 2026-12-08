@@ -112,6 +112,7 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
     authorization_path = (Path(authorization_path).resolve(strict=False)
                           if authorization_path is not None else Path("owner-receipt.json"))
     command = [python_binary, "-m", "benchmarks.autonomous_v01.runner", "execute",
+               "--authorization-mode", "signed-ed25519" if trust_policy_path else "local-interactive",
                "--manifest", str(manifest_path), "--preflight", str(preflight_path),
                "--candidate-checkout", str(candidate_checkout),
                "--runtime-root", str(runtime_root), "--authorization", str(authorization_path),

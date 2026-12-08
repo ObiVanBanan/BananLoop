@@ -307,10 +307,15 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                            authorization_path: Path, trust_policy_path: Path | None,
                            codex_binary: str, harbor_binary: Path, python_binary: str,
                            state_root: Path, result_root: Path, archive_root: Path,
+                           authorization_mode: str = "signed-ed25519",
                            input_fn: Callable[[str], str] = input,
                            output_fn: Callable[[str], None] = print) -> dict[str, Any]:
     manifest = _read_manifest(manifest_path)
-    if trust_policy_path is None:
+    if authorization_mode not in {"signed-ed25519", "local-interactive"}:
+        raise SeriesAdmissionError("authorization mode must be explicitly signed-ed25519 or local-interactive")
+    if authorization_mode == "local-interactive":
+        if trust_policy_path is not None:
+            raise SeriesAdmissionError("local-interactive mode does not accept a signed trust policy")
         # Explicit local prompt; this audit receipt does not authenticate identity.
         if not sys.stdin.isatty() and input_fn is input:
             raise SeriesAdmissionError("local owner approval requires an interactive terminal")
@@ -364,6 +369,8 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
             receipt_path=authorization_path, expires_at=expires_at, confirmation=typed,
             reviewed_subject_sha256=reviewed_subject_sha256,
         )
+    elif trust_policy_path is None:
+        raise SeriesAdmissionError("signed-ed25519 mode requires --trust-policy; no local fallback is allowed")
     dispatch = real_arm_dispatcher(
         codex_binary=codex_binary, candidate_checkout=candidate_checkout,
         runtime_root=runtime_root, state_root=state_root,

@@ -362,8 +362,13 @@ def test_local_owner_confirmation_runs_synthetic_series_without_external_trust_p
     import hashlib
     from benchmarks.autonomous_v01.production_series import run_authorized_series, verify_archive_index
 
-    receipt, _ = _local_receipt(prepared, launch_id="local-series-test")
+    receipt, _ = _local_receipt(prepared, now=prepared["now"],
+                                launch_id="local-series-test", lifetime=36)
     dispatches, scores = [], []
+    clock_value = [prepared["now"].timestamp()]
+
+    def clock():
+        return clock_value[0]
 
     def dispatch(task, system, arm_root, deadline, usage, candidate, manifest, preflight):
         arm_id = f"{task['task_id']}--{system}"
@@ -372,6 +377,7 @@ def test_local_owner_confirmation_runs_synthetic_series_without_external_trust_p
         artifact.parent.mkdir()
         data = (arm_id + "\n").encode()
         artifact.write_bytes(data)
+        clock_value[0] += 3601
         return {"status": "COMPLETED", "final_artifact": {
             "status": "CAPTURED", "files": [{"path": "payload.txt",
                 "sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)}]}}
@@ -385,9 +391,11 @@ def test_local_owner_confirmation_runs_synthetic_series_without_external_trust_p
         result_root=prepared["tmp_path"] / "local-results",
         archive_root=prepared["tmp_path"] / "local-archive", dispatch_arm=dispatch,
         scorer=lambda task, files: scores.append(task) or len(files["payload.txt"]),
+        clock=clock,
     )
     assert result["status"] == "ARCHIVED_AND_SCORED"
     assert len(dispatches) == 24 and len(scores) == 24
+    assert clock_value[0] - prepared["now"].timestamp() >= 24 * 3600
     assert verify_archive_index(prepared["tmp_path"] / "local-archive")
     assert (prepared["tmp_path"] / "local-archive" / "authorization-request.json").is_file()
     assert (prepared["tmp_path"] / "local-archive" / "owner-receipt.json").is_file()
@@ -460,6 +468,7 @@ def test_execute_cli_creates_reviewable_local_receipt_only_after_matching_intera
         manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         authorization_path=out, trust_policy_path=None,
+        authorization_mode="local-interactive",
         codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
         state_root=state_root, result_root=result_root, archive_root=archive_root,
         input_fn=accept, output_fn=output.append,
@@ -479,6 +488,7 @@ def test_execute_cli_wrong_interactive_confirmation_creates_no_receipt(prepared,
             manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
             candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
             authorization_path=out, trust_policy_path=None,
+            authorization_mode="local-interactive",
             codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
             state_root=prepared["tmp_path"] / "cli-used",
             result_root=prepared["tmp_path"] / "cli-results",
@@ -499,6 +509,7 @@ def test_local_owner_confirmation_requires_tty_and_private_receipt_modes(prepare
             manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
             candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
             authorization_path=out, trust_policy_path=None,
+            authorization_mode="local-interactive",
             codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
             state_root=prepared["tmp_path"] / "non-tty-used",
             result_root=prepared["tmp_path"] / "non-tty-results",
@@ -544,6 +555,28 @@ def test_local_receipt_cannot_fallback_into_signed_mode(prepared):
             result_root=prepared["tmp_path"] / "local-results",
             archive_root=prepared["tmp_path"] / "local-archive",
         )
+
+
+def test_execute_cli_requires_explicit_mode_and_never_downgrades_signed_mode(prepared):
+    import benchmarks.autonomous_v01.production_series as production_series
+
+    common = dict(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=prepared["tmp_path"] / "mode-auth" / "owner-receipt.json",
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=prepared["tmp_path"] / "mode-used",
+        result_root=prepared["tmp_path"] / "mode-results",
+        archive_root=prepared["tmp_path"] / "mode-archive",
+    )
+    with pytest.raises(SeriesAdmissionError, match="requires --trust-policy"):
+        production_series.execute_production_cli(**common, trust_policy_path=None)
+    with pytest.raises(SeriesAdmissionError, match="does not accept a signed trust policy"):
+        production_series.execute_production_cli(
+            **common, trust_policy_path=prepared["trust_policy_path"],
+            authorization_mode="local-interactive",
+        )
+    assert not common["authorization_path"].exists()
 
 
 def test_real_launcher_boundary_rejects_runtime_mutation_after_local_admission(prepared):

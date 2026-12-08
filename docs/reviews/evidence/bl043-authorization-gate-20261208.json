@@ -23,7 +23,7 @@
       "stderr_bytes_per_arm": 1048576,
       "stdout_bytes_per_arm": 8388608
     },
-    "execute_command_status": "IMPLEMENTED; CLI PROMPTS FOR LOCAL OWNER CONFIRMATION WHEN --trust-policy IS OMITTED; NOT_INVOKED",
+    "execute_command_status": "IMPLEMENTED; DEFAULT SIGNED MODE FAILS WITHOUT --trust-policy; EXPLICIT --authorization-mode local-interactive PROMPTS FOR LOCAL OWNER CONFIRMATION; NOT_INVOKED",
     "output_limit_outcome": "FAILED_OUTPUT_LIMIT only after isolated process-group quiescence; otherwise INTERRUPTED_UNKNOWN and series stop",
     "owner_role": "ARE_AUTONOMOUS_V01_AUTHORIZER",
     "production_dispatcher": "benchmarks/autonomous_v01/production_series.py",

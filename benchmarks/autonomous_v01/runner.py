@@ -2241,6 +2241,9 @@ def main() -> int:
     parser.add_argument("--candidate-checkout", type=Path)
     parser.add_argument("--preflight", type=Path)
     parser.add_argument("--authorization", type=Path)
+    parser.add_argument("--authorization-mode", choices=("signed-ed25519", "local-interactive"),
+                        default="signed-ed25519",
+                        help="approval mode; local-interactive explicitly requires a terminal OK")
     parser.add_argument("--trust-policy", type=Path)
     parser.add_argument("--state-root", type=Path)
     parser.add_argument("--result-root", type=Path)
@@ -2265,7 +2268,7 @@ def main() -> int:
                 trust_policy_path=args.trust_policy, codex_binary=args.codex_binary,
                 harbor_binary=args.harbor_binary, python_binary=args.python_binary,
                 state_root=args.state_root, result_root=args.result_root,
-                archive_root=args.archive_root,
+                archive_root=args.archive_root, authorization_mode=args.authorization_mode,
             )
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
