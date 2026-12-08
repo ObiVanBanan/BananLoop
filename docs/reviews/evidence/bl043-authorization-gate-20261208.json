@@ -11,7 +11,7 @@
   },
   "current_execution_claims": {
     "ai_judge_calls": 0,
-    "drive_archive_found": false,
+    "drive_archive_found": true,
     "harbor_evaluations": 0,
     "model_calls": 0,
     "production_launch_started": false,
@@ -45,9 +45,9 @@
     "stale_execute_assertion": "Replaced by this versioned current review record; historical pre-execute evidence is retained below.",
     "uncapped_logs": "Fixed with bounded draining, truncation receipts, unknown usage, and fail-closed termination handling."
   },
-  "latest_exact_sha_evidence": "See the external BL-043 review package generated after the evidence commit; it carries the exact final feature SHA, bound manifest/preflight and review-only request. The in-repo record intentionally identifies the reviewed implementation commit, not a self-referential commit hash.",
-  "latest_reviewed_implementation_sha": "a70add3950a416e64f060959c54ebe81d342a312",
+  "latest_exact_sha_evidence": "Implementation commit 52b7f81dd4e062600a8b3e20be879c016773baec is pushed to PR #154. Fresh manifest SHA 77374c6c07f0d900032405f2ef7a8d4a0fab1f545d60d4a0b20062437c960017 was prepared for that exact candidate SHA. Offline checks returned PREP_BLOCKED at 2026-12-08T07:37:19.397038Z with 21 blockers; no bound READY preflight or owner receipt was produced. Diagnostic-only evidence is outside the repo at /home/sonik/bananloop-benchmark-env/runs/bl043-local-approval-52b7f81/preflight-diagnostic.json (SHA-256 dfe55dccdea18977aa9888163f772d0e586087e3f4510755962e927e3de5aebb). PR exact-SHA CI was still pending when this record was written.",
+  "latest_reviewed_implementation_sha": "52b7f81dd4e062600a8b3e20be879c016773baec",
   "review_date": "2026-12-08",
   "schema": "bananloop-bl043-authorization-review-v2",
-  "status": "IMPLEMENTED_REVIEWABLE; LOCAL_CONFIRMATION_PATH_TESTED; EXACT_SHA_REVIEW_AND_LIVE_CONFIRMATION_REQUIRED"
+  "status": "IMPLEMENTED_REVIEWABLE; LOCAL_CONFIRMATION_PATH_TESTED; FRESH_BOUND_PREFLIGHT_BLOCKED; NO_PRODUCTION_LAUNCH"
 }
