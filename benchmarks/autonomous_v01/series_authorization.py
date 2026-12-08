@@ -54,8 +54,8 @@ def _check_local_confirmation_files(receipt_path: Path, request_path: Path) -> N
         for path in (Path(receipt_path), Path(request_path)):
             info = path.lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                    or stat.S_IMODE(info.st_mode) != 0o600):
-                raise SeriesAdmissionError("local confirmation files must be owner-owned mode 0600 regular files")
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+                raise SeriesAdmissionError("local confirmation files must be owner-owned mode 0600 single-link regular files")
     except OSError as exc:
         raise SeriesAdmissionError("local confirmation files or private directory are unavailable") from exc
 
@@ -290,7 +290,15 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
     if (target.is_symlink() or target.exists() or request_path.is_symlink()
             or request_path.exists()):
         raise SeriesAdmissionError("local confirmation receipt/request paths must be new and not symlinks")
-    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Check every existing path component before mkdir: pathlib's
+    # ``exist_ok=True`` follows an existing directory symlink and can raise
+    # FileExistsError on a dangling one before the normal policy check runs.
+    if any(path.is_symlink() for path in (target.parent, *target.parent.parents)):
+        raise SeriesAdmissionError("local confirmation directory is unsafe")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        raise SeriesAdmissionError("local confirmation directory is unavailable") from exc
     _check_local_confirmation_directory(target.parent)
     configuration = build_launch_configuration(
         manifest_path=manifest_path, preflight_path=preflight_path,

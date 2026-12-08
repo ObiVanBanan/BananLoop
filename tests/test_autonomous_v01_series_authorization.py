@@ -341,6 +341,8 @@ def test_local_owner_confirmation_records_noncryptographic_explicit_audit_and_is
     admitted = _verify_local(prepared, path, now=datetime.now(timezone.utc))
     assert admitted["status"] == "ADMITTED_LOCAL_AUDIT_ONLY"
     assert admitted["launch_id"] == "local-test-20261208"
+    assert admitted["assurance"] == "LOCAL_INTERACTIVE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"
+    assert receipt["execution_policy"]["rpdi14_authorization"] == "NOT_GRANTED_OR_IMPLIED"
     from benchmarks.autonomous_v01.series_authorization import consume_launch_id
     used = consume_launch_id(admitted=admitted, state_root=prepared["tmp_path"] / "local-used")
     assert used.is_file()
@@ -356,6 +358,30 @@ def test_local_owner_confirmation_records_noncryptographic_explicit_audit_and_is
     ) == admitted
     with pytest.raises(SeriesAdmissionError, match="already been consumed"):
         consume_launch_id(admitted=admitted, state_root=prepared["tmp_path"] / "local-used")
+
+
+def test_local_launch_id_is_consumed_atomically_under_concurrency(prepared):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from benchmarks.autonomous_v01.series_authorization import consume_launch_id
+
+    _, receipt = _local_receipt(prepared, launch_id="local-concurrent-launch")
+    admitted = _verify_local(prepared, prepared["tmp_path"] / "local-auth" / "owner-receipt.json")
+    barrier = Barrier(2)
+
+    def consume_once():
+        barrier.wait()
+        try:
+            return consume_launch_id(admitted=admitted,
+                                    state_root=prepared["tmp_path"] / "local-used")
+        except SeriesAdmissionError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _: consume_once(), range(2)))
+    assert sum(outcome is not None for outcome in outcomes) == 1
+    assert list((prepared["tmp_path"] / "local-used").glob("*.json")) == [
+        prepared["tmp_path"] / "local-used" / f"{receipt['subject']['launch_id']}.json"]
 
 
 def test_local_owner_confirmation_runs_synthetic_series_without_external_trust_policy(prepared):
@@ -543,6 +569,39 @@ def test_local_owner_confirmation_refuses_insecure_parent_directory(prepared):
     assert list(parent.iterdir()) == []
 
 
+def test_local_owner_confirmation_rejects_receipt_symlink_and_hardlink(prepared):
+    import os
+
+    path, _ = _local_receipt(prepared, launch_id="local-filesystem-substitution")
+    alias = path.with_name("owner-receipt-alias.json")
+    os.link(path, alias)
+    with pytest.raises(SeriesAdmissionError, match="single-link"):
+        _verify_local(prepared, path)
+    alias.unlink()
+    displaced = path.with_name("owner-receipt-saved.json")
+    path.rename(displaced)
+    path.symlink_to(displaced)
+    with pytest.raises(SeriesAdmissionError, match="owner receipt"):
+        _verify_local(prepared, path)
+
+
+def test_local_confirmation_parent_symlink_is_rejected(prepared):
+    link = prepared["tmp_path"] / "local-auth-link"
+    link.symlink_to(prepared["tmp_path"] / "private-real", target_is_directory=True)
+    with pytest.raises(SeriesAdmissionError, match="directory is unsafe"):
+        create_local_owner_confirmation(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            launch_id="local-parent-symlink", state_root=prepared["tmp_path"] / "local-used",
+            result_root=prepared["tmp_path"] / "local-results",
+            archive_root=prepared["tmp_path"] / "local-archive",
+            receipt_path=link / "owner-receipt.json",
+            expires_at=(prepared["now"] + timedelta(hours=12)).isoformat().replace("+00:00", "Z"),
+            confirmation="OK", reviewed_subject_sha256="0" * 64, now=prepared["now"],
+        )
+
+
 def test_local_receipt_cannot_fallback_into_signed_mode(prepared):
     path, _ = _local_receipt(prepared, launch_id="local-no-signed-fallback")
     with pytest.raises(SeriesAdmissionError, match="cannot satisfy signed"):
@@ -599,6 +658,55 @@ def test_real_launcher_boundary_rejects_runtime_mutation_after_local_admission(p
     )
     arm_root = prepared["tmp_path"] / "forbidden-arm"
     with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
+        launcher({"task_id": TASK_IDS[0]}, "codex_direct", arm_root,
+                 9999999999, object(), prepared["repo"],
+                 prepared["manifest_path"], prepared["preflight_path"])
+    assert not arm_root.exists()
+
+
+def test_real_launcher_rejects_local_receipt_without_durable_admission(prepared):
+    from benchmarks.autonomous_v01.production_series import real_arm_dispatcher
+
+    path, _ = _local_receipt(prepared, launch_id="local-direct-bypass")
+    launcher = real_arm_dispatcher(
+        codex_binary="codex", candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        state_root=prepared["tmp_path"] / "local-used", jobs_root=prepared["tmp_path"] / "local-jobs",
+        harbor_binary=prepared["harbor"], python_binary="python3", model="gpt-6-luna",
+        reasoning="medium", manifest_path=prepared["manifest_path"],
+        preflight_path=prepared["preflight_path"], authorization_path=path,
+        trust_policy_path=None, result_root=prepared["tmp_path"] / "local-results",
+        archive_root=prepared["tmp_path"] / "local-archive",
+    )
+    arm_root = prepared["tmp_path"] / "local-forbidden-direct-arm"
+    with pytest.raises(SeriesAdmissionError, match="consumed launch receipt"):
+        launcher({"task_id": TASK_IDS[0]}, "codex_direct", arm_root,
+                 9999999999, object(), prepared["repo"],
+                 prepared["manifest_path"], prepared["preflight_path"])
+    assert not arm_root.exists()
+
+
+def test_real_launcher_rejects_forged_consumed_local_admission(prepared):
+    from benchmarks.autonomous_v01.production_series import real_arm_dispatcher
+    from benchmarks.autonomous_v01.series_authorization import consume_launch_id
+
+    path, _ = _local_receipt(prepared, launch_id="local-forged-admission")
+    admitted = _verify_local(prepared, path)
+    state_root = prepared["tmp_path"] / "local-used"
+    used = consume_launch_id(admitted=admitted, state_root=state_root)
+    forged = json.loads(used.read_text())
+    forged["manifest_sha256"] = "0" * 64
+    used.write_text(json.dumps(forged, sort_keys=True) + "\n")
+    launcher = real_arm_dispatcher(
+        codex_binary="codex", candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        state_root=state_root, jobs_root=prepared["tmp_path"] / "local-jobs",
+        harbor_binary=prepared["harbor"], python_binary="python3", model="gpt-6-luna",
+        reasoning="medium", manifest_path=prepared["manifest_path"],
+        preflight_path=prepared["preflight_path"], authorization_path=path,
+        trust_policy_path=None, result_root=prepared["tmp_path"] / "local-results",
+        archive_root=prepared["tmp_path"] / "local-archive",
+    )
+    arm_root = prepared["tmp_path"] / "local-forged-admission-arm"
+    with pytest.raises(SeriesAdmissionError, match="consumed admission receipt differs"):
         launcher({"task_id": TASK_IDS[0]}, "codex_direct", arm_root,
                  9999999999, object(), prepared["repo"],
                  prepared["manifest_path"], prepared["preflight_path"])
