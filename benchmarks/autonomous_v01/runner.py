@@ -2293,7 +2293,9 @@ def main() -> int:
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
         print(json.dumps(report, indent=2, sort_keys=True))
-        return 0 if report.get("status") == "ARCHIVED_AND_SCORED" else 2
+        return 0 if report.get("status") in {
+            "ARCHIVED_AND_SCORED", "BATCH_COMPLETE_PENDING_SERIES",
+        } else 2
     if args.command == "prepare":
         if args.resume:
             parser.error("--resume is only supported by dry-run")
