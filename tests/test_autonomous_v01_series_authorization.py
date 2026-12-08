@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1093,3 +1094,31 @@ def test_missing_external_trust_anchor_cannot_make_signable_request(prepared):
     assert request["status"] == "REVIEW_ONLY_TRUST_ANCHOR_UNAVAILABLE"
     assert request["ready_to_authorize"] is False
     assert "receipt_payload" not in request
+
+
+def test_non_posix_local_confirmation_fails_closed(prepared):
+    if os.name != "nt" and hasattr(os, "geteuid"):
+        pytest.skip("POSIX ownership semantics are available")
+    with pytest.raises(SeriesAdmissionError, match="requires POSIX owner"):
+        create_local_owner_confirmation(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            launch_id="local-windows-unsupported", state_root=prepared["tmp_path"] / "used",
+            result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
+            receipt_path=prepared["tmp_path"] / "auth" / "owner-receipt.json",
+            expires_at=(datetime.now(timezone.utc) + timedelta(hours=12)).isoformat(),
+            confirmation="OK", reviewed_subject_sha256="0" * 64,
+        )
+
+
+# Local audit storage depends on POSIX owner UID and mode-bit semantics; on
+# Windows exercise the explicit fail-closed check above instead.
+if os.name == "nt" or not hasattr(os, "geteuid"):
+    for _name, _test in tuple(globals().items()):
+        if _name.startswith(("test_local_", "test_execute_cli_")) or _name in {
+            "test_real_launcher_boundary_rejects_runtime_mutation_after_local_admission",
+            "test_real_launcher_rejects_local_receipt_without_durable_admission",
+            "test_real_launcher_rejects_forged_consumed_local_admission",
+        }:
+            globals()[_name] = pytest.mark.skip(reason="POSIX local receipt storage is not supported on Windows")(_test)

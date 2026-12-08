@@ -50,6 +50,9 @@ saved and archived. This records a local audit event; it does not prove the
 operator's identity, provide a cryptographic signature, or resist a local user
 who can change the code/files. Use an externally signed owner receipt when
 cryptographic attribution or protection from this machine is required.
+This local audit mode currently requires POSIX owner UID and permission-mode
+semantics; on Windows it fails closed and the signed authorization path remains
+available.
 
 Both approval modes still require a fresh READY preflight and revalidate the
 exact input bytes, source checkout, runtime/pins, expiry and one-use launch ID

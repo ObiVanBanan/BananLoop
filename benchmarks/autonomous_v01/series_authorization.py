@@ -31,6 +31,15 @@ MAX_PREFLIGHT_AGE_SECONDS = 3600
 LOCAL_CONFIRMATION_SCHEMA = "bananloop-autonomous-v01-local-owner-confirmation-v1"
 
 
+def _require_local_confirmation_platform() -> None:
+    """Fail closed when owner UID and private mode-bit checks are unavailable."""
+    if os.name == "nt" or not hasattr(os, "geteuid"):
+        raise SeriesAdmissionError(
+            "local interactive confirmation requires POSIX owner and permission semantics; "
+            "use signed-ed25519 authorization on this platform"
+        )
+
+
 def _check_local_confirmation_directory(parent: Path) -> None:
     """Require a private same-user directory for local audit evidence."""
     if any(path.is_symlink() for path in (parent, *parent.parents)):
@@ -264,6 +273,7 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
                                     reviewed_subject_sha256: str,
                                     now: datetime | None = None) -> dict[str, Any]:
     """Record an explicit local interactive approval; this is not an identity signature."""
+    _require_local_confirmation_platform()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}", launch_id):
         raise SeriesAdmissionError("launch_id must be a unique 8-128 character identifier")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -378,6 +388,7 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
                                     now: datetime | None = None,
                                     after_admission: bool = False) -> dict[str, Any]:
     """Verify exact local approval bindings; the local audit is forgeable by local code/users."""
+    _require_local_confirmation_platform()
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     manifest = _read_object(Path(manifest_path), "manifest")
     preflight = _read_object(Path(preflight_path), "preflight")
