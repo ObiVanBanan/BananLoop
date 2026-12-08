@@ -109,12 +109,18 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
     if expiry <= datetime.now(timezone.utc):
         raise SeriesAdmissionError("authorization request expiry must be in the future")
     trust_policy_sha = None
+    authorizer_key_id = None
     if trust_policy_path is not None:
         try:
-            _, trust_policy_sha = load_trust_policy(trust_policy_path)
+            policy, trust_policy_sha = load_trust_policy(trust_policy_path)
+            eligible = [signer.key_id for signer in policy.signers.values()
+                        if not signer.revoked
+                        and signer.permitted_roles == frozenset({AUTHORIZER_ROLE})]
+            if len(eligible) == 1:
+                authorizer_key_id = eligible[0]
         except (OSError, EvidenceError, ValueError):
             trust_policy_sha = None
-    ready = bool(preflight_ready and trust_policy_sha)
+    ready = bool(preflight_ready and trust_policy_sha and authorizer_key_id)
     request = {
         "schema": AUTHORIZATION_SCHEMA,
         "status": ("READY_FOR_OWNER_REVIEW" if ready else
@@ -125,6 +131,7 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
         "preflight_blockers": preflight.get("blockers", []),
         "preflight_binding_valid": bool(preflight_bound),
         "trust_policy_sha256": trust_policy_sha,
+        "authorizer_key_id": authorizer_key_id,
         "scope": SERIES_SCOPE,
         "launch_id": launch_id,
         "manifest_sha256": manifest["manifest_sha256"],
@@ -167,6 +174,7 @@ def authorization_signing_payload(request: dict[str, Any]) -> dict[str, str]:
         "launch_id": str(request.get("launch_id")),
         "expires_at": str(request.get("expires_at")),
         "trust_policy_sha256": str(request.get("trust_policy_sha256")),
+        "authorizer_key_id": str(request.get("authorizer_key_id")),
         "execution_policy_sha256": canonical_sha(policy),
     }
 
@@ -313,6 +321,7 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
     if (receipt.evidence_type != "SPEND_AUTHORIZATION" or receipt.conclusion != "ACCEPTED"
             or receipt.issuer_role != AUTHORIZER_ROLE or receipt.subject_sha != subject
             or receipt.payload != request_binding or signer is None or signer.revoked
+            or receipt.issuer_key_id != request.get("authorizer_key_id")
             or request.get("receipt_payload") != request_binding
             or request.get("receipt_subject_sha256") != subject
             or receipt.issuer_principal_id != signer.principal_id

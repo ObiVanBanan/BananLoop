@@ -9,8 +9,10 @@ format and its protected public trust policy. It does not create, discover, or
 trust a key passed on the command line. The selected key must be configured in
 an externally provisioned, protected trust-policy file with the exact role
 `ARE_AUTONOMOUS_V01_AUTHORIZER`; its `permitted_roles` must contain only that
-role. The existing policy loader enforces canonical JSON, no-follow paths and
-trusted ownership/permissions.
+role, and the request is signable only when exactly one such non-revoked signer
+is configured. The receipt binds that signer key ID. The existing policy
+loader enforces canonical JSON, no-follow paths and trusted
+ownership/permissions.
 
 The authorization request binds the canonical frozen manifest digest, the
 byte digest of the READY preflight, candidate Git SHA, unique launch ID, exact
