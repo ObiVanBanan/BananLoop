@@ -1,0 +1,72 @@
+{
+  "schema": "bananloop-bl043-authorization-gate-review-v1",
+  "review_date": "2026-12-08",
+  "implementation_commit": "7c5d52073b83d6c57c09c3381f1d446b285571cd",
+  "implementation": {
+    "authorization_verifier": "benchmarks/autonomous_v01/series_authorization.py",
+    "crypto": "Ed25519 using the protected public trust-policy loader in benchmarks/v02_full/evidence.py",
+    "owner_role": "ARE_AUTONOMOUS_V01_AUTHORIZER",
+    "request_status": "REVIEW_ONLY_BLOCKED_PREFLIGHT",
+    "signable_payload_created": false,
+    "external_are_trust_policy_found": false,
+    "owner_receipt_found": false,
+    "production_dispatch_wired": false,
+    "cli_execute_command_available": false
+  },
+  "frozen_manifest": {
+    "prepare_command": "PYTHONPATH=src:. python -m benchmarks.autonomous_v01.runner prepare --out <manifest.json> --seed 7 --model gpt-6-luna --reasoning medium --codex-version 'codex-cli 0.174.0' --candidate-source-sha 6e744dee31b3552fd1d5f55857160be74f01f388",
+    "manifest_sha256": "6af7262438c35d8bc5225e220d21394f8a0673cd42aee11b5a1720e51b2bc61e",
+    "file_sha256": "da5166822e9dba0a5f6b4a5459eeb2c2556fd10e61bdca0effa575d952edbde9",
+    "candidate_source_sha": "7c5d52073b83d6c57c09c3381f1d446b285571cd",
+    "seed": 7,
+    "model": "gpt-6-luna",
+    "reasoning": "medium",
+    "codex_version": "codex-cli 0.174.0",
+    "task_count": 12,
+    "arm_count": 24,
+    "seconds_per_arm": 3600,
+    "usage_policy": "OBSERVE_ONLY"
+  },
+  "preflight": {
+    "command": "PYTHONPATH=src:. python -m benchmarks.autonomous_v01.runner preflight --out <preflight.json>",
+    "status": "PREP_BLOCKED",
+    "file_sha256": "31cf05e3fac868366b1967eae12eb37c6df7385e3b65ae5b634b620ddfa4af5b",
+    "eligible_task_count": 12,
+    "implementation_gates": "6/6 true",
+    "blocker_count": 9,
+    "blockers": [
+      "7 task runtime descriptors reject unsafe DEV-only overlays/environment",
+      "sketched-newton-cov-estimator evaluator fixture bundle runtime sources differ from this checkout",
+      "sopcc-online-chance-constrained-policy runtime descriptor does not match frozen catalogue pins"
+    ],
+    "live_models_started": false,
+    "harbor_started": false,
+    "ai_judge_started": false
+  },
+  "authorization_request": {
+    "status": "REVIEW_ONLY_BLOCKED_PREFLIGHT",
+    "review_only_file_path": "/tmp/bl043-authorization-request-7c5d520-review-only.json",
+    "file_sha256": "1e829294508e4ed9fdcb781a7a88b3207537dfb6942336821174db6a8a83be56",
+    "request_manifest_sha256": "6af7262438c35d8bc5225e220d21394f8a0673cd42aee11b5a1720e51b2bc61e",
+    "request_preflight_sha256": "31cf05e3fac868366b1967eae12eb37c6df7385e3b65ae5b634b620ddfa4af5b",
+    "launch_configuration_sha256": "e094473562ce7d75d5f9d24c0234d75f6b9e6a965b976a8fcfda4bf5dad0730e",
+    "preflight_binding_valid": false,
+    "trust_policy_sha256": null,
+    "exact_intended_command": "<python_binary> -m benchmarks.autonomous_v01.runner execute --manifest <manifest.json> --preflight <preflight.json> --candidate-checkout <candidate> --runtime-root <runtime> --authorization owner-receipt.json --codex-binary codex --harbor-binary <pinned-harbor>",
+    "command_status": "PROPOSED_ONLY; runner CLI has no execute command and no paired dispatcher currently consumes the gate"
+  },
+  "archive_and_drive": {
+    "google_drive_searches": [
+      "BananLoop autonomous v01 24 arm archive",
+      "B4 BananLoop benchmark archive"
+    ],
+    "matching_drive_archive_found": false,
+    "downloaded_archive": false,
+    "drive_upload": false
+  },
+  "tests": {
+    "command": "PYTHONPATH=src:. python -m pytest -q tests/test_autonomous_v01_series_authorization.py tests/test_autonomous_v01_dry_run_cli.py tests/test_autonomous_v01_single_arm_gate.py tests/test_autonomous_v01_paired_scoring.py tests/test_autonomous_v01_bound_preflight.py tests/test_autonomous_v01_prepare_cli.py",
+    "result": "37 passed"
+  },
+  "status": "AUTHORIZATION_GATE_IMPLEMENTED; BL-043_PRODUCTION_ACCEPTANCE_BLOCKED"
+}
