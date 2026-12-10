@@ -75,13 +75,7 @@ def run_public_devkit(
     expected_cell_count: int = 42,
     docker_binary: str = "docker",
 ) -> dict[str, Any]:
-    """Evaluate one candidate with the task's public devkit and no network.
-
-    The image must be built from the pinned task's `environment/` directory.
-    Only the candidate's `impute.py` is mounted into its public `/app/output`.
-    The devkit process runs inside a networkless container with a read-only root.
-    Only its terminal aggregate is returned; per-cell stdout is not propagated.
-    """
+    """Run the pinned public devkit in an isolated container; return its aggregate."""
     if not isinstance(candidate, bytes) or not candidate or len(candidate) > _MAX_CANDIDATE_BYTES:
         raise PublicDevkitError("candidate source is empty or exceeds the file-size limit")
     if (not isinstance(image, str) or not image or any(ch.isspace() for ch in image)
