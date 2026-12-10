@@ -329,13 +329,28 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                            state_root: Path, result_root: Path, archive_root: Path,
                            authorization_mode: str = "signed-ed25519",
                            batch_index: int | None = None,
+                           chat_authorization_path: Path | None = None,
                            input_fn: Callable[[str], str] = input,
                            output_fn: Callable[[str], None] = print) -> dict[str, Any]:
     manifest = _read_manifest(manifest_path)
-    if authorization_mode not in {"signed-ed25519", "local-interactive"}:
+    if authorization_mode not in {"signed-ed25519", "local-interactive", "chat-audit"}:
         raise SeriesAdmissionError("authorization mode must be explicitly signed-ed25519 or local-interactive")
-    if batch_index is not None and authorization_mode != "local-interactive":
-        raise SeriesAdmissionError("batch dispatch requires a batch-specific local interactive confirmation")
+    if batch_index is not None and authorization_mode not in {"local-interactive", "chat-audit"}:
+        raise SeriesAdmissionError("batch dispatch requires a batch-specific owner authorization")
+    if authorization_mode == "chat-audit":
+        if trust_policy_path is not None or batch_index is None or chat_authorization_path is None:
+            raise SeriesAdmissionError("chat audit mode requires one approved batch and its chat grant file")
+        from .series_authorization import create_chat_owner_confirmation
+        create_chat_owner_confirmation(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+            codex_binary=codex_binary, harbor_binary=harbor_binary,
+            python_binary=python_binary, state_root=state_root,
+            result_root=result_root, archive_root=archive_root,
+            receipt_path=authorization_path, chat_authorization_path=chat_authorization_path,
+            batch_index=batch_index)
+    elif chat_authorization_path is not None:
+        raise SeriesAdmissionError("chat authorization file is only valid in chat-audit mode")
     if authorization_mode == "local-interactive":
         if trust_policy_path is not None:
             raise SeriesAdmissionError("local-interactive mode does not accept a signed trust policy")
@@ -389,7 +404,7 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
             receipt_path=authorization_path, expires_at=expires_at, confirmation=typed,
             reviewed_subject_sha256=reviewed_subject_sha256, batch_index=batch_index,
         )
-    elif trust_policy_path is None:
+    elif authorization_mode == "signed-ed25519" and trust_policy_path is None:
         raise SeriesAdmissionError("signed-ed25519 mode requires --trust-policy; no local fallback is allowed")
     dispatch = real_arm_dispatcher(
         codex_binary=codex_binary, candidate_checkout=candidate_checkout,
@@ -805,6 +820,17 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
     _atomic_json(batch_root / "owner-receipt.json", _read_object(Path(authorization_path),
                                                                    "batch owner receipt"), replace=False)
     _atomic_json(batch_root / "manifest.json", manifest, replace=False)
+    if admitted.get("authorization_mode") == "CHAT_USER_AUTHORIZATION_AUDIT_ONLY":
+        receipt = _read_object(Path(authorization_path), "chat owner receipt")
+        config = receipt.get("launch_configuration")
+        grant_path = Path(config["chat_authorization_path"])
+        grant_bytes = grant_path.read_bytes()
+        if hashlib.sha256(grant_bytes).hexdigest() != config.get("chat_authorization_sha256"):
+            raise SeriesAdmissionError("chat grant changed after admission")
+        grant_copy = batch_root / "chat-authorization.json"
+        with grant_copy.open("xb") as stream:
+            stream.write(grant_bytes)
+        os.chmod(grant_copy, 0o600)
     (archive_root / "authorizations").mkdir(mode=0o700, exist_ok=True)
     (archive_root / "batches").mkdir(mode=0o700, exist_ok=True)
     records: list[dict[str, Any]] = []

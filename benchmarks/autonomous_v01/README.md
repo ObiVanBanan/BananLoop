@@ -8,7 +8,8 @@ required before any live series.
 The time policy is **3600 wall-clock seconds per arm**. Exploration, verification,
 the Optimization child, and grader waits share that deadline. Model-turn and
 token usage are recorded where the CLI reports them; they are not call caps and
-do not prove provider-request counts. No paid API or fallback is permitted.
+do not prove provider-request counts. Estimated spend is unknown and no
+provider-enforced spend cap is confirmed; never use a provider fallback.
 
 ## Offline tools
 
@@ -54,7 +55,17 @@ This local audit mode currently requires POSIX owner UID and permission-mode
 semantics; on Windows it fails closed and the signed authorization path remains
 available.
 
-Both approval modes still require a fresh READY preflight and revalidate the
+If the owner has already granted a narrow batch scope in chat, `execute` also
+supports `--authorization-mode chat-audit --chat-authorization FILE`. This
+records the provenance as `user authorization via chat, executed by agent`; it
+does not fabricate a typed confirmation or claim cryptographic identity. The
+private grant binds the full manifest and exact approved arm IDs and is checked
+at admission and each launcher boundary. A grant for batches 1–3 admits only
+those batches; batches 4–8 remain `NOT_LAUNCHED`, each batch gets a separate
+one-use receipt, unknown outcomes stop later dispatch, and no scoring occurs
+until all 24 arms are terminal and globally frozen.
+
+All approval modes still require a fresh READY preflight and revalidate the
 exact input bytes, source checkout, runtime/pins, expiry and one-use launch ID
 at admission and each real launcher boundary. For local approval, pass a new
 path such as `--authorization /secure/run/owner-receipt.json`, select

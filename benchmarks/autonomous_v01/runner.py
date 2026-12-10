@@ -2258,9 +2258,11 @@ def main() -> int:
     parser.add_argument("--candidate-checkout", type=Path)
     parser.add_argument("--preflight", type=Path)
     parser.add_argument("--authorization", type=Path)
-    parser.add_argument("--authorization-mode", choices=("signed-ed25519", "local-interactive"),
+    parser.add_argument("--authorization-mode", choices=("signed-ed25519", "local-interactive", "chat-audit"),
                         default="signed-ed25519",
-                        help="approval mode; local-interactive explicitly requires a terminal OK")
+                        help="approval mode; chat-audit uses a bounded prior user-chat grant")
+    parser.add_argument("--chat-authorization", type=Path,
+                        help="bounded user-chat grant file for batch indices 1..3")
     parser.add_argument("--batch-index", type=int,
                         help="dispatch exactly one of the manifest's eight ordered 3-arm batches")
     parser.add_argument("--trust-policy", type=Path)
@@ -2288,7 +2290,7 @@ def main() -> int:
                 harbor_binary=args.harbor_binary, python_binary=args.python_binary,
                 state_root=args.state_root, result_root=args.result_root,
                 archive_root=args.archive_root, authorization_mode=args.authorization_mode,
-                batch_index=args.batch_index,
+                batch_index=args.batch_index, chat_authorization_path=args.chat_authorization,
             )
         except (OSError, ValueError) as exc:
             parser.error(str(exc))

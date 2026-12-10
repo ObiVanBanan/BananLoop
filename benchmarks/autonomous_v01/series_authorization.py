@@ -1,8 +1,9 @@
 """Fail-closed, manifest-bound owner approval for a future ARE production series.
 
-Supports separately selected Ed25519 authorization and explicitly local,
-interactive audit confirmation. Local confirmation is not identity proof.
-Neither mode launches model/evaluator work from this module.
+Supports separately selected Ed25519 authorization, explicitly local
+interactive audit confirmation, and bounded user-chat authorization. Local
+audit receipts are not identity proof. Neither approval record creator launches
+model/evaluator work from this module.
 """
 from __future__ import annotations
 
@@ -12,7 +13,8 @@ import os
 import re
 import stat
 import subprocess
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,9 @@ AUTHORIZER_ROLE = "ARE_AUTONOMOUS_V01_AUTHORIZER"
 SERIES_SCOPE = "ARE_AUTONOMOUS_V01_NON_RPDI14_DIAGNOSTIC"
 MAX_PREFLIGHT_AGE_SECONDS = 3600
 LOCAL_CONFIRMATION_SCHEMA = "bananloop-autonomous-v01-local-owner-confirmation-v1"
+CHAT_AUTHORIZATION_SCHEMA = "bananloop-autonomous-v01-chat-authorization-v1"
+CHAT_AUTHORIZATION_PROVENANCE = "user authorization via chat, executed by agent"
+CHAT_RECEIPT_ASSURANCE = "CHAT_PROVENANCE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"
 
 
 def _require_local_confirmation_platform() -> None:
@@ -69,6 +74,18 @@ def _check_local_confirmation_files(receipt_path: Path, request_path: Path) -> N
         raise SeriesAdmissionError("local confirmation files or private directory are unavailable") from exc
 
 
+def _check_chat_authorization_file(path: Path) -> None:
+    """Require the agent-created grant evidence to remain a private regular file."""
+    _check_local_confirmation_directory(Path(path).parent)
+    try:
+        info = Path(path).lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            raise SeriesAdmissionError("chat authorization file must be owner-owned mode 0600 single-link regular file")
+    except OSError as exc:
+        raise SeriesAdmissionError("chat authorization file is unavailable") from exc
+
+
 class SeriesAdmissionError(ValueError):
     """The frozen inputs or owner receipt do not admit production dispatch."""
 
@@ -106,29 +123,45 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                                state_root: Path, result_root: Path,
                                archive_root: Path,
                                authorization_path: Path | None = None,
-                               batch_index: int | None = None) -> dict[str, Any]:
+                               batch_index: int | None = None,
+                               authorization_mode: str | None = None,
+                               chat_authorization_path: Path | None = None) -> dict[str, Any]:
     """Return the non-secret, exact launch inputs to be approved and hashed."""
     raw_paths = (Path(manifest_path), Path(preflight_path), Path(candidate_checkout),
                  Path(runtime_root), Path(harbor_binary),
                  Path(trust_policy_path) if trust_policy_path is not None else None,
-                 Path(state_root), Path(result_root), Path(archive_root))
+                 Path(state_root), Path(result_root), Path(archive_root),
+                 Path(chat_authorization_path) if chat_authorization_path is not None else None)
     if any(path is not None and path.is_symlink() for path in raw_paths):
         raise SeriesAdmissionError("launch inputs must not be symlinks")
     (manifest_path, preflight_path, candidate_checkout, runtime_root,
      harbor_binary) = (path.resolve(strict=True) for path in raw_paths[:5])
     trust_policy_path = raw_paths[5].resolve(strict=False) if raw_paths[5] is not None else None
-    state_root, result_root, archive_root = (path.resolve(strict=False) for path in raw_paths[6:])
+    state_root, result_root, archive_root = (path.resolve(strict=False) for path in raw_paths[6:9])
+    chat_authorization_path = (raw_paths[9].resolve(strict=True)
+                               if raw_paths[9] is not None else None)
     manifest = _read_object(manifest_path, "manifest")
+    if authorization_mode is None:
+        authorization_mode = "signed-ed25519" if trust_policy_path else "local-interactive"
+    if authorization_mode not in {"signed-ed25519", "local-interactive", "chat-audit"}:
+        raise SeriesAdmissionError("unsupported launch authorization mode")
+    if authorization_mode == "chat-audit" and (
+            trust_policy_path is not None or batch_index is None or chat_authorization_path is None):
+        raise SeriesAdmissionError("chat audit authorization requires one batch and a chat grant file")
+    if authorization_mode != "chat-audit" and chat_authorization_path is not None:
+        raise SeriesAdmissionError("chat authorization file is only valid in chat-audit mode")
     authorization_path = (Path(authorization_path).resolve(strict=False)
                           if authorization_path is not None else Path("owner-receipt.json"))
     command = [python_binary, "-m", "benchmarks.autonomous_v01.runner", "execute",
-               "--authorization-mode", "signed-ed25519" if trust_policy_path else "local-interactive",
+               "--authorization-mode", authorization_mode,
                "--manifest", str(manifest_path), "--preflight", str(preflight_path),
                "--candidate-checkout", str(candidate_checkout),
                "--runtime-root", str(runtime_root), "--authorization", str(authorization_path),
                "--state-root", str(state_root), "--result-root", str(result_root),
                "--archive-root", str(archive_root), "--codex-binary", codex_binary,
                "--harbor-binary", str(harbor_binary)]
+    if chat_authorization_path is not None:
+        command.extend(("--chat-authorization", str(chat_authorization_path)))
     if batch_index is not None:
         command.extend(("--batch-index", str(batch_index)))
     if trust_policy_path is not None:
@@ -137,7 +170,9 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
         "schema": "bananloop-autonomous-v01-production-launch-v1",
         "command": command,
         "working_directory": str(candidate_checkout),
-        "authorization_mode": "SIGNED_ED25519" if trust_policy_path else "LOCAL_INTERACTIVE_AUDIT_ONLY",
+        "authorization_mode": {"signed-ed25519": "SIGNED_ED25519",
+                                "local-interactive": "LOCAL_INTERACTIVE_AUDIT_ONLY",
+                                "chat-audit": "CHAT_USER_AUTHORIZATION_AUDIT_ONLY"}[authorization_mode],
         "manifest_sha256": manifest.get("manifest_sha256"),
         "preflight_file_sha256": sha256_file(preflight_path),
         "candidate_source_sha": manifest.get("candidate_source_sha"),
@@ -150,6 +185,9 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
         "codex_binary": codex_binary,
         "harbor_binary": str(harbor_binary),
         "python_binary": python_binary,
+        "chat_authorization_path": str(chat_authorization_path) if chat_authorization_path else None,
+        "chat_authorization_sha256": (sha256_file(chat_authorization_path)
+                                       if chat_authorization_path else None),
         "model": manifest.get("model"),
         "reasoning": manifest.get("reasoning"),
         "arm_count": EXPECTED_TASK_COUNT * 2,
@@ -157,6 +195,8 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
         "seconds_per_arm": ARM_SECONDS,
         "usage_policy": "OBSERVE_ONLY",
         "paid_api": False,
+        "estimated_spend": "UNKNOWN",
+        "provider_enforced_spend_cap": "NONE_CONFIRMED",
         "provider_fallback": False,
         "judge_policy": "after_all_24_arms_terminal_and_frozen",
         "scope": SERIES_SCOPE,
@@ -231,6 +271,8 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
             "seconds_per_arm": ARM_SECONDS,
             "usage_policy": "OBSERVE_ONLY",
             "paid_api": False,
+            "estimated_spend": "UNKNOWN",
+            "provider_enforced_spend_cap": "NONE_CONFIRMED",
             "provider_fallback": False,
             "hard_call_or_iteration_cap": False,
             "scoring": "after_all_24_arms_terminal_and_frozen",
@@ -382,6 +424,162 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
     return receipt
 
 
+def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict[str, Any],
+                                       batch_index: int | None = None) -> dict[str, Any]:
+    """Validate the exact bounded chat grant conveyed by the user to this run."""
+    if (record.get("schema") != CHAT_AUTHORIZATION_SCHEMA
+            or record.get("authorization_provenance") != CHAT_AUTHORIZATION_PROVENANCE
+            or not isinstance(record.get("authorization_task_id"), str)
+            or not record["authorization_task_id"].strip()
+            or not isinstance(record.get("dispatch_id"), str)
+            or not record["dispatch_id"].strip()
+            or record.get("manifest_sha256") != manifest.get("manifest_sha256")
+            or record.get("candidate_source_sha") != manifest.get("candidate_source_sha")
+            or record.get("model") != "gpt-6-luna"
+            or record.get("model") != manifest.get("model")
+            or record.get("seconds_per_arm") != ARM_SECONDS
+            or record.get("usage_policy") != "OBSERVE_ONLY"
+            or record.get("estimated_spend") != "UNKNOWN"
+            or record.get("provider_enforced_spend_cap") != "NONE_CONFIRMED"
+            or record.get("approved_batch_indices") != [1, 2, 3]
+            or record.get("only_authorized_batch_indices") != [1, 2, 3]
+            or record.get("stop_on_unknown") is not True
+            or record.get("sequential_only") is not True
+            or record.get("scoring_barrier") != "all_24_terminal_and_globally_frozen"):
+        raise SeriesAdmissionError("chat grant is malformed or exceeds its recorded scope")
+    plan = manifest.get("dispatch_plan")
+    if not isinstance(plan, dict) or not isinstance(plan.get("batches"), list) or len(plan["batches"]) != 8:
+        raise SeriesAdmissionError("chat grant requires the frozen eight-batch manifest")
+    approved = [arm for batch in plan["batches"][:3] for arm in batch.get("arm_ids", [])]
+    remaining = list(plan["ordered_arm_ids"][len(approved):])
+    if (len(approved) != 9 or record.get("approved_arm_ids") != approved
+            or record.get("remaining_not_authorized_arm_ids") != remaining):
+        raise SeriesAdmissionError("chat grant arm list differs from the first three frozen batches")
+    if batch_index is not None and batch_index not in record["approved_batch_indices"]:
+        raise SeriesAdmissionError("chat grant does not authorize this batch")
+    scope = {"manifest_sha256": manifest["manifest_sha256"],
+             "approved_batch_indices": [1, 2, 3], "approved_arm_ids": approved,
+             "remaining_not_authorized_arm_ids": remaining,
+             "sequential_only": True, "stop_on_unknown": True,
+             "scoring_barrier": "all_24_terminal_and_globally_frozen"}
+    if record.get("scope_sha256") != canonical_sha(scope):
+        raise SeriesAdmissionError("chat grant scope digest does not match its bounded authorization")
+    statement = record.get("authorization_statement")
+    if not isinstance(statement, str) or not statement.strip():
+        raise SeriesAdmissionError("chat grant has no recorded authorization statement")
+    return scope
+
+
+def create_chat_owner_confirmation(*, manifest_path: Path, preflight_path: Path,
+                                   candidate_checkout: Path, runtime_root: Path,
+                                   codex_binary: str, harbor_binary: Path,
+                                   python_binary: str, state_root: Path,
+                                   result_root: Path, archive_root: Path,
+                                   receipt_path: Path, chat_authorization_path: Path,
+                                   batch_index: int,
+                                   now: datetime | None = None) -> dict[str, Any]:
+    """Record a bounded grant already given in chat; no physical input is simulated."""
+    _require_local_confirmation_platform()
+    if isinstance(batch_index, bool) or batch_index not in {1, 2, 3}:
+        raise SeriesAdmissionError("chat authorization is limited to batches 1 through 3")
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expires_at = current.replace(microsecond=0) + timedelta(hours=36)
+    manifest_path, preflight_path = Path(manifest_path), Path(preflight_path)
+    manifest = _read_object(manifest_path, "manifest")
+    preflight = _read_object(preflight_path, "preflight")
+    chat_path = Path(chat_authorization_path)
+    chat_authorization = _read_object(chat_path, "chat authorization")
+    _check_chat_authorization_file(chat_path)
+    scope = validate_chat_authorization_record(chat_authorization, manifest=manifest,
+                                               batch_index=batch_index)
+    _validate_manifest(manifest)
+    if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
+                                  source_sha=manifest["candidate_source_sha"], now=current):
+        raise SeriesAdmissionError("preflight is not READY, fresh, and bound to manifest/source")
+    head = subprocess.run(["git", "-C", str(candidate_checkout), "rev-parse", "--verify", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(["git", "-C", str(candidate_checkout), "status", "--porcelain",
+                            "--untracked-files=all"], check=True, capture_output=True,
+                           text=True).stdout.strip()
+    if head != manifest["candidate_source_sha"] or dirty:
+        raise SeriesAdmissionError("candidate source differs from manifest or checkout is dirty")
+    _validate_batch_resume_roots(manifest=manifest, batch_index=batch_index,
+                                 result_root=Path(result_root), archive_root=Path(archive_root))
+    target = Path(receipt_path)
+    request_path = target.with_name("authorization-request.json")
+    if (target.is_symlink() or target.exists() or request_path.is_symlink()
+            or request_path.exists() or chat_path.is_symlink()):
+        raise SeriesAdmissionError("chat grant, receipt, and request paths must be new regular files")
+    if any(path.is_symlink() for path in (target.parent, *target.parent.parents)):
+        raise SeriesAdmissionError("chat authorization directory is unsafe")
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _check_local_confirmation_directory(target.parent)
+    launch_id = f"are-{uuid.uuid4()}"
+    configuration = build_launch_configuration(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+        codex_binary=codex_binary, harbor_binary=harbor_binary,
+        python_binary=python_binary, trust_policy_path=None,
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        authorization_path=target, batch_index=batch_index,
+        authorization_mode="chat-audit", chat_authorization_path=chat_path)
+    policy = batch_execution_policy(manifest, batch_index)
+    chat_digest = sha256_file(chat_path)
+    subject = {"manifest_sha256": manifest["manifest_sha256"],
+               "preflight_sha256": sha256_file(preflight_path),
+               "source_commit": manifest["candidate_source_sha"],
+               "launch_configuration_sha256": canonical_sha(configuration),
+               "launch_id": launch_id,
+               "execution_policy_sha256": canonical_sha(policy),
+               "chat_authorization_sha256": chat_digest,
+               "chat_scope_sha256": canonical_sha(scope),
+               "expires_at": expires_at.isoformat().replace("+00:00", "Z")}
+    reviewed_subject_sha256 = canonical_sha(subject)
+    assurance = CHAT_RECEIPT_ASSURANCE
+    notice = ("This receipt records an agent-executed authorization conveyed in chat; "
+              "it preserves the stated provenance but is not a cryptographic identity signature.")
+    source = {"provenance": CHAT_AUTHORIZATION_PROVENANCE,
+              "authorization_task_id": chat_authorization["authorization_task_id"],
+              "dispatch_id": chat_authorization["dispatch_id"],
+              "authorization_file_sha256": chat_digest}
+    receipt = {"schema": LOCAL_CONFIRMATION_SCHEMA,
+               "authorization_mode": "CHAT_USER_AUTHORIZATION_AUDIT_ONLY",
+               "status": "CHAT_AUTHORIZATION_RECORDED", "assurance": assurance,
+               "recorded_at": current.isoformat().replace("+00:00", "Z"),
+               "authorization_provenance": CHAT_AUTHORIZATION_PROVENANCE,
+               "authorization_source": source,
+               "authorization_statement": chat_authorization["authorization_statement"],
+               "reviewed_subject_sha256": reviewed_subject_sha256,
+               "subject": subject, "launch_configuration": configuration,
+               "execution_policy": policy, "notice": notice}
+    request = {"schema": AUTHORIZATION_SCHEMA,
+               "authorization_mode": "CHAT_USER_AUTHORIZATION_AUDIT_ONLY",
+               "status": "CHAT_AUTHORIZATION_RECORDED", "assurance": assurance,
+               "authorization_provenance": CHAT_AUTHORIZATION_PROVENANCE,
+               "authorization_source": source,
+               "authorization_statement": chat_authorization["authorization_statement"],
+               "subject": subject, "launch_configuration": configuration,
+               "execution_policy": policy,
+               "reviewed_subject_sha256": reviewed_subject_sha256, "notice": notice}
+    try:
+        request_fd = os.open(request_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(request_fd, "wb") as stream:
+            stream.write(json.dumps(request, sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False).encode() + b"\n")
+            stream.flush(); os.fsync(stream.fileno())
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(json.dumps(receipt, sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False).encode() + b"\n")
+            stream.flush(); os.fsync(stream.fileno())
+    except FileExistsError as exc:
+        raise SeriesAdmissionError("chat authorization receipt path already exists") from exc
+    _check_local_confirmation_files(target, request_path)
+    return receipt
+
+
 def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: Path,
                                     preflight_path: Path, candidate_checkout: Path,
                                     runtime_root: Path, codex_binary: str,
@@ -409,6 +607,15 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
                            text=True).stdout.strip()
     if head != manifest["candidate_source_sha"] or dirty:
         raise SeriesAdmissionError("candidate source differs from manifest or checkout is dirty")
+    if receipt.get("authorization_mode") == "CHAT_USER_AUTHORIZATION_AUDIT_ONLY":
+        config = receipt.get("launch_configuration")
+        raw_chat_path = config.get("chat_authorization_path") if isinstance(config, dict) else None
+        if not isinstance(raw_chat_path, str):
+            raise SeriesAdmissionError("chat receipt has no authorization source path")
+        early_chat_path = Path(raw_chat_path)
+        _check_chat_authorization_file(early_chat_path)
+        early_chat = _read_object(early_chat_path, "chat authorization")
+        validate_chat_authorization_record(early_chat, manifest=manifest, batch_index=batch_index)
     if batch_index is None:
         if not after_admission and (Path(result_root).exists() or Path(archive_root).exists()):
             raise SeriesAdmissionError("approved result/archive roots must be new")
@@ -416,6 +623,22 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
         _validate_batch_resume_roots(manifest=manifest, batch_index=batch_index,
                                      result_root=Path(result_root), archive_root=Path(archive_root),
                                      after_admission=after_admission)
+    receipt_mode = receipt.get("authorization_mode")
+    chat_authorization_path: Path | None = None
+    chat_authorization: dict[str, Any] | None = None
+    chat_scope: dict[str, Any] | None = None
+    if receipt_mode == "CHAT_USER_AUTHORIZATION_AUDIT_ONLY":
+        configuration_record = receipt.get("launch_configuration")
+        if not isinstance(configuration_record, dict):
+            raise SeriesAdmissionError("chat receipt has no launch configuration")
+        raw_chat_path = configuration_record.get("chat_authorization_path")
+        if not isinstance(raw_chat_path, str):
+            raise SeriesAdmissionError("chat receipt has no authorization source path")
+        chat_authorization_path = Path(raw_chat_path)
+        _check_chat_authorization_file(chat_authorization_path)
+        chat_authorization = _read_object(chat_authorization_path, "chat authorization")
+        chat_scope = validate_chat_authorization_record(
+            chat_authorization, manifest=manifest, batch_index=batch_index)
     configuration = build_launch_configuration(
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=candidate_checkout, runtime_root=runtime_root,
@@ -424,6 +647,8 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
         state_root=state_root, result_root=result_root, archive_root=archive_root,
         authorization_path=authorization_path,
         batch_index=batch_index,
+        authorization_mode=("chat-audit" if chat_authorization_path else "local-interactive"),
+        chat_authorization_path=chat_authorization_path,
     )
     policy = batch_execution_policy(manifest, batch_index)
     subject = receipt.get("subject")
@@ -438,30 +663,60 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
         "execution_policy_sha256": canonical_sha(policy),
         "expires_at": subject.get("expires_at"),
     }
+    chat_source: dict[str, Any] | None = None
+    if chat_authorization is not None and chat_scope is not None and chat_authorization_path is not None:
+        chat_digest = sha256_file(chat_authorization_path)
+        expected["chat_authorization_sha256"] = chat_digest
+        expected["chat_scope_sha256"] = canonical_sha(chat_scope)
+        chat_source = {"provenance": CHAT_AUTHORIZATION_PROVENANCE,
+                       "authorization_task_id": chat_authorization["authorization_task_id"],
+                       "dispatch_id": chat_authorization["dispatch_id"],
+                       "authorization_file_sha256": chat_digest}
+        if (receipt.get("status") != "CHAT_AUTHORIZATION_RECORDED"
+                or receipt.get("assurance") != CHAT_RECEIPT_ASSURANCE
+                or receipt.get("authorization_provenance") != CHAT_AUTHORIZATION_PROVENANCE
+                or receipt.get("authorization_source") != chat_source
+                or receipt.get("authorization_statement") != chat_authorization["authorization_statement"]
+                or "confirmation" in receipt or "confirmed_at" in receipt):
+            raise SeriesAdmissionError("chat provenance does not match the exact bounded authorization")
+        request_mode = "CHAT_USER_AUTHORIZATION_AUDIT_ONLY"
+        request_status = "CHAT_AUTHORIZATION_RECORDED"
+        receipt_time_name = "recorded_at"
+    else:
+        if (receipt_mode != "LOCAL_INTERACTIVE_AUDIT_ONLY"
+                or receipt.get("status") != "LOCAL_OWNER_CONFIRMED"
+                or receipt.get("assurance") != "LOCAL_INTERACTIVE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"):
+            raise SeriesAdmissionError("local confirmation receipt has an unsupported authorization mode")
+        if (receipt.get("confirmation") not in {"OK", "YES"}
+                or "authorization_provenance" in receipt):
+            raise SeriesAdmissionError("local confirmation does not match the reviewed manifest/configuration")
+        request_mode = "LOCAL_INTERACTIVE_AUDIT_ONLY"
+        request_status = "LOCAL_OWNER_CONFIRMATION_RECORDED"
+        receipt_time_name = "confirmed_at"
     if (receipt.get("schema") != LOCAL_CONFIRMATION_SCHEMA
-            or receipt.get("authorization_mode") != "LOCAL_INTERACTIVE_AUDIT_ONLY"
-            or receipt.get("status") != "LOCAL_OWNER_CONFIRMED"
-            or receipt.get("assurance") != "LOCAL_INTERACTIVE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"
             or receipt.get("launch_configuration") != configuration
             or receipt.get("execution_policy") != policy or subject != expected):
         raise SeriesAdmissionError("local confirmation does not match exact launch inputs")
     expires = _timestamp(subject["expires_at"], "confirmation expires_at")
     if expires <= current:
         raise SeriesAdmissionError("local owner confirmation has expired")
-    confirmed_at = _timestamp(receipt.get("confirmed_at"), "confirmed_at")
+    confirmed_at = _timestamp(receipt.get(receipt_time_name), receipt_time_name)
     if confirmed_at > current or confirmed_at > expires:
         raise SeriesAdmissionError("local confirmation timestamp is invalid")
     subject_sha = canonical_sha(subject)
-    if (receipt.get("confirmation") not in {"OK", "YES"}
-            or receipt.get("reviewed_subject_sha256") != subject_sha):
+    if receipt.get("reviewed_subject_sha256") != subject_sha:
         raise SeriesAdmissionError("local confirmation does not match the reviewed manifest/configuration")
     expected_request = {"schema": AUTHORIZATION_SCHEMA,
-                        "authorization_mode": "LOCAL_INTERACTIVE_AUDIT_ONLY",
-                        "status": "LOCAL_OWNER_CONFIRMATION_RECORDED",
+                        "authorization_mode": request_mode,
+                        "status": request_status,
                         "assurance": receipt["assurance"], "subject": subject,
                         "launch_configuration": configuration,
                         "execution_policy": policy,
                         "reviewed_subject_sha256": subject_sha, "notice": receipt.get("notice")}
+    if chat_source is not None:
+        expected_request.update({"authorization_provenance": CHAT_AUTHORIZATION_PROVENANCE,
+                                 "authorization_source": chat_source,
+                                 "authorization_statement": chat_authorization["authorization_statement"]})
     try:
         actual_request = _read_object(Path(request_path), "authorization request")
     except SeriesAdmissionError as exc:
@@ -469,13 +724,21 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
     if actual_request != expected_request:
         raise SeriesAdmissionError("local confirmation review request was changed")
     _check_local_confirmation_files(Path(authorization_path), Path(request_path))
-    admitted = {"status": "ADMITTED_LOCAL_AUDIT_ONLY", "scope": SERIES_SCOPE,
+    admitted = {"status": ("ADMITTED_CHAT_AUTHORIZATION_AUDIT_ONLY" if chat_source
+                            else "ADMITTED_LOCAL_AUDIT_ONLY"), "scope": SERIES_SCOPE,
+                "authorization_mode": ("CHAT_USER_AUTHORIZATION_AUDIT_ONLY" if chat_source
+                                       else "LOCAL_INTERACTIVE_AUDIT_ONLY"),
                 "launch_id": subject["launch_id"], "manifest_sha256": subject["manifest_sha256"],
                 "source_commit": subject["source_commit"],
                 "preflight_sha256": subject["preflight_sha256"],
                 "authorization_sha256": canonical_sha(receipt),
                 "expires_at": subject["expires_at"],
                 "assurance": receipt["assurance"]}
+    if chat_source is not None:
+        admitted.update({"authorization_provenance": CHAT_AUTHORIZATION_PROVENANCE,
+                         "authorization_source": chat_source,
+                         "chat_authorization_sha256": subject["chat_authorization_sha256"],
+                         "authorized_batch_indices": [1, 2, 3]})
     if after_admission:
         consumed_path = Path(state_root) / f"{admitted['launch_id']}.json"
         if consumed_path.is_symlink() or not consumed_path.is_file():
@@ -582,7 +845,8 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
 def batch_execution_policy(manifest: dict[str, Any], batch_index: int | None) -> dict[str, Any]:
     """Return the immutable authorization scope for the whole run or one 3-arm batch."""
     base = {"seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
-            "paid_api": False, "provider_fallback": False,
+            "paid_api": False, "estimated_spend": "UNKNOWN",
+            "provider_enforced_spend_cap": "NONE_CONFIRMED", "provider_fallback": False,
             "hard_call_or_iteration_cap": False,
             "scoring": "after_all_24_arms_terminal_and_frozen",
             "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED"}
@@ -734,7 +998,9 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
         raise SeriesAdmissionError("owner authorization request has expired")
     expected_policy = {
         "arm_count": 24, "seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
-        "paid_api": False, "provider_fallback": False, "hard_call_or_iteration_cap": False,
+        "paid_api": False, "estimated_spend": "UNKNOWN",
+        "provider_enforced_spend_cap": "NONE_CONFIRMED",
+        "provider_fallback": False, "hard_call_or_iteration_cap": False,
         "scoring": "after_all_24_arms_terminal_and_frozen",
         "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED",
     }
@@ -798,7 +1064,8 @@ def revalidate_consumed_owner_authorization(*, manifest_path: Path, preflight_pa
 
 def consume_launch_id(*, admitted: dict[str, Any], state_root: Path) -> Path:
     """Durably reserve a verified launch ID; repeated dispatch is prohibited."""
-    if admitted.get("status") not in {"ADMITTED", "ADMITTED_LOCAL_AUDIT_ONLY"} or not re.fullmatch(
+    if admitted.get("status") not in {"ADMITTED", "ADMITTED_LOCAL_AUDIT_ONLY",
+                                       "ADMITTED_CHAT_AUTHORIZATION_AUDIT_ONLY"} or not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}", str(admitted.get("launch_id"))):
         raise SeriesAdmissionError("cannot consume an unverified launch authorization")
     root = Path(state_root)

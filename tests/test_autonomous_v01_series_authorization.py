@@ -14,7 +14,7 @@ from benchmarks.autonomous_v01.runner import ARM_SECONDS, TASK_IDS, canonical_sh
 from benchmarks.autonomous_v01.series_authorization import (
     AUTHORIZER_ROLE, SeriesAdmissionError, authorization_signing_payload,
     build_authorization_request, consume_launch_id, revalidate_consumed_owner_authorization,
-    verify_owner_authorization, create_local_owner_confirmation,
+    verify_owner_authorization, create_local_owner_confirmation, create_chat_owner_confirmation,
     build_launch_configuration,
 )
 from benchmarks.v02_full.evidence import canonical_bytes, sign_evidence
@@ -291,6 +291,7 @@ def _local_challenge(prepared, *, now, launch_id, expires_at):
     )
     policy = {"arm_count": 24, "seconds_per_arm": ARM_SECONDS,
               "usage_policy": "OBSERVE_ONLY", "paid_api": False,
+              "estimated_spend": "UNKNOWN", "provider_enforced_spend_cap": "NONE_CONFIRMED",
               "provider_fallback": False, "hard_call_or_iteration_cap": False,
               "scoring": "after_all_24_arms_terminal_and_frozen",
               "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED"}
@@ -323,7 +324,7 @@ def _local_receipt(prepared, *, now=None, launch_id="local-test-20261208", lifet
     return path, result
 
 
-def _verify_local(prepared, path, *, now=None):
+def _verify_local(prepared, path, *, now=None, batch_index=None):
     return verify_owner_authorization(
         manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
@@ -332,7 +333,174 @@ def _verify_local(prepared, path, *, now=None):
         state_root=prepared["tmp_path"] / "local-used",
         result_root=prepared["tmp_path"] / "local-results",
         archive_root=prepared["tmp_path"] / "local-archive", now=now,
+        batch_index=batch_index,
     )
+
+
+def _chat_grant(prepared):
+    from benchmarks.autonomous_v01.series_authorization import (
+        CHAT_AUTHORIZATION_PROVENANCE, CHAT_AUTHORIZATION_SCHEMA,
+    )
+
+    manifest = json.loads(prepared["manifest_path"].read_text())
+    ordered = [f"{pair['task']['task_id']}--{arm['system']}"
+               for pair in manifest["tasks"] for arm in pair["arms"]]
+    batches = [ordered[index:index + 3] for index in range(0, 24, 3)]
+    manifest["dispatch_plan"] = {
+        "schema": "bananloop-autonomous-v01-24-arm-batch-plan-v1",
+        "batch_size": 3, "batch_count": 8, "ordered_arm_ids": ordered,
+        "batches": [{"batch_index": index, "arm_ids": ids}
+                    for index, ids in enumerate(batches, start=1)],
+        "unlaunched_status": "NOT_LAUNCHED",
+        "scoring_barrier": "after_all_24_terminal_results_and_global_freeze",
+    }
+    manifest["manifest_sha256"] = canonical_sha({k: v for k, v in manifest.items()
+                                                  if k != "manifest_sha256"})
+    prepared["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
+    preflight = json.loads(prepared["preflight_path"].read_text())
+    preflight["manifest_sha256"] = manifest["manifest_sha256"]
+    prepared["preflight_path"].write_text(json.dumps(preflight), encoding="utf-8")
+    approved = [arm for batch in batches[:3] for arm in batch]
+    remaining = ordered[9:]
+    scope = {"manifest_sha256": manifest["manifest_sha256"],
+             "approved_batch_indices": [1, 2, 3], "approved_arm_ids": approved,
+             "remaining_not_authorized_arm_ids": remaining,
+             "sequential_only": True, "stop_on_unknown": True,
+             "scoring_barrier": "all_24_terminal_and_globally_frozen"}
+    grant = {
+        "schema": CHAT_AUTHORIZATION_SCHEMA,
+        "authorization_provenance": CHAT_AUTHORIZATION_PROVENANCE,
+        "authorization_task_id": "task-chat-test",
+        "dispatch_id": "dispatch-chat-test",
+        "manifest_sha256": manifest["manifest_sha256"],
+        "candidate_source_sha": manifest["candidate_source_sha"],
+        "model": "gpt-6-luna", "seconds_per_arm": ARM_SECONDS,
+        "usage_policy": "OBSERVE_ONLY", "estimated_spend": "UNKNOWN",
+        "provider_enforced_spend_cap": "NONE_CONFIRMED",
+        "approved_batch_indices": [1, 2, 3], "approved_arm_ids": approved,
+        "only_authorized_batch_indices": [1, 2, 3],
+        "remaining_not_authorized_arm_ids": remaining,
+        "sequential_only": True, "stop_on_unknown": True,
+        "scoring_barrier": "all_24_terminal_and_globally_frozen",
+        "authorization_statement": "User explicitly authorized batches 1-3 (9 of 24); later batches require a new instruction.",
+        "scope_sha256": canonical_sha(scope),
+    }
+    path = prepared["tmp_path"] / "chat-grant" / "authorization.json"
+    path.parent.mkdir(mode=0o700)
+    path.write_text(json.dumps(grant, sort_keys=True, separators=(",", ":")) + "\n")
+    path.chmod(0o600)
+    prepared["manifest"] = manifest
+    prepared["chat_grant_path"] = path
+    return path
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
+def test_chat_authorization_is_manifest_bound_one_use_and_has_no_simulated_confirmation(prepared):
+    grant_path = _chat_grant(prepared)
+    receipt_path = prepared["tmp_path"] / "chat-auth" / "owner-receipt.json"
+    receipt = create_chat_owner_confirmation(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=prepared["tmp_path"] / "chat-used",
+        result_root=prepared["tmp_path"] / "chat-results",
+        archive_root=prepared["tmp_path"] / "chat-archive", receipt_path=receipt_path,
+        chat_authorization_path=grant_path, batch_index=1, now=prepared["now"],
+    )
+    assert receipt["authorization_provenance"] == "user authorization via chat, executed by agent"
+    assert receipt["authorization_mode"] == "CHAT_USER_AUTHORIZATION_AUDIT_ONLY"
+    assert "confirmation" not in receipt and "confirmed_at" not in receipt
+    admitted = verify_owner_authorization(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        authorization_path=receipt_path, trust_policy_path=None,
+        state_root=prepared["tmp_path"] / "chat-used",
+        result_root=prepared["tmp_path"] / "chat-results",
+        archive_root=prepared["tmp_path"] / "chat-archive", now=prepared["now"],
+        batch_index=1,
+    )
+    assert admitted["status"] == "ADMITTED_CHAT_AUTHORIZATION_AUDIT_ONLY"
+    assert admitted["authorized_batch_indices"] == [1, 2, 3]
+    used = consume_launch_id(admitted=admitted, state_root=prepared["tmp_path"] / "chat-used")
+    assert used.is_file()
+    with pytest.raises(SeriesAdmissionError, match="already been consumed"):
+        consume_launch_id(admitted=admitted, state_root=prepared["tmp_path"] / "chat-used")
+    with pytest.raises(SeriesAdmissionError, match="does not authorize this batch"):
+        verify_owner_authorization(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            authorization_path=receipt_path, trust_policy_path=None,
+            state_root=prepared["tmp_path"] / "chat-used",
+            result_root=prepared["tmp_path"] / "chat-results",
+            archive_root=prepared["tmp_path"] / "chat-archive", now=prepared["now"],
+            batch_index=4,
+        )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
+def test_chat_authorized_execute_never_reads_or_simulates_interactive_input(prepared, monkeypatch):
+    import benchmarks.autonomous_v01.production_series as production_series
+
+    grant_path = _chat_grant(prepared)
+    auth_path = prepared["tmp_path"] / "chat-cli-auth" / "owner-receipt.json"
+    result_root = prepared["tmp_path"] / "chat-cli-results"
+    archive_root = prepared["tmp_path"] / "chat-cli-archive"
+    state_root = prepared["tmp_path"] / "chat-cli-state"
+    observed = {}
+    monkeypatch.setattr(production_series, "public_dev_scorer", lambda **_: lambda *_args: 0)
+
+    def run_batch(**kwargs):
+        observed.update(kwargs)
+        return {"status": "TEST_CHAT_AUTHORIZED_NO_DISPATCH"}
+
+    monkeypatch.setattr(production_series, "run_authorized_batch", run_batch)
+    result = production_series.execute_production_cli(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=auth_path, trust_policy_path=None,
+        authorization_mode="chat-audit", batch_index=1,
+        chat_authorization_path=grant_path, codex_binary="codex",
+        harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        input_fn=lambda _: pytest.fail("chat authorization must not simulate typed input"),
+    )
+    assert result["status"] == "TEST_CHAT_AUTHORIZED_NO_DISPATCH"
+    assert observed["batch_index"] == 1
+    receipt = json.loads(auth_path.read_text())
+    assert "confirmation" not in receipt
+    assert receipt["authorization_provenance"] == "user authorization via chat, executed by agent"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
+def test_chat_grant_tamper_and_scope_expansion_are_rejected(prepared):
+    grant_path = _chat_grant(prepared)
+    grant = json.loads(grant_path.read_text())
+    grant["approved_batch_indices"] = [1, 2, 3, 4]
+    grant["only_authorized_batch_indices"] = [1, 2, 3, 4]
+    grant["approved_arm_ids"] = grant["approved_arm_ids"] + [
+        prepared["manifest"]["dispatch_plan"]["batches"][3]["arm_ids"][0]]
+    grant["scope_sha256"] = canonical_sha({
+        "manifest_sha256": grant["manifest_sha256"],
+        "approved_batch_indices": grant["approved_batch_indices"],
+        "approved_arm_ids": grant["approved_arm_ids"],
+        "remaining_not_authorized_arm_ids": grant["remaining_not_authorized_arm_ids"],
+        "sequential_only": True, "stop_on_unknown": True,
+        "scoring_barrier": "all_24_terminal_and_globally_frozen",
+    })
+    grant_path.write_text(json.dumps(grant, sort_keys=True, separators=(",", ":")) + "\n")
+    with pytest.raises(SeriesAdmissionError, match="limited to batches 1 through 3"):
+        create_chat_owner_confirmation(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=prepared["tmp_path"] / "chat-tamper-state",
+            result_root=prepared["tmp_path"] / "chat-tamper-results",
+            archive_root=prepared["tmp_path"] / "chat-tamper-archive",
+            receipt_path=prepared["tmp_path"] / "chat-tamper-auth" / "owner-receipt.json",
+            chat_authorization_path=grant_path, batch_index=4, now=prepared["now"],
+        )
 
 
 def test_local_owner_confirmation_records_noncryptographic_explicit_audit_and_is_single_use(prepared):
@@ -1126,63 +1294,22 @@ if os.name == "nt" or not hasattr(os, "geteuid"):
 @pytest.mark.skipif(os.name == "nt", reason="local interactive audit requires POSIX ownership semantics")
 def test_authorized_batch_dispatches_three_and_keeps_remaining_unlaunched(prepared):
     from benchmarks.autonomous_v01.production_series import run_authorized_batch, verify_archive_index
-    from benchmarks.autonomous_v01.series_authorization import (
-        build_launch_configuration,
-        batch_execution_policy,
-        create_local_owner_confirmation,
-        sha256_file,
-    )
-
-    manifest = prepared["manifest"]
-    ordered = [f"{pair['task']['task_id']}--{arm['system']}"
-               for pair in manifest["tasks"] for arm in pair["arms"]]
-    batches = [ordered[index:index + 3] for index in range(0, 24, 3)]
-    manifest["dispatch_plan"] = {
-        "schema": "bananloop-autonomous-v01-24-arm-batch-plan-v1",
-        "batch_size": 3, "batch_count": 8, "ordered_arm_ids": ordered,
-        "batches": [{"batch_index": index, "arm_ids": ids}
-                    for index, ids in enumerate(batches, start=1)],
-        "unlaunched_status": "NOT_LAUNCHED",
-        "scoring_barrier": "after_all_24_terminal_results_and_global_freeze",
-    }
-    manifest["manifest_sha256"] = canonical_sha({k: v for k, v in manifest.items()
-                                                  if k != "manifest_sha256"})
-    prepared["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
-    prepared["preflight_path"].write_text(json.dumps({
-        **json.loads(prepared["preflight_path"].read_text()),
-        "manifest_sha256": manifest["manifest_sha256"],
-    }), encoding="utf-8")
+    grant_path = _chat_grant(prepared)
 
     result_root = prepared["tmp_path"] / "batched-results"
     archive_root = prepared["tmp_path"] / "batched-archive"
     state_root = prepared["tmp_path"] / "batched-used"
     receipt_path = prepared["tmp_path"] / "batch-auth" / "owner-receipt.json"
     now = prepared["now"]
-    expires = (now + timedelta(hours=12)).isoformat().replace("+00:00", "Z")
-    config = build_launch_configuration(
+    result = create_chat_owner_confirmation(
         manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
-        trust_policy_path=None, state_root=state_root, result_root=result_root,
-        archive_root=archive_root, authorization_path=receipt_path, batch_index=1,
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        receipt_path=receipt_path, chat_authorization_path=grant_path,
+        batch_index=1, now=now,
     )
-    policy = batch_execution_policy(manifest, 1)
-    subject = {"manifest_sha256": manifest["manifest_sha256"],
-        "preflight_sha256": sha256_file(prepared["preflight_path"]),
-        "source_commit": manifest["candidate_source_sha"],
-        "launch_configuration_sha256": canonical_sha(config),
-        "launch_id": "local-batch-integration-test", "execution_policy_sha256": canonical_sha(policy),
-        "expires_at": expires}
-    result = create_local_owner_confirmation(
-        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
-        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
-        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
-        launch_id=subject["launch_id"], state_root=state_root, result_root=result_root,
-        archive_root=archive_root, receipt_path=receipt_path, expires_at=expires,
-        confirmation="OK", reviewed_subject_sha256=canonical_sha(subject), now=now,
-        batch_index=1,
-    )
-    assert result["assurance"] == "LOCAL_INTERACTIVE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"
+    assert result["assurance"] == "CHAT_PROVENANCE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"
 
     launches, scores = [], []
 
@@ -1210,6 +1337,63 @@ def test_authorized_batch_dispatches_three_and_keeps_remaining_unlaunched(prepar
     assert outcome["scores"] is None and scores == []
     assert len(outcome["archive_index_sha256"]) == 64
     assert verify_archive_index(archive_root)
+    assert (result_root / "batches" / "batch-01" / "chat-authorization.json").is_file()
+    assert (archive_root / "batches" / "batch-01" / "chat-authorization.json").is_file()
     state = json.loads((result_root / "series-state.json").read_text())
     assert sum(entry["status"] == "NOT_LAUNCHED" for entry in state["arms"].values()) == 21
     assert not (archive_root / "global-freeze.json").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
+def test_chat_grant_runs_only_three_sequential_batches_and_never_scores(prepared):
+    from benchmarks.autonomous_v01.production_series import run_authorized_batch, verify_archive_index
+
+    grant_path = _chat_grant(prepared)
+    result_root = prepared["tmp_path"] / "three-batch-results"
+    archive_root = prepared["tmp_path"] / "three-batch-archive"
+    state_root = prepared["tmp_path"] / "three-batch-state"
+    launches, scores = [], []
+
+    def dispatch(task, system, arm_root, deadline, usage, candidate, manifest_path, preflight_path):
+        arm_id = f"{task['task_id']}--{system}"
+        launches.append(arm_id)
+        artifact = arm_root / "final-artifacts" / "payload.txt"
+        artifact.parent.mkdir()
+        artifact.write_text(arm_id, encoding="utf-8")
+        return {"status": "COMPLETED", "usage": {"model_turns": 1}}
+
+    outcomes = []
+    for batch_index in (1, 2, 3):
+        batch_now = prepared["now"] + timedelta(seconds=batch_index)
+        receipt_path = prepared["tmp_path"] / f"three-batch-auth-{batch_index}" / "owner-receipt.json"
+        create_chat_owner_confirmation(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=state_root, result_root=result_root, archive_root=archive_root,
+            receipt_path=receipt_path, chat_authorization_path=grant_path,
+            batch_index=batch_index, now=batch_now,
+        )
+        outcome = run_authorized_batch(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=receipt_path, trust_policy_path=None,
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=state_root, result_root=result_root, archive_root=archive_root,
+            dispatch_arm=dispatch, scorer=lambda *args: scores.append(args) or 1,
+            batch_index=batch_index, clock=lambda: batch_now.timestamp() + 1,
+        )
+        outcomes.append(outcome)
+
+    assert [row["status"] for row in outcomes] == ["BATCH_COMPLETE_PENDING_SERIES"] * 3
+    assert len(launches) == 9
+    assert len(set(launches)) == 9
+    assert all(row["scores"] is None for row in outcomes) and scores == []
+    assert all(row["unlaunched_arms"] == 24 - 3 * index for index, row in enumerate(outcomes, 1))
+    state = json.loads((result_root / "series-state.json").read_text())
+    assert state["completed_batches"] == [1, 2, 3]
+    assert sum(entry["status"] == "NOT_LAUNCHED" for entry in state["arms"].values()) == 15
+    assert all(not (result_root / "batches" / f"batch-{index:02d}").exists()
+               for index in range(4, 9))
+    assert not (archive_root / "global-freeze.json").exists()
+    assert verify_archive_index(archive_root)
