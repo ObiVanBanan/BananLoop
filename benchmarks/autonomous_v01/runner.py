@@ -1366,6 +1366,7 @@ class CodexDirectBackend:
         final_artifact = self.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm_root)
         return {"status":status, "returncode":process.returncode,
                 "model_turns_observed":observed["model_turns_observed"],
+                "usage":observed["usage"],
                 "usage_unknown":observed["usage_unknown"],
                 "repo":str(repo), "codex_events":str(log), "codex_stderr":str(stderr),
                 "codex_log_limits": log_limits,
@@ -1524,9 +1525,15 @@ class BananLoopFullBackend:
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
             return "TIMED_OUT_BEFORE_START", None
+        env = os.environ.copy()
+        package_root = str(ROOT)
+        existing_pythonpath = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (package_root if not existing_pythonpath else
+                             package_root + os.pathsep + existing_pythonpath)
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             try:
                 process = subprocess.Popen(command, cwd=cwd, stdout=stdout, stderr=stderr,
+                                           env=env,
                                            start_new_session=(os.name != "nt" and inherited is None))
             except OSError:
                 return "FAILED_TO_START", None

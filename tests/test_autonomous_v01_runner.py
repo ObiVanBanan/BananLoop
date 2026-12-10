@@ -780,6 +780,7 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
                             time.time() + 10, usage)
     assert completed["status"] == "COMPLETED"
     assert completed["model_turns_observed"] == 1
+    assert completed["usage"] == {"input_tokens": 7, "output_tokens": 3}
     assert completed["codex_log_limits"]["output_truncated"] is False
     assert completed["codex_log_limits"]["stdout_bytes_written"] <= completed["codex_log_limits"]["stdout_limit_bytes"]
     assert completed["codex_log_limits"]["stderr_bytes_written"] <= completed["codex_log_limits"]["stderr_limit_bytes"]
@@ -913,6 +914,39 @@ def test_full_backend_deadline_polling_uses_inherited_monotonic_deadline(tmp_pat
         stdout_path=stdout, stderr_path=stderr,
     )
     assert status == "TIMED_OUT"
+
+
+def test_full_backend_subprocess_can_import_repository_packages_outside_repo(tmp_path, monkeypatch):
+    backend = object.__new__(BananLoopFullBackend)
+    inherited_pythonpath = str(tmp_path / "existing-pythonpath")
+    monkeypatch.setenv("PYTHONPATH", inherited_pythonpath)
+    stdout, stderr = tmp_path / "import.out", tmp_path / "import.err"
+    expected_module = (autonomous_runner.ROOT / "benchmarks" / "autoresearchexam"
+                       / "harbor_agent.py").resolve()
+    status, code = backend._run_until_deadline(
+        [sys.executable, "-c", (
+            "import importlib.util, os; from pathlib import Path; "
+            "spec=importlib.util.find_spec('benchmarks.autoresearchexam.harbor_agent'); "
+            f"assert Path(spec.origin).resolve() == Path({str(expected_module)!r}); "
+            f"assert os.environ['PYTHONPATH'].split(os.pathsep)[:2] == "
+            f"[{str(autonomous_runner.ROOT)!r}, {inherited_pythonpath!r}]"
+        )],
+        cwd=tmp_path, deadline_epoch=time.time() + 10,
+        stdout_path=stdout, stderr_path=stderr,
+    )
+    assert (status, code) == ("COMPLETED", 0), stderr.read_text(encoding="utf-8")
+
+
+def test_docker_image_inspection_fails_closed_on_socket_permission_denial(monkeypatch):
+    from types import SimpleNamespace
+
+    def denied(*args, **kwargs):
+        return SimpleNamespace(returncode=1, stdout="", stderr=(
+            "permission denied while trying to connect to the Docker API "
+            "at unix:///var/run/docker.sock"))
+
+    monkeypatch.setattr(autonomous_runner.subprocess, "run", denied)
+    assert autonomous_runner.inspect_docker_image("pinned/image:tag") is None
 
 
 def test_full_backend_preserves_partial_stage_logs_and_does_not_reset_deadline(tmp_path):
