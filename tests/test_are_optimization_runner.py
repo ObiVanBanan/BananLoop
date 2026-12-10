@@ -64,6 +64,8 @@ def _bundle(task_id="are-task", version="1.1.0", contract_sha="f" * 64,
             "container_network": "none",
             "root_filesystem_read_only": True,
             "mounted_candidate_path": "/app/output/impute.py",
+            "cpus": "8",
+            "memory": "14g",
         },
         "aggregate_case_ids": {
             "dev": AREPublicEvaluatorRunner.dev_aggregate_case_id,

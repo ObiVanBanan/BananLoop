@@ -21,6 +21,9 @@ _PANEL_RESULT = re.compile(
 )
 _MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
 _MAX_STDOUT_BYTES = 1024 * 1024
+# Pinned by the public ARE imputation instruction.md resource contract.
+PUBLIC_DEV_CPUS = "8"
+PUBLIC_DEV_MEMORY = "14g"
 
 
 class PublicDevkitError(RuntimeError):
@@ -121,7 +124,7 @@ def run_public_devkit(
             argv = [
                 docker_binary, "run", "--rm", "--pull=never", "--network", "none", "--read-only",
                 "--name", "bananloop-are-dev-" + uuid4().hex,
-                "--pids-limit", "32", "--memory", "1g", "--cpus", "1",
+                "--pids-limit", "32", "--memory", PUBLIC_DEV_MEMORY, "--cpus", PUBLIC_DEV_CPUS,
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                 "--mount", f"type=bind,src={output},dst=/app/output,readonly",
                 "--entrypoint", "python3", image,
