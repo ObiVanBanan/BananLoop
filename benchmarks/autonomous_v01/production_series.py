@@ -263,7 +263,12 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
             expected_manifest_sha256=_read_manifest(manifest_file)["manifest_sha256"],
             task_id=task_id,
             candidate_source_sha=_read_manifest(manifest_file)["candidate_source_sha"],
-            arm_id=arm_id, backend_config={"backend_kwargs": kwargs}, arm_root=launch_root,
+            # The supervised Full worker/gate identify the arm by the frozen
+            # pair ID (for example ``are-01-bananloop_full``). The series
+            # dispatcher and result ledger use task IDs. Keep those namespaces
+            # separate instead of passing a task-ID arm ID into the Full gate.
+            arm_id=_manifest_full_arm_id(manifest_file, task_id),
+            backend_config={"backend_kwargs": kwargs}, arm_root=launch_root,
             candidate_path=checkout / task["adapter"]["candidate_path"], deadline=deadline,
         )
         result = dict(launch_receipt.get("result", {}))
@@ -280,6 +285,21 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
         return result
 
     return dispatch
+
+
+def _manifest_full_arm_id(manifest_path: Path, task_id: str) -> str:
+    """Return the Full arm's frozen pair-ID identity for the gated launcher."""
+    manifest = _read_manifest(Path(manifest_path))
+    matches = [entry for entry in manifest.get("tasks", [])
+               if entry.get("task", {}).get("task_id") == task_id]
+    if len(matches) != 1:
+        raise SeriesAdmissionError("Full launcher task is not uniquely present in the manifest")
+    pair_id = matches[0].get("pair_id")
+    full_arms = [arm for arm in matches[0].get("arms", [])
+                 if arm.get("system") == "bananloop_full"]
+    if not isinstance(pair_id, str) or len(full_arms) != 1:
+        raise SeriesAdmissionError("Full launcher pair identity is malformed")
+    return f"{pair_id}-bananloop_full"
 
 
 def public_dev_scorer(*, manifest: dict[str, Any], runtime_root: Path,

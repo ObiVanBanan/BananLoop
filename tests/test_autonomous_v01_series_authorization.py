@@ -1149,6 +1149,50 @@ def test_series_dispatches_all_24_real_launcher_boundaries_past_preflight_age(pr
     assert virtual_time[0] == prepared["now"].timestamp() + 5 + 24 * ARM_SECONDS
 
 
+def test_full_dispatcher_uses_manifest_pair_id_at_supervised_gate(prepared, monkeypatch):
+    """Task-ID result keys must not leak into the Full launcher's pair-ID gate."""
+    from benchmarks.autonomous_v01 import full_arm_launch, production_series, runner
+    from benchmarks.autonomous_v01.single_arm_gate import validate_single_arm_gate
+
+    receipt = _write_receipt(prepared)
+    state_root = prepared["tmp_path"] / "used"
+    admitted = _verify(prepared, receipt)
+    consume_launch_id(admitted=admitted, state_root=state_root)
+    monkeypatch.setattr(production_series, "_validate_launcher_infrastructure", lambda **_kwargs: None)
+    monkeypatch.setattr(runner, "validate_task_runtime_descriptors", lambda *_args: [])
+    calls = []
+
+    def fake_launch_full_arm(**kwargs):
+        gate = validate_single_arm_gate(
+            manifest_path=kwargs["manifest_path"], preflight_path=kwargs["preflight_path"],
+            candidate_checkout=kwargs["candidate_checkout"],
+            expected_manifest_sha256=kwargs["expected_manifest_sha256"],
+            task_id=kwargs["task_id"], candidate_source_sha=kwargs["candidate_source_sha"],
+            arm_id=kwargs["arm_id"],
+        )
+        calls.append((kwargs["arm_id"], gate["status"]))
+        return {"result": {"status": "COMPLETED", "final_artifact": {"status": "MISSING_OUTPUT"}},
+                "cleanup_status": "CLEANED"}
+
+    monkeypatch.setattr(full_arm_launch, "launch_full_arm", fake_launch_full_arm)
+    dispatcher = production_series.real_arm_dispatcher(
+        codex_binary="codex", candidate_checkout=prepared["repo"],
+        runtime_root=prepared["runtime"], state_root=state_root,
+        jobs_root=prepared["tmp_path"] / "jobs", harbor_binary=prepared["harbor"],
+        python_binary="python3", model="gpt-6-luna", reasoning="medium",
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
+    )
+    task = prepared["manifest"]["tasks"][0]["task"]
+    result = dispatcher(task, "bananloop_full", prepared["tmp_path"] / "arm",
+                        __import__("time").time() + 60, None, prepared["repo"],
+                        prepared["manifest_path"], prepared["preflight_path"])
+
+    assert result["status"] == "COMPLETED"
+    assert calls == [("are-01-bananloop_full", "GATE_PASSED")]
+
+
 def test_real_dispatcher_rejects_external_descriptor_pin_drift_before_launcher(prepared, monkeypatch):
     from benchmarks.autonomous_v01 import production_series, runner
 
