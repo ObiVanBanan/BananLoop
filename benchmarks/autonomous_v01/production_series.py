@@ -286,7 +286,7 @@ def public_dev_scorer(*, manifest: dict[str, Any], runtime_root: Path,
                       timeout_seconds: int = 3600):
     """Use the task-catalogue public DEV adapters on captured immutable bytes."""
     import tempfile as _tempfile
-    from .public_dev_cli import score
+    from benchmarks.autoresearchexam.public_dev_cli import score
     from .runner import read_json
 
     tasks = {entry["task"]["task_id"]: entry["task"] for entry in manifest["tasks"]}

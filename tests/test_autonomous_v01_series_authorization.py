@@ -1397,3 +1397,10 @@ def test_chat_grant_runs_only_three_sequential_batches_and_never_scores(prepared
                for index in range(4, 9))
     assert not (archive_root / "global-freeze.json").exists()
     assert verify_archive_index(archive_root)
+
+
+def test_production_public_scorer_resolves_registered_public_cli(prepared):
+    from benchmarks.autonomous_v01.production_series import public_dev_scorer
+
+    scorer = public_dev_scorer(manifest=prepared["manifest"], runtime_root=prepared["runtime"])
+    assert callable(scorer)
