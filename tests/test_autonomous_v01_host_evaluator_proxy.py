@@ -505,6 +505,13 @@ def test_host_public_worker_reports_unknown_when_private_scratch_cleanup_fails(
         host_evaluator_worker.score_request(request)
     assert getattr(caught.value, "_are_host_worker_cleanup_status") == "UNKNOWN"
     assert len(retained) == 1 and retained[0].is_dir()
+    # The copied candidate entrypoint is deliberately read-only; make the
+    # synthetic retained tree deletable on Windows before removing the fixture.
+    for path in (retained[0], *retained[0].rglob("*")):
+        try:
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        except OSError:
+            pass
     shutil.rmtree(retained[0])
     monkeypatch.setattr(host_evaluator_worker.tempfile, "TemporaryDirectory", original_temporary_directory)
 
