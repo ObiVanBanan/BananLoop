@@ -18,6 +18,10 @@ from benchmarks.autonomous_v01 import full_arm_launch as launch
 from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline
 from benchmarks.autonomous_v01.arm_watchdog import run_arm_command
 from benchmarks.autonomous_v01.runner import _copy_arm_scoped_harbor_task
+from benchmarks.autonomous_v01.production_series import (
+    _archive_matches_freeze, _copy_batch_arm_to_archive, _freeze_arm_file_map,
+    _index_archive, verify_archive_index,
+)
 from benchmarks.autonomous_v01.harbor_cleanup import arm_project_prefix
 
 
@@ -96,25 +100,68 @@ def _git(repo, *args):
 def test_arm_scoped_harbor_task_binds_compose_project_name_without_changing_pinned_files(tmp_path):
     source = tmp_path / "source-task"
     source.mkdir()
-    (source / "task.toml").write_text("[task]\nversion = '1'\n")
-    environment = tmp_path / "source-environment"
+    task_bytes = b"[task]\nversion = '1'\n"
+    (source / "task.toml").write_bytes(task_bytes)
+    (source / "README.md").write_text("Pinned public task readme\n", encoding="utf-8")
+    environment = source / "environment"
     environment.mkdir()
-    (environment / "docker-compose.yaml").write_text("services: {}\n")
-    (source / "environment").symlink_to(environment, target_is_directory=True)
-    arm_root = tmp_path / "arm"
-    arm_root.mkdir()
+    compose_bytes = b"services: {}\n"
+    (environment / "docker-compose.yaml").write_bytes(compose_bytes)
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    (overlay / "task.toml").write_bytes(task_bytes)
+    (overlay / "README.md").symlink_to(source / "README.md")
+    (overlay / "environment").symlink_to(environment, target_is_directory=True)
+    result_root = tmp_path / "results"
     arm_id = "pair-4-bananloop_full"
+    arm_root = result_root / arm_id
+    arm_root.mkdir(parents=True)
 
     scoped = _copy_arm_scoped_harbor_task(
-        source, arm_root, arm_id,
-        hashlib.sha256((source / "task.toml").read_bytes()).hexdigest(),
+        overlay, arm_root, arm_id, hashlib.sha256(task_bytes).hexdigest(),
+        allowed_symlink_root=source,
     )
 
     assert scoped.name == arm_project_prefix(arm_id)
     assert scoped.resolve().name == arm_project_prefix(arm_id)
-    assert (scoped / "environment").is_symlink()
-    assert (scoped / "environment").resolve() == environment
-    assert (scoped / "task.toml").read_bytes() == (source / "task.toml").read_bytes()
+    assert not (scoped / "README.md").is_symlink()
+    assert (scoped / "README.md").read_bytes() == (source / "README.md").read_bytes()
+    assert not (scoped / "environment").is_symlink()
+    assert (scoped / "environment/docker-compose.yaml").read_bytes() == compose_bytes
+    assert (scoped / "task.toml").read_bytes() == task_bytes
+    (arm_root / "started.json").write_text("{}\n", encoding="utf-8")
+    (arm_root / "result.json").write_text("{}\n", encoding="utf-8")
+    frozen = _freeze_arm_file_map(result_root, [arm_id])
+    archive_root = tmp_path / "archive"
+    archive_root.mkdir()
+    _copy_batch_arm_to_archive(arm_root, archive_root / arm_id)
+    _index_archive(archive_root, "a" * 64)
+    assert verify_archive_index(archive_root)
+    assert _archive_matches_freeze(archive_root, frozen)
+
+
+def test_arm_scoped_harbor_task_rejects_symlink_escape_before_publishing_copy(tmp_path):
+    source = tmp_path / "pinned-source"
+    source.mkdir()
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    task_bytes = b"[task]\nversion = '1'\n"
+    (overlay / "task.toml").write_bytes(task_bytes)
+    outside = tmp_path / "outside.md"
+    outside.write_text("must not be copied", encoding="utf-8")
+    (overlay / "README.md").symlink_to(outside)
+    arm_root = tmp_path / "arm"
+    arm_root.mkdir()
+
+    with pytest.raises(ValueError, match="symlink escapes"):
+        _copy_arm_scoped_harbor_task(
+            overlay, arm_root, "pair-4-bananloop_full", hashlib.sha256(task_bytes).hexdigest(),
+            allowed_symlink_root=source,
+        )
+
+    assert not (arm_root / "harbor-task" / arm_project_prefix("pair-4-bananloop_full")).exists()
+    assert outside.read_text(encoding="utf-8") == "must not be copied"
+    assert not list((arm_root / "harbor-task").glob(".*"))
 
 
 

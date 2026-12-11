@@ -1503,12 +1503,22 @@ def _verified_champion_from_state(child_root: Path, child_id: str,
 
 
 def _copy_arm_scoped_harbor_task(overlay: Path, arm_root: Path, arm_id: str,
-                                 expected_task_sha256: str) -> Path:
-    """Copy the pinned Harbor task under a basename that scopes Compose labels."""
+                                 expected_task_sha256: str, *,
+                                 allowed_symlink_root: Path) -> Path:
+    """Copy Harbor input under an arm-scoped name without retaining symlinks.
+
+    Reviewed overlays may link public README/hint material from the pinned task
+    source. Materialize only links whose fully resolved target stays below that
+    source root; never follow a link into an arbitrary host path. The result tree
+    then remains safely archivable without changing the files Harbor reads.
+    """
     from benchmarks.autonomous_v01.harbor_cleanup import arm_project_prefix
 
     if overlay.is_symlink() or not overlay.is_dir():
         raise ValueError("Harbor task overlay must be a real directory")
+    if allowed_symlink_root.is_symlink() or not allowed_symlink_root.is_dir():
+        raise ValueError("Harbor symlink allowlist root must be a real directory")
+    allowed_root = allowed_symlink_root.resolve(strict=True)
     source_task = overlay / "task.toml"
     if (source_task.is_symlink() or not source_task.is_file()
             or hashlib.sha256(source_task.read_bytes()).hexdigest() != expected_task_sha256):
@@ -1516,8 +1526,54 @@ def _copy_arm_scoped_harbor_task(overlay: Path, arm_root: Path, arm_id: str,
     destination = arm_root / "harbor-task" / arm_project_prefix(arm_id)
     if destination.exists() or destination.is_symlink():
         raise ValueError("arm-scoped Harbor task directory already exists")
-    destination.parent.mkdir(mode=0o700)
-    shutil.copytree(overlay, destination, symlinks=True)
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent))
+
+    def copy_entry(source: Path, target: Path, ancestors: frozenset[Path] = frozenset()) -> None:
+        if source.is_symlink():
+            try:
+                resolved = source.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise ValueError("Harbor overlay contains a broken or cyclic symlink") from exc
+            if not resolved.is_relative_to(allowed_root) or resolved == allowed_root:
+                raise ValueError("Harbor overlay symlink escapes its pinned source root")
+            source = resolved
+        try:
+            metadata = source.lstat()
+        except OSError as exc:
+            raise ValueError("Harbor overlay entry is missing or unreadable") from exc
+        if stat.S_ISDIR(metadata.st_mode):
+            resolved_dir = source.resolve(strict=True)
+            if resolved_dir in ancestors:
+                raise ValueError("Harbor overlay contains a directory symlink cycle")
+            target.mkdir(mode=0o700, parents=False, exist_ok=False)
+            next_ancestors = ancestors | {resolved_dir}
+            for child in sorted(source.iterdir()):
+                if child.name in {".", ".."}:
+                    raise ValueError("Harbor overlay contains an unsafe path component")
+                copy_entry(child, target / child.name, next_ancestors)
+        elif stat.S_ISREG(metadata.st_mode):
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            shutil.copy2(source, target, follow_symlinks=False)
+        else:
+            raise ValueError("Harbor overlay contains a non-file entry")
+
+    try:
+        for child in sorted(overlay.iterdir()):
+            copy_entry(child, stage / child.name, frozenset())
+        copied_task = stage / "task.toml"
+        if (copied_task.is_symlink() or not copied_task.is_file()
+                or hashlib.sha256(copied_task.read_bytes()).hexdigest() != expected_task_sha256):
+            raise ValueError("arm-scoped Harbor task copy failed integrity verification")
+        if any(path.is_symlink() for path in stage.rglob("*")):
+            raise ValueError("arm-scoped Harbor task copy retained a symlink")
+        stage.rename(destination)
+    except BaseException:
+        if stage.is_symlink():
+            stage.unlink(missing_ok=True)
+        elif stage.exists():
+            shutil.rmtree(stage)
+        raise
     copied_task = destination / "task.toml"
     if (destination.is_symlink() or not destination.is_dir()
             or copied_task.is_symlink() or not copied_task.is_file()
@@ -1763,6 +1819,7 @@ class BananLoopFullBackend:
         try:
             scoped_overlay = _copy_arm_scoped_harbor_task(
                 overlay_path, arm_root, arm_id, runtime["overlay_task_sha256"],
+                allowed_symlink_root=source_task,
             )
         except (OSError, ValueError, shutil.Error):
             return terminal("FAILED_SAFE_OVERLAY_PIN")

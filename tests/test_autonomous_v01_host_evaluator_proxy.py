@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import base64
+import gc
 import json
 import os
 import subprocess
@@ -338,6 +339,52 @@ def test_host_proxy_refuses_malformed_or_partial_hash_binding(tmp_path):
         )
 
 
+@pytest.mark.parametrize("worker_cleanup,expected_failure", [
+    ("CLEAN", "HOST_EVALUATOR_WORKER_FAILED"),
+    ("UNKNOWN", "HOST_EVALUATOR_WORKER_FAILED_CLEANUP_UNKNOWN"),
+])
+@POSIX_QUEUE_ONLY
+def test_host_proxy_records_safe_worker_error_and_retains_unknown_scratch(
+        tmp_path, worker_cleanup, expected_failure):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    error_record = {
+        "schema": "bananloop-autonomous-v01-host-public-dev-worker-error-v1",
+        "status": "ERROR", "error_class": "ValueError",
+        "cleanup_status": worker_cleanup,
+    }
+    command = [sys.executable, "-c",
+               "import json,sys; print(json.dumps(json.loads(sys.argv[1]))); sys.exit(2)",
+               json.dumps(error_record)]
+    proxy = HostEvaluatorProxy(
+        task=task, repo=repo, arm_root=arm, runtime=runtime,
+        deadline=ArmDeadline.start(10), scorer_command=command,
+        binding=TEST_BINDING, arm_id=f"{TASK_ID}--codex_direct",
+    )
+    proxy.start()
+    response = _run_wrapper(proxy, repo, runtime["dev_command"])
+    assert response.returncode != 0
+    summary = proxy.close()
+    assert summary["status"] == "UNKNOWN"
+    assert summary["failure"] == expected_failure
+    assert summary["worker_error_class"] == "ValueError"
+    assert summary["worker_cleanup_status"] == worker_cleanup
+    receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[-1])
+    assert receipt["status"] == "ERROR"
+    assert receipt["proxy_failure"] == expected_failure
+    assert receipt["worker_error_class"] == "ValueError"
+    assert receipt["worker_cleanup_status"] == worker_cleanup
+    scratch = proxy.scratch
+    manager = proxy._scratch
+    if worker_cleanup == "UNKNOWN":
+        assert summary["cleanup_status"] == "RETAINED"
+        assert scratch.is_dir()
+        del proxy
+        gc.collect()
+        assert scratch.is_dir(), "unknown scratch must survive proxy finalization"
+    manager.cleanup()
+    assert not scratch.exists()
+
+
 def test_host_proxy_stops_separate_evaluator_process_at_deadline(tmp_path):
     import pytest
 
@@ -412,6 +459,56 @@ def test_host_public_worker_rejects_candidate_path_traversal_before_scoring(tmp_
         host_evaluator_worker.score_request(request)
 
 
+def test_host_public_worker_reports_failure_class_and_cleanup_status(tmp_path, monkeypatch):
+    from benchmarks.autonomous_v01 import host_evaluator_worker
+    from benchmarks.autoresearchexam import public_dev_cli
+
+    _repo, candidate, source, _runtime, task, _arm = _pinned_inputs(tmp_path)
+    monkeypatch.setattr(public_dev_cli, "score", lambda **_kwargs: (_ for _ in ()).throw(RuntimeError()))
+    request = {"schema": "bananloop-autonomous-v01-host-public-dev-worker-v1",
+               "task": task, "source_task_root": str(source),
+               "candidate_base64": base64.b64encode(candidate.read_bytes()).decode("ascii"),
+               "timeout_seconds": 73}
+    with pytest.raises(RuntimeError) as caught:
+        host_evaluator_worker.score_request(request)
+    assert getattr(caught.value, "_are_host_worker_cleanup_status") == "CLEAN"
+
+
+def test_host_public_worker_reports_unknown_when_private_scratch_cleanup_fails(
+        tmp_path, monkeypatch):
+    import shutil
+    from benchmarks.autonomous_v01 import host_evaluator_worker
+    from benchmarks.autoresearchexam import public_dev_cli
+
+    _repo, candidate, source, _runtime, task, _arm = _pinned_inputs(tmp_path)
+    original_temporary_directory = host_evaluator_worker.tempfile.TemporaryDirectory
+    retained = []
+
+    class CleanupFailure:
+        def __init__(self, prefix):
+            self.name = str(tmp_path / f"{prefix}retained")
+            Path(self.name).mkdir()
+            retained.append(Path(self.name))
+
+        def cleanup(self):
+            raise OSError("synthetic cleanup failure")
+
+    monkeypatch.setattr(host_evaluator_worker.tempfile, "TemporaryDirectory", CleanupFailure)
+    monkeypatch.setattr(public_dev_cli, "score", lambda **_kwargs: {
+        "status": "GRADED", "task_id": TASK_ID, "dev_score": 0.5, "dev_cells": 2,
+    })
+    request = {"schema": "bananloop-autonomous-v01-host-public-dev-worker-v1",
+               "task": task, "source_task_root": str(source),
+               "candidate_base64": base64.b64encode(candidate.read_bytes()).decode("ascii"),
+               "timeout_seconds": 73}
+    with pytest.raises(RuntimeError) as caught:
+        host_evaluator_worker.score_request(request)
+    assert getattr(caught.value, "_are_host_worker_cleanup_status") == "UNKNOWN"
+    assert len(retained) == 1 and retained[0].is_dir()
+    shutil.rmtree(retained[0])
+    monkeypatch.setattr(host_evaluator_worker.tempfile, "TemporaryDirectory", original_temporary_directory)
+
+
 def test_isolated_worker_ignores_candidate_shadow_python_package(tmp_path):
     shadow = tmp_path / "shadow"
     package = shadow / "benchmarks/autoresearchexam"
@@ -437,6 +534,11 @@ def test_isolated_worker_ignores_candidate_shadow_python_package(tmp_path):
                             env=env, input=json.dumps(request), text=True,
                             capture_output=True, check=False, timeout=10)
     assert result.returncode == 2
+    error = json.loads(result.stdout)
+    assert error == {
+        "schema": "bananloop-autonomous-v01-host-public-dev-worker-error-v1",
+        "status": "ERROR", "error_class": "ValueError", "cleanup_status": "CLEAN",
+    }
     assert not marker.exists()
 
 

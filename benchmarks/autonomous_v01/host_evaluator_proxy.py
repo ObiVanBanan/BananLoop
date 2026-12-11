@@ -12,6 +12,7 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -25,11 +26,28 @@ from typing import Any, Callable, Mapping, Sequence
 from .arm_watchdog import ArmDeadline
 
 PROXY_SCHEMA = "bananloop-autonomous-v01-host-evaluator-request-v1"
+WORKER_ERROR_SCHEMA = "bananloop-autonomous-v01-host-public-dev-worker-error-v1"
 MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = 4096
 MAX_RESPONSE_BYTES = 16 * 1024
 HOST_EVALUATOR_CLEANUP_GRACE_SECONDS = 60
 _REQUEST_ID = re.compile(r"^[0-9a-f]{32}$")
+
+
+class _ScratchDirectory:
+    """Explicit scratch lifecycle; errors retain the directory for evidence."""
+
+    def __init__(self) -> None:
+        self.name = tempfile.mkdtemp(prefix="are-host-evaluator-")
+
+    def cleanup(self) -> None:
+        path = Path(self.name)
+        if path.is_symlink():
+            raise OSError("host evaluator scratch root was replaced by a symlink")
+        if path.exists():
+            if not path.is_dir():
+                raise OSError("host evaluator scratch root is not a directory")
+            shutil.rmtree(path)
 
 
 def _read_fixed_candidate(repo: Path, relative: str) -> bytes:
@@ -111,7 +129,7 @@ class HostEvaluatorProxy:
             sys.executable, "-I", str(worker_script),
         ]
         self.poll_interval = max(0.005, min(float(poll_interval), 0.1))
-        self._scratch = tempfile.TemporaryDirectory(prefix="are-host-evaluator-")
+        self._scratch = _ScratchDirectory()
         self.scratch = Path(self._scratch.name)
         # The queue is outside the candidate checkout and the run archive.
         # Only requests is added to Codex's writable roots; responses remain
@@ -126,6 +144,8 @@ class HostEvaluatorProxy:
         self._ready = threading.Event()
         self._worker: threading.Thread | None = None
         self._error: str | None = None
+        self._worker_error_class: str | None = None
+        self._worker_cleanup_status: str | None = None
         self._lock = threading.Lock()
         self._evaluation_count = 0
         self._failure_count = 0
@@ -182,11 +202,15 @@ class HostEvaluatorProxy:
             self._worker.join(timeout=1.0)
             worker_alive = self._worker.is_alive()
         if worker_alive or self._error:
+            retained = self.scratch.exists() and not self.scratch.is_symlink()
             return {"status": "UNKNOWN", "evaluation_count": self._evaluation_count,
                     "failure_count": self._failure_count,
                     "last_candidate_sha256": self._last_candidate_sha,
                     "receipt_path": str(self.host_log), "failure": self._error,
-                    "scratch_retained": str(self.scratch)}
+                    "worker_error_class": self._worker_error_class,
+                    "worker_cleanup_status": self._worker_cleanup_status,
+                    "cleanup_status": "RETAINED" if retained else "UNKNOWN",
+                    "scratch_retained": str(self.scratch) if retained else None}
         for descriptor in (self._request_fd, self._response_fd):
             if descriptor is not None:
                 try:
@@ -198,12 +222,19 @@ class HostEvaluatorProxy:
             self._scratch.cleanup()
         except OSError:
             self._error = self._error or "HOST_EVALUATOR_SCRATCH_CLEANUP_UNKNOWN"
+        if self.scratch.exists() or self.scratch.is_symlink():
+            self._error = self._error or "HOST_EVALUATOR_SCRATCH_CLEANUP_UNKNOWN"
+        cleaned = not self.scratch.exists() and not self.scratch.is_symlink()
         return {"status": "CLEAN" if not self._error else "UNKNOWN",
                 "evaluation_count": self._evaluation_count,
                 "failure_count": self._failure_count,
                 "last_candidate_sha256": self._last_candidate_sha,
                 "receipt_path": str(self.host_log),
-                "failure": self._error}
+                "failure": self._error,
+                "worker_error_class": self._worker_error_class,
+                "worker_cleanup_status": self._worker_cleanup_status,
+                "cleanup_status": "CLEAN" if cleaned else "UNKNOWN",
+                **({"scratch_retained": str(self.scratch)} if not cleaned else {})}
 
     def _wrapper_source(self) -> str:
         config = {
@@ -332,7 +363,11 @@ class HostEvaluatorProxy:
                                   **self.binding, "status": "ERROR",
                                   "request_sha256": hashlib.sha256(raw).hexdigest()
                                   if "raw" in locals() else None,
-                                  "error_class": type(exc).__name__, "completed_at_epoch": time.time()})
+                                  "error_class": type(exc).__name__,
+                                  "proxy_failure": self._error,
+                                  "worker_error_class": self._worker_error_class,
+                                  "worker_cleanup_status": self._worker_cleanup_status,
+                                  "completed_at_epoch": time.time()})
         finally:
             try:
                 os.unlink(name, dir_fd=self._request_fd)
@@ -379,11 +414,31 @@ class HostEvaluatorProxy:
             with self._lock:
                 if self._active_scorer_process is process:
                     self._active_scorer_process = None
-        if process.returncode != 0 or len(stdout) > MAX_RESPONSE_BYTES:
+        if len(stdout) > MAX_RESPONSE_BYTES:
+            self._error = "HOST_EVALUATOR_WORKER_RESPONSE_TOO_LARGE"
+            raise RuntimeError("pinned host evaluator returned oversized output")
+        try:
+            result = json.loads(stdout.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             if process.returncode != 0:
-                self._error = "HOST_EVALUATOR_WORKER_FAILED_CLEANUP_UNKNOWN"
-            raise RuntimeError("pinned host evaluator failed or returned oversized output")
-        result = json.loads(stdout.decode("utf-8"))
+                self._error = "HOST_EVALUATOR_WORKER_FAILED_UNVERIFIABLE"
+                raise RuntimeError("pinned host evaluator failed without a safe error receipt") from exc
+            raise ValueError("pinned host evaluator response is malformed") from exc
+        if process.returncode != 0:
+            if (isinstance(result, dict)
+                    and result.get("schema") == WORKER_ERROR_SCHEMA
+                    and result.get("status") == "ERROR"
+                    and isinstance(result.get("error_class"), str)
+                    and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,80}", result["error_class"])
+                    and result.get("cleanup_status") in {"CLEAN", "UNKNOWN", "NOT_REQUIRED"}):
+                self._worker_error_class = result["error_class"]
+                self._worker_cleanup_status = result["cleanup_status"]
+                self._error = ("HOST_EVALUATOR_WORKER_FAILED_CLEANUP_UNKNOWN"
+                               if result["cleanup_status"] == "UNKNOWN"
+                               else "HOST_EVALUATOR_WORKER_FAILED")
+            else:
+                self._error = "HOST_EVALUATOR_WORKER_FAILED_UNVERIFIABLE"
+            raise RuntimeError("pinned host evaluator worker failed")
         if not isinstance(result, dict):
             raise ValueError("pinned host evaluator response is malformed")
         return result
