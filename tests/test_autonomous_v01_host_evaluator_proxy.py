@@ -26,6 +26,10 @@ TEST_BINDING = {
     "runtime_descriptor_sha256": "3" * 64,
     "candidate_source_sha": "4" * 40,
 }
+POSIX_QUEUE_ONLY = pytest.mark.skipif(
+    os.name != "posix",
+    reason="the production bridge requires POSIX descriptor-safe queue semantics",
+)
 
 
 def _pinned_inputs(tmp_path: Path):
@@ -57,6 +61,7 @@ def _run_wrapper(proxy: HostEvaluatorProxy, repo: Path, command: list[str]):
                           timeout=5)
 
 
+@POSIX_QUEUE_ONLY
 def test_host_proxy_scores_fixed_candidate_bytes_and_logs_pins_without_docker(tmp_path):
     repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     seen = []
@@ -93,6 +98,7 @@ def test_host_proxy_scores_fixed_candidate_bytes_and_logs_pins_without_docker(tm
     assert wrapper_dir != repo
 
 
+@POSIX_QUEUE_ONLY
 def test_host_proxy_rejects_changed_task_image_or_candidate_command(tmp_path):
     repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     calls = []
@@ -112,6 +118,7 @@ def test_host_proxy_rejects_changed_task_image_or_candidate_command(tmp_path):
     assert calls == []
 
 
+@POSIX_QUEUE_ONLY
 def test_host_proxy_rejects_symlink_candidate_without_scoring(tmp_path):
     repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     outside = tmp_path / "outside.py"
@@ -135,6 +142,7 @@ def test_host_proxy_rejects_symlink_candidate_without_scoring(tmp_path):
     assert calls == []
 
 
+@POSIX_QUEUE_ONLY
 def test_host_proxy_rejects_intermediate_directory_symlink_swap(tmp_path, monkeypatch):
     from benchmarks.autonomous_v01 import host_evaluator_proxy
 
@@ -167,6 +175,7 @@ def test_host_proxy_rejects_intermediate_directory_symlink_swap(tmp_path, monkey
     assert swapped
 
 
+@POSIX_QUEUE_ONLY
 def test_host_proxy_replay_does_not_evaluate_twice_and_stays_unknown(tmp_path):
     repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     calls = []
@@ -195,6 +204,7 @@ def test_host_proxy_replay_does_not_evaluate_twice_and_stays_unknown(tmp_path):
     proxy._scratch.cleanup()
 
 
+@POSIX_QUEUE_ONLY
 def test_host_proxy_rejects_forged_spool_fields_without_wrapper(tmp_path):
     repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     calls = []
@@ -223,6 +233,7 @@ def test_host_proxy_rejects_forged_spool_fields_without_wrapper(tmp_path):
     assert summary["failure_count"] == 1
 
 
+@POSIX_QUEUE_ONLY
 def test_host_proxy_runs_trusted_scoring_in_separate_host_process(tmp_path):
     repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     worker_code = (
@@ -276,6 +287,7 @@ def test_trusted_worker_uses_isolated_python_and_sanitized_daemon_environment(
     assert environment.get("PATH") == os.environ.get("PATH")
 
 
+@POSIX_QUEUE_ONLY
 def test_host_proxy_snapshots_candidate_bytes_before_worker_invocation(tmp_path):
     repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     original = candidate.read_bytes()
@@ -373,10 +385,8 @@ def test_host_public_worker_preserves_exact_task_image_and_candidate_bytes(tmp_p
                "task": task, "source_task_root": str(source),
                "candidate_base64": base64.b64encode(expected_candidate).decode("ascii"),
                "timeout_seconds": 73}
-    try:
-        result = host_evaluator_worker.score_request(request)
-    finally:
-        os.chdir(original_cwd)
+    result = host_evaluator_worker.score_request(request)
+    assert Path.cwd() == original_cwd
     assert result["dev_score"] == 0.75
     call, = calls
     assert call["task_id"] == TASK_ID
@@ -430,6 +440,7 @@ def test_isolated_worker_ignores_candidate_shadow_python_package(tmp_path):
     assert not marker.exists()
 
 
+@POSIX_QUEUE_ONLY
 def test_codex_direct_uses_narrow_host_evaluator_add_dir_and_no_docker_override(
         tmp_path, monkeypatch):
     repo, candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)

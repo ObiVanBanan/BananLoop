@@ -57,12 +57,18 @@ def score_request(request: Any) -> dict[str, Any]:
         # This one-shot process has no other concurrent work, so the standard
         # public CLI's usual cwd-based candidate lookup remains byte-for-byte
         # unchanged.
-        os.chdir(workspace)
-        result = score(
-            task_id=task["task_id"], candidate_path=candidate_path,
-            source_task=source_root, image=task["public_dev_image"],
-            image_id=task["public_dev_image_id"], timeout_seconds=timeout,
-        )
+        original_cwd = Path.cwd()
+        try:
+            os.chdir(workspace)
+            result = score(
+                task_id=task["task_id"], candidate_path=candidate_path,
+                source_task=source_root, image=task["public_dev_image"],
+                image_id=task["public_dev_image_id"], timeout_seconds=timeout,
+            )
+        finally:
+            # The worker is normally a one-shot subprocess, but restoring cwd
+            # also makes the callable safe for in-process tests and callers.
+            os.chdir(original_cwd)
     if (not isinstance(result, dict) or result.get("status") != "GRADED"
             or result.get("task_id") != task.get("task_id")):
         raise ValueError("pinned public DEV scorer returned an invalid result")
