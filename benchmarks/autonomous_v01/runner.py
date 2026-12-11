@@ -28,7 +28,7 @@ import zipfile
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 ROOT = Path(__file__).resolve().parents[2]
 if not __package__ and str(ROOT) not in sys.path:
@@ -47,6 +47,9 @@ SOURCE_ACCESS_DECLARATION = Path(__file__).with_name("source-access-declaration.
 CODEX_STDOUT_LOG_MAX_BYTES = 8 * 1024 * 1024
 CODEX_STDERR_LOG_MAX_BYTES = 1 * 1024 * 1024
 _CODEX_LOG_CHUNK_BYTES = 64 * 1024
+DOCKER_ENDPOINT_ENVIRONMENT = (
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
+)
 
 
 def _drain_capped_process_stream(pipe, target: Path, limit: int,
@@ -451,6 +454,7 @@ def _implementation_gates() -> dict[str, bool]:
         sys.path.insert(0, str(ROOT))
     from benchmarks.autoresearchexam.campaign_binding import require_frozen_optimization_child
     from benchmarks.autoresearchexam.public_grader import PublicAREGrader
+    from benchmarks.autonomous_v01.host_evaluator_proxy import HostEvaluatorProxy
 
     public_grader_parameters = set(inspect.signature(PublicAREGrader).parameters)
     from benchmarks.autonomous_v01 import production_series
@@ -479,6 +483,7 @@ def _implementation_gates() -> dict[str, bool]:
             and callable(production_series.verify_archive_index)
             and callable(production_series.public_dev_scorer)
         ),
+        "isolated_host_public_dev_evaluator": os.name == "posix" and callable(HostEvaluatorProxy),
     }
 
 
@@ -585,6 +590,9 @@ def offline_preflight(*, catalogue_path: Path = CATALOGUE,
         }
     tasks = catalogue.get("tasks", [])
     blockers: list[str] = []
+    docker_endpoint_override = any(os.environ.get(name) for name in DOCKER_ENDPOINT_ENVIRONMENT)
+    if docker_endpoint_override:
+        blockers.append("PREP_BLOCKED_DOCKER_ENDPOINT_OVERRIDE: use the default local Docker daemon")
     try:
         access_declaration = validate_source_access_declaration()
         access_declaration_sha256 = hashlib.sha256(SOURCE_ACCESS_DECLARATION.read_bytes()).hexdigest()
@@ -616,7 +624,8 @@ def offline_preflight(*, catalogue_path: Path = CATALOGUE,
         if not image or not image_id:
             blockers.append(f"{item.get('task_id')}: public DEV image has not been content-pinned")
         else:
-            observed = image_inspector(image) if image_inspector is not None else None
+            observed = (image_inspector(image)
+                        if image_inspector is not None and not docker_endpoint_override else None)
             if not isinstance(observed, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", observed):
                 blockers.append(f"{item.get('task_id')}: local public DEV image ID could not be verified")
             elif observed != image_id:
@@ -1141,7 +1150,9 @@ class CodexDirectBackend:
     def __init__(self, *, codex_binary: str, model: str, reasoning: str,
                  task_instruction: Path, dev_command: list[str],
                  initial_repo: Path, base_sha: str,
-                 runtime_root: Path | None = None):
+                 runtime_root: Path | None = None,
+                 host_evaluator_scorer: Callable[[bytes, int], Mapping[str, Any]] | None = None,
+                 host_evaluator_binding: Mapping[str, str] | None = None):
         self.codex_binary = codex_binary
         self.model = model
         self.reasoning = reasoning
@@ -1150,6 +1161,8 @@ class CodexDirectBackend:
         self.initial_repo = initial_repo
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True) if runtime_root else None
+        self.host_evaluator_scorer = host_evaluator_scorer
+        self.host_evaluator_binding = dict(host_evaluator_binding or {})
 
     def run(self, arm_id: str, task: dict[str, Any], arm_root: Path,
             deadline_epoch: float, usage: UsageLedger) -> dict[str, Any]:
@@ -1243,12 +1256,44 @@ class CodexDirectBackend:
         log = arm_root / "codex-events.jsonl"
         stderr = arm_root / "codex-stderr.log"
         env = {k: v for k, v in os.environ.items() if k not in {"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY"}}
+        host_evaluator = None
+        proxy_command = (isinstance(dev_command, list) and len(dev_command) >= 3
+                         and dev_command[:3] == ["python", "-m",
+                             "benchmarks.autoresearchexam.public_dev_cli"]
+                         and len(dev_command) >= 4 and dev_command[3] == "score")
+        if self.runtime_root is not None and proxy_command:
+            try:
+                from .host_evaluator_proxy import HostEvaluatorProxy
+
+                host_evaluator = HostEvaluatorProxy(
+                    task=task, repo=repo, arm_root=arm_root, runtime=descriptor,
+                    deadline=ArmDeadline(deadline_epoch, deadline_monotonic),
+                    arm_id=arm_id,
+                    score_callback=self.host_evaluator_scorer,
+                    binding=self.host_evaluator_binding,
+                )
+                wrapper_dir = host_evaluator.start()
+                env["PATH"] = str(wrapper_dir) + os.pathsep + env.get("PATH", "")
+                # The evaluator is a trusted host process. Do not let model
+                # tools select a different Docker endpoint through inherited
+                # environment variables or bypass the pinned local daemon.
+                for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"):
+                    env.pop(key, None)
+            except BaseException:
+                if host_evaluator is not None:
+                    host_evaluator.close()
+                return terminal("FAILED_TO_START_HOST_EVALUATOR_PROXY")
         if remaining() <= 0:
+            if host_evaluator is not None:
+                host_evaluator.close()
             return terminal("TIMED_OUT_BEFORE_START")
         command = [self.codex_binary, "exec", "--json", "--sandbox", "workspace-write",
                    "--model", self.model, "-c", f"model_reasoning_effort={self.reasoning}",
                    "-C", str(repo), "--output-last-message",
                    str(arm_root / "codex-last-message.txt"), "-"]
+        if host_evaluator is not None:
+            # The model may create requests but cannot forge host responses.
+            command[-1:-1] = ["--add-dir", str(host_evaluator.requests)]
         output_limited = threading.Event()
         log_limits = {
             "stdout_limit_bytes": CODEX_STDOUT_LOG_MAX_BYTES,
@@ -1258,11 +1303,15 @@ class CodexDirectBackend:
             "stdout_bytes_written": 0,
             "stderr_bytes_written": 0,
         }
-        process = subprocess.Popen(
-            command, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, env=env,
-            start_new_session=(os.name != "nt" and inherited is None),
-        )
+        try:
+            process = subprocess.Popen(
+                command, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env,
+                start_new_session=(os.name != "nt" and inherited is None),
+            )
+        except OSError:
+            proxy_summary = host_evaluator.close() if host_evaluator is not None else None
+            return terminal("FAILED_TO_START", host_evaluator=proxy_summary)
         assert process.stdout is not None and process.stderr is not None and process.stdin is not None
         stdout_thread = threading.Thread(
             target=_drain_capped_process_stream,
@@ -1363,12 +1412,18 @@ class CodexDirectBackend:
         else:
             observed = parse_codex_jsonl_usage(log)
         usage.record(arm_id, "codex_direct", observed)
+        host_evaluator_summary = host_evaluator.close() if host_evaluator is not None else None
+        if (host_evaluator_summary is not None
+                and host_evaluator_summary.get("status") == "UNKNOWN"):
+            status = "INTERRUPTED_UNKNOWN"
         final_artifact = self.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm_root)
         return {"status":status, "returncode":process.returncode,
                 "model_turns_observed":observed["model_turns_observed"],
                 "usage":observed["usage"],
                 "usage_unknown":observed["usage_unknown"],
                 "repo":str(repo), "codex_events":str(log), "codex_stderr":str(stderr),
+                **({"host_evaluator": host_evaluator_summary}
+                   if host_evaluator_summary is not None else {}),
                 "codex_log_limits": log_limits,
                 "final_artifact":final_artifact}
 

@@ -17,7 +17,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from .runner import ARM_SECONDS, EXPECTED_TASK_COUNT, TASK_IDS, UsageLedger, _atomic_json, archive_series_results, canonical_sha
+from .runner import (
+    ARM_SECONDS, DOCKER_ENDPOINT_ENVIRONMENT, EXPECTED_TASK_COUNT, TASK_IDS, UsageLedger,
+    _atomic_json, archive_series_results, canonical_sha,
+)
 from .paired_scoring import score_frozen_pair
 from .series_authorization import (
     SeriesAdmissionError, _read_object, _validate_manifest, consume_launch_id, sha256_file,
@@ -62,6 +65,10 @@ def _validate_launcher_infrastructure(*, task: dict[str, Any], preflight: dict[s
     """Recheck the preflight-pinned local tools and task image before dispatch."""
     from .runner import inspect_docker_image, inspect_harbor
 
+    if any(os.environ.get(name) for name in DOCKER_ENDPOINT_ENVIRONMENT):
+        raise SeriesAdmissionError(
+            "Docker endpoint override appeared after preflight; default local daemon is required"
+        )
     if inspect_harbor(harbor_binary) != preflight.get("harbor_version"):
         raise SeriesAdmissionError("Harbor version no longer matches approved preflight")
     image = task.get("public_dev_image")
@@ -238,12 +245,18 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
         arm_id = f"{task_id}--{system}"
         descriptor = read_json(runtime_root / f"{task_id}.json")
         if system == "codex_direct":
+            host_evaluator_binding = {
+                "manifest_sha256": admitted["manifest_sha256"],
+                "preflight_sha256": admitted["preflight_sha256"],
+                "candidate_source_sha": admitted["source_commit"],
+                "runtime_descriptor_sha256": sha256_file(runtime_root / f"{task_id}.json"),
+            }
             backend = CodexDirectBackend(
                 codex_binary=codex_binary, model=model, reasoning=reasoning,
                 task_instruction=Path(descriptor["source_task_root"]) / "instruction.md",
                 dev_command=descriptor["dev_command"], initial_repo=checkout,
                 base_sha=task.get("candidate_source_sha") or _read_manifest(manifest_file)["candidate_source_sha"],
-                runtime_root=runtime_root,
+                runtime_root=runtime_root, host_evaluator_binding=host_evaluator_binding,
             )
             return backend.run(arm_id, task, arm_root, deadline_epoch, usage)
         if system != "bananloop_full":

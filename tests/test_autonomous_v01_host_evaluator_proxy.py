@@ -1,0 +1,493 @@
+from __future__ import annotations
+
+import hashlib
+import base64
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline
+from benchmarks.autonomous_v01.host_evaluator_proxy import HostEvaluatorProxy
+from benchmarks.autonomous_v01.runner import CodexDirectBackend, UsageLedger
+
+
+TASK_ID = "label-efficient-risk-estimator"
+CANDIDATE_PATH = "benchmarks/autoresearchexam/solutions/label_risk/estimator.py"
+IMAGE = "bananloop-are-labelrisk-public-dev:1.1.0"
+IMAGE_ID = "sha256:14d2cd7c8f7b36314841805af2784620b406757f92ddc7603b8fcef2057c19e1"
+TEST_BINDING = {
+    "manifest_sha256": "1" * 64,
+    "preflight_sha256": "2" * 64,
+    "runtime_descriptor_sha256": "3" * 64,
+    "candidate_source_sha": "4" * 40,
+}
+
+
+def _pinned_inputs(tmp_path: Path):
+    repo = tmp_path / "candidate"
+    (repo / Path(CANDIDATE_PATH).parent).mkdir(parents=True)
+    candidate = repo / CANDIDATE_PATH
+    candidate.write_bytes(b"def estimate_risk(*args): return 0.25\n")
+    source = tmp_path / TASK_ID
+    source.mkdir()
+    (source / "instruction.md").write_text("Public task instruction\n", encoding="utf-8")
+    runtime = {"source_task_root": str(source.resolve()), "dev_command": [
+        "python", "-m", "benchmarks.autoresearchexam.public_dev_cli", "score",
+        "--task-id", TASK_ID, "--candidate", CANDIDATE_PATH,
+        "--source-task", str(source.resolve()), "--image", IMAGE,
+        "--image-id", IMAGE_ID, "--timeout-seconds", "3600",
+    ]}
+    task = {"task_id": TASK_ID, "task_sha256": "a" * 64,
+            "instruction_sha256": "b" * 64, "public_dev_image": IMAGE,
+            "public_dev_image_id": IMAGE_ID,
+            "adapter": {"adapter_id": "labelrisk-public-v1", "candidate_path": CANDIDATE_PATH}}
+    arm = tmp_path / "arm"
+    arm.mkdir()
+    return repo, candidate, source, runtime, task, arm
+
+
+def _run_wrapper(proxy: HostEvaluatorProxy, repo: Path, command: list[str]):
+    return subprocess.run([str(proxy.wrapper_path), *command[1:]], cwd=repo,
+                          capture_output=True, text=True, check=False,
+                          timeout=5)
+
+
+def test_host_proxy_scores_fixed_candidate_bytes_and_logs_pins_without_docker(tmp_path):
+    repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    seen = []
+
+    def fake_score(candidate_bytes: bytes, timeout: int):
+        seen.append((candidate_bytes, timeout))
+        return {"status": "GRADED", "task_id": TASK_ID, "dev_score": 0.125, "dev_cells": 4}
+
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10), score_callback=fake_score)
+    wrapper_dir = proxy.start()
+    try:
+        assert proxy.wrapper_path.is_relative_to(proxy.scratch)
+        assert proxy.spool.is_relative_to(proxy.scratch)
+        assert proxy.spool != repo and proxy.spool.exists()
+        assert "docker.sock" not in proxy.wrapper_path.read_text()
+        result = _run_wrapper(proxy, repo, runtime["dev_command"])
+        assert result.returncode == 0, result.stderr + result.stdout
+        returned = json.loads(result.stdout)
+        assert returned == {"status": "GRADED", "task_id": TASK_ID,
+                            "dev_score": 0.125, "dev_cells": 4}
+    finally:
+        summary = proxy.close()
+
+    assert summary["status"] == "CLEAN"
+    assert summary["evaluation_count"] == 1
+    assert len(seen) == 1
+    assert seen[0][0] == candidate.read_bytes()
+    assert 1 <= seen[0][1] <= 10
+    receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
+    assert receipt["candidate_sha256"] == hashlib.sha256(candidate.read_bytes()).hexdigest()
+    assert receipt["image"] == IMAGE and receipt["image_id"] == IMAGE_ID
+    assert not proxy.scratch.exists()
+    assert wrapper_dir != repo
+
+
+def test_host_proxy_rejects_changed_task_image_or_candidate_command(tmp_path):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    calls = []
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10),
+                               score_callback=lambda *args: calls.append(args))
+    proxy.start()
+    changed = list(runtime["dev_command"])
+    changed[changed.index("--image-id") + 1] = "sha256:" + "0" * 64
+    try:
+        result = _run_wrapper(proxy, repo, changed)
+        assert result.returncode == 2
+        assert json.loads(result.stdout)["error"] == "PINNED_PUBLIC_DEV_REQUEST_MISMATCH"
+    finally:
+        summary = proxy.close()
+    assert summary["evaluation_count"] == 0
+    assert calls == []
+
+
+def test_host_proxy_rejects_symlink_candidate_without_scoring(tmp_path):
+    repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    outside = tmp_path / "outside.py"
+    outside.write_text("secret", encoding="utf-8")
+    candidate.unlink()
+    candidate.symlink_to(outside)
+    calls = []
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10),
+                               score_callback=lambda *args: calls.append(args))
+    proxy.start()
+    try:
+        result = _run_wrapper(proxy, repo, runtime["dev_command"])
+        assert result.returncode == 1
+        assert json.loads(result.stdout)["status"] == "ERROR"
+    finally:
+        summary = proxy.close()
+    assert summary["status"] == "CLEAN"
+    assert summary["evaluation_count"] == 0
+    assert summary["failure_count"] == 1
+    assert calls == []
+
+
+def test_host_proxy_rejects_intermediate_directory_symlink_swap(tmp_path, monkeypatch):
+    from benchmarks.autonomous_v01 import host_evaluator_proxy
+
+    repo, _candidate, _source, _runtime, _task, _arm = _pinned_inputs(tmp_path)
+    parent = repo / "benchmarks/autoresearchexam"
+    solutions = parent / "solutions"
+    saved = parent / "solutions-saved"
+    outside = tmp_path / "outside-solutions"
+    (outside / "label_risk").mkdir(parents=True)
+    (outside / "label_risk/estimator.py").write_text("outside secret", encoding="utf-8")
+    os.rename(solutions, saved)
+    solutions.symlink_to(outside, target_is_directory=True)
+    real_open = os.open
+    swapped = False
+
+    def guarded_open(path, flags, *args, **kwargs):
+        nonlocal swapped
+        if path == "solutions" and kwargs.get("dir_fd") is not None:
+            swapped = True
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(host_evaluator_proxy.os, "open", guarded_open)
+    try:
+        with pytest.raises(OSError):
+            host_evaluator_proxy._read_fixed_candidate(repo, CANDIDATE_PATH)
+    finally:
+        monkeypatch.undo()
+        solutions.unlink()
+        os.rename(saved, solutions)
+    assert swapped
+
+
+def test_host_proxy_replay_does_not_evaluate_twice_and_stays_unknown(tmp_path):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    calls = []
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10),
+                               score_callback=lambda *_: calls.append(1) or {
+                                   "status": "GRADED", "task_id": TASK_ID,
+                                   "dev_score": 0.5, "dev_cells": 2,
+                               })
+    proxy.start()
+    proxy._stop.set()
+    proxy._worker.join(timeout=1)
+    request_id = "b" * 32
+    request = proxy.requests / f"{request_id}.json"
+    data = {"schema": "bananloop-autonomous-v01-host-evaluator-request-v1",
+            "request_id": request_id, "timeout_seconds": 5}
+    request.write_text(json.dumps(data))
+    proxy._handle_request(request.name)
+    request.write_text(json.dumps(data))
+    proxy._handle_request(request.name)
+    summary = proxy.close()
+    assert calls == [1]
+    assert summary["status"] == "UNKNOWN"
+    assert summary["evaluation_count"] == 1
+    assert summary["scratch_retained"]
+    proxy._scratch.cleanup()
+
+
+def test_host_proxy_rejects_forged_spool_fields_without_wrapper(tmp_path):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    calls = []
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10),
+                               score_callback=lambda *_: calls.append(1) or {
+                                   "status": "GRADED", "task_id": TASK_ID,
+                                   "dev_score": 0.5, "dev_cells": 2,
+                               })
+    proxy.start()
+    proxy._stop.set()
+    proxy._worker.join(timeout=1)
+    request_id = "c" * 32
+    request = proxy.requests / f"{request_id}.json"
+    request.write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-host-evaluator-request-v1",
+        "request_id": request_id, "timeout_seconds": 5,
+        "image": "attacker-selected-image",
+    }))
+    proxy._handle_request(request.name)
+    response = json.loads((proxy.responses / f"{request_id}.json").read_text())
+    summary = proxy.close()
+    assert response["status"] == "ERROR"
+    assert calls == []
+    assert summary["status"] == "CLEAN"
+    assert summary["failure_count"] == 1
+
+
+def test_host_proxy_runs_trusted_scoring_in_separate_host_process(tmp_path):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    worker_code = (
+        "import json,sys; request=json.loads(sys.stdin.read()); "
+        "assert request['schema']=='bananloop-autonomous-v01-host-public-dev-worker-v1'; "
+        "print(json.dumps({'status':'GRADED','task_id':'" + TASK_ID + "',"
+        "'dev_score':0.5,'dev_cells':2}))"
+    )
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10),
+                               scorer_command=[sys.executable, "-c", worker_code],
+                               binding=TEST_BINDING, arm_id=f"{TASK_ID}--codex_direct")
+    proxy.start()
+    try:
+        result = _run_wrapper(proxy, repo, runtime["dev_command"])
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(result.stdout)["dev_score"] == 0.5
+    finally:
+        summary = proxy.close()
+    assert summary["status"] == "CLEAN"
+    assert summary["evaluation_count"] == 1
+    receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
+    assert {key: receipt[key] for key in TEST_BINDING} == TEST_BINDING
+    assert receipt["arm_id"] == f"{TASK_ID}--codex_direct"
+    assert receipt["public_evaluator_tree_sha256"]
+    assert receipt["host_evaluator_bridge_sha256"]
+    assert receipt["host_evaluator_worker_sha256"]
+    assert receipt["evaluator_config_sha256"]
+    assert len(receipt["request_sha256"]) == 64
+    assert len(receipt["response_sha256"]) == 64
+
+
+def test_trusted_worker_uses_isolated_python_and_sanitized_daemon_environment(
+        tmp_path, monkeypatch):
+    from benchmarks.autonomous_v01.host_evaluator_proxy import _trusted_worker_environment
+
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", "/tmp/candidate-shadow")
+    monkeypatch.setenv("PYTHONSTARTUP", "/tmp/candidate-startup.py")
+    monkeypatch.setenv("DOCKER_HOST", "tcp://untrusted.example:2375")
+    monkeypatch.setenv("DOCKER_CONTEXT", "untrusted")
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10), score_callback=lambda *_: {})
+    environment = _trusted_worker_environment()
+    assert proxy.scorer_command[1] == "-I"
+    assert Path(proxy.scorer_command[2]).name == "host_evaluator_worker.py"
+    assert environment["PYTHONHASHSEED"] == "0"
+    assert not any(key.startswith("PYTHON") and key != "PYTHONHASHSEED"
+                   for key in environment)
+    assert not any(key.startswith("DOCKER_") for key in environment)
+    assert environment.get("PATH") == os.environ.get("PATH")
+
+
+def test_host_proxy_snapshots_candidate_bytes_before_worker_invocation(tmp_path):
+    repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    original = candidate.read_bytes()
+    seen = []
+
+    def score(snapshot, _timeout):
+        candidate.write_bytes(b"changed after snapshot")
+        seen.append(snapshot)
+        return {"status": "GRADED", "task_id": TASK_ID, "dev_score": 0.5, "dev_cells": 2}
+
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10), score_callback=score)
+    proxy.start()
+    proxy._stop.set()
+    proxy._worker.join(timeout=1)
+    request_id = "a" * 32
+    request = proxy.requests / f"{request_id}.json"
+    request.write_text(json.dumps({"schema": "bananloop-autonomous-v01-host-evaluator-request-v1",
+                                   "request_id": request_id, "timeout_seconds": 5}))
+    proxy._handle_request(request.name)
+    summary = proxy.close()
+    assert summary["status"] == "CLEAN"
+    assert seen == [original]
+    receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
+    assert receipt["candidate_sha256"] == hashlib.sha256(original).hexdigest()
+
+
+def test_host_proxy_refuses_production_scoring_without_complete_hash_binding(tmp_path):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    with pytest.raises(ValueError, match="complete SHA-256 launch binding"):
+        HostEvaluatorProxy(
+            task=task, repo=repo, arm_root=arm, runtime=runtime,
+            deadline=ArmDeadline.start(10),
+            scorer_command=[sys.executable, "-c", "print('{}')"],
+            arm_id=f"{TASK_ID}--codex_direct",
+        )
+
+
+def test_host_proxy_refuses_malformed_or_partial_hash_binding(tmp_path):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    binding = dict(TEST_BINDING)
+    binding["runtime_descriptor_sha256"] = "not-a-sha"
+    with pytest.raises(ValueError, match="complete SHA-256 launch binding"):
+        HostEvaluatorProxy(
+            task=task, repo=repo, arm_root=arm, runtime=runtime,
+            deadline=ArmDeadline.start(10), scorer_command=[sys.executable, "-c", "print('{}')"],
+            binding=binding, arm_id=f"{TASK_ID}--codex_direct",
+        )
+
+
+def test_host_proxy_stops_separate_evaluator_process_at_deadline(tmp_path):
+    import pytest
+
+    if os.name == "nt":
+        pytest.skip("process-group kill proof is POSIX-only")
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(1.5),
+                               scorer_command=[sys.executable, "-c", "import time; time.sleep(30)"],
+                               binding=TEST_BINDING, arm_id=f"{TASK_ID}--codex_direct")
+    proxy.start()
+    started = time.monotonic()
+    try:
+        result = _run_wrapper(proxy, repo, runtime["dev_command"])
+        assert result.returncode != 0
+    finally:
+        summary = proxy.close()
+    assert time.monotonic() - started < 4
+    assert summary["status"] == "UNKNOWN"
+    assert summary["evaluation_count"] == 0
+    assert summary["failure_count"] == 1
+    assert summary["scratch_retained"]
+    assert "BEFORE_VERIFIED_CONTAINER_CLEANUP" in summary["failure"]
+    proxy._scratch.cleanup()
+
+
+def test_host_public_worker_preserves_exact_task_image_and_candidate_bytes(tmp_path, monkeypatch):
+    from benchmarks.autonomous_v01 import host_evaluator_worker
+    from benchmarks.autoresearchexam import public_dev_cli
+
+    _repo, candidate, source, _runtime, task, _arm = _pinned_inputs(tmp_path)
+    expected_candidate = candidate.read_bytes()
+    calls = []
+    original_cwd = Path.cwd()
+
+    def fake_public_score(**kwargs):
+        calls.append(kwargs)
+        path = Path.cwd() / kwargs["candidate_path"]
+        assert path.read_bytes() == expected_candidate
+        return {"status": "GRADED", "task_id": TASK_ID,
+                "dev_score": 0.75, "dev_cells": 12}
+
+    monkeypatch.setattr(public_dev_cli, "score", fake_public_score)
+    request = {"schema": "bananloop-autonomous-v01-host-public-dev-worker-v1",
+               "task": task, "source_task_root": str(source),
+               "candidate_base64": base64.b64encode(expected_candidate).decode("ascii"),
+               "timeout_seconds": 73}
+    try:
+        result = host_evaluator_worker.score_request(request)
+    finally:
+        os.chdir(original_cwd)
+    assert result["dev_score"] == 0.75
+    call, = calls
+    assert call["task_id"] == TASK_ID
+    assert call["source_task"] == source
+    assert call["image"] == IMAGE and call["image_id"] == IMAGE_ID
+    assert call["timeout_seconds"] == 73
+    assert call["candidate_path"] == Path(CANDIDATE_PATH)
+
+
+def test_host_public_worker_rejects_candidate_path_traversal_before_scoring(tmp_path, monkeypatch):
+    from benchmarks.autonomous_v01 import host_evaluator_worker
+    from benchmarks.autoresearchexam import public_dev_cli
+
+    _repo, candidate, source, _runtime, task, _arm = _pinned_inputs(tmp_path)
+    task["adapter"]["candidate_path"] = "../outside.py"
+    monkeypatch.setattr(public_dev_cli, "score", lambda **_kwargs: pytest.fail(
+        "unsafe worker request must be rejected before evaluator invocation"))
+    request = {"schema": "bananloop-autonomous-v01-host-public-dev-worker-v1",
+               "task": task, "source_task_root": str(source),
+               "candidate_base64": base64.b64encode(candidate.read_bytes()).decode("ascii"),
+               "timeout_seconds": 73}
+    with pytest.raises(ValueError, match="candidate entrypoint path is unsafe"):
+        host_evaluator_worker.score_request(request)
+
+
+def test_isolated_worker_ignores_candidate_shadow_python_package(tmp_path):
+    shadow = tmp_path / "shadow"
+    package = shadow / "benchmarks/autoresearchexam"
+    package.mkdir(parents=True)
+    marker = tmp_path / "shadow-imported"
+    (shadow / "benchmarks/__init__.py").write_text("", encoding="utf-8")
+    (shadow / "benchmarks/autoresearchexam/__init__.py").write_text("", encoding="utf-8")
+    (package / "public_dev_cli.py").write_text(
+        f"from pathlib import Path; Path({str(marker)!r}).write_text('imported')\n",
+        encoding="utf-8")
+    worker = Path(__file__).parents[1] / "benchmarks/autonomous_v01/host_evaluator_worker.py"
+    request = {"schema": "bananloop-autonomous-v01-host-public-dev-worker-v1",
+               "task": {"task_id": TASK_ID, "public_dev_image": IMAGE,
+                        "public_dev_image_id": IMAGE_ID,
+                        "adapter": {"candidate_path": "../outside.py"}},
+               "source_task_root": str(tmp_path / TASK_ID),
+               "candidate_base64": base64.b64encode(b"candidate").decode("ascii"),
+               "timeout_seconds": 5}
+    source = tmp_path / TASK_ID
+    source.mkdir()
+    env = {**os.environ, "PYTHONPATH": str(shadow)}
+    result = subprocess.run([sys.executable, "-I", str(worker)], cwd=tmp_path,
+                            env=env, input=json.dumps(request), text=True,
+                            capture_output=True, check=False, timeout=10)
+    assert result.returncode == 2
+    assert not marker.exists()
+
+
+def test_codex_direct_uses_narrow_host_evaluator_add_dir_and_no_docker_override(
+        tmp_path, monkeypatch):
+    repo, candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", CANDIDATE_PATH], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "candidate"], check=True)
+    base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    source_instruction = source / "instruction.md"
+    instruction_sha = hashlib.sha256(source_instruction.read_bytes()).hexdigest()
+    task["instruction_sha256"] = instruction_sha
+    runtime["dev_command"] = ["python", *runtime["dev_command"][1:]]
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    (runtime_root / f"{TASK_ID}.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": TASK_ID,
+        "task_sha256": task["task_sha256"], "instruction_sha256": instruction_sha,
+        "public_dev_image_id": IMAGE_ID, **runtime,
+    }), encoding="utf-8")
+    fake_codex = tmp_path / "fake-codex"
+    fake_codex.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json,os,pathlib,subprocess,sys\n"
+        "args=sys.argv[1:]; repo=pathlib.Path(args[args.index('-C')+1])\n"
+        "assert '--sandbox' in args and args[args.index('--sandbox')+1]=='workspace-write'\n"
+        "spool=pathlib.Path(args[args.index('--add-dir')+1]); assert spool.is_dir()\n"
+        "assert args.count('--add-dir')==1 and spool.name=='requests'\n"
+        "assert '/var/run/docker.sock' not in str(args)\n"
+        "assert not any(k in os.environ for k in ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CERT_PATH','DOCKER_TLS_VERIFY'))\n"
+        "candidate=repo/" + repr(CANDIDATE_PATH) + "; candidate.write_text('host-scored-bytes')\n"
+        "evaluated=subprocess.run([\"python\", " + repr("-m") + ", "
+        + repr("benchmarks.autoresearchexam.public_dev_cli") + ", " + repr("score") + ", "
+        + repr("--task-id") + ", " + repr(TASK_ID) + ", "
+        + repr("--candidate") + ", " + repr(CANDIDATE_PATH) + ", "
+        + repr("--source-task") + ", " + repr(str(source.resolve())) + ", "
+        + repr("--image") + ", " + repr(IMAGE) + ", "
+        + repr("--image-id") + ", " + repr(IMAGE_ID) + ", "
+        + repr("--timeout-seconds") + ", " + repr("3600") + "], cwd=repo, capture_output=True, text=True)\n"
+        "assert evaluated.returncode==0, evaluated.stdout+evaluated.stderr\n"
+        "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':2,'output_tokens':3}}))\n",
+        encoding="utf-8")
+    fake_codex.chmod(0o755)
+    monkeypatch.setenv("DOCKER_HOST", "tcp://untrusted.example:2375")
+    backend = CodexDirectBackend(
+        codex_binary=str(fake_codex), model="fake-model", reasoning="medium",
+        task_instruction=source_instruction, dev_command=runtime["dev_command"],
+        initial_repo=repo, base_sha=base_sha, runtime_root=runtime_root,
+        host_evaluator_binding=TEST_BINDING,
+        host_evaluator_scorer=lambda data, timeout: {
+            "status": "GRADED", "task_id": TASK_ID, "dev_score": 0.25, "dev_cells": 3,
+        })
+    result = backend.run(f"{TASK_ID}--codex_direct", task, arm,
+                         time.time() + 20, UsageLedger(tmp_path / "usage.sqlite3"))
+    assert result["status"] == "COMPLETED"
+    assert result["host_evaluator"]["status"] == "CLEAN"
+    assert result["host_evaluator"]["evaluation_count"] == 1
+    receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
+    assert receipt["candidate_sha256"] == hashlib.sha256(b"host-scored-bytes").hexdigest()
+    assert {key: receipt[key] for key in TEST_BINDING} == TEST_BINDING
+    assert receipt["arm_id"] == f"{TASK_ID}--codex_direct"

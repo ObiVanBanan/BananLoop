@@ -179,6 +179,27 @@ def test_preflight_requires_observed_image_ids_for_ready(monkeypatch, tmp_path):
                    for item in wrong["blockers"])
 
 
+def test_preflight_refuses_ambient_docker_endpoint_overrides(monkeypatch, tmp_path):
+    catalogue = json.loads(CATALOGUE.read_text(encoding="utf-8"))
+    observed = []
+    monkeypatch.setattr(autonomous_runner, "validate_task_runtime_descriptors",
+                        lambda _root, _tasks: [])
+    monkeypatch.setattr(autonomous_runner, "_implementation_gates",
+                        lambda: {"all": True})
+    monkeypatch.setenv("DOCKER_HOST", "tcp://untrusted.example:2375")
+    report = offline_preflight(
+        codex_auth_status="Logged in using ChatGPT", codex_version="0.169.0",
+        harbor_version="harbor-test",
+        image_inspector=lambda image: observed.append(image) or
+        next(task["public_dev_image_id"] for task in catalogue["tasks"]
+             if task["public_dev_image"] == image),
+        runtime_root=tmp_path,
+    )
+    assert report["status"] == "PREP_BLOCKED"
+    assert any("PREP_BLOCKED_DOCKER_ENDPOINT_OVERRIDE" in item for item in report["blockers"])
+    assert observed == []
+
+
 def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
     binding = {
         "candidate_path": "src/candidate.py",
