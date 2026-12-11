@@ -190,3 +190,11 @@ def test_exact_terminal_frozen_identity_is_review_eligible_never_a_pass():
     assert result["status"] == "ELIGIBLE_FOR_INDEPENDENT_REVIEW"
     assert result["status"] != "PASS"
     assert result["independent_review_required"] is True
+
+
+def test_evaluator_pin_is_stable_across_lf_and_crlf_checkouts(tmp_path):
+    lf = tmp_path / "lf.py"
+    crlf = tmp_path / "crlf.py"
+    lf.write_bytes(b"first line\nsecond line\n")
+    crlf.write_bytes(b"first line\r\nsecond line\r\n")
+    assert admission.sha256_source_text(lf) == admission.sha256_source_text(crlf)

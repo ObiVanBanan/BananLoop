@@ -51,6 +51,16 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def sha256_source_text(path: Path) -> str:
+    """Hash UTF-8 source with canonical LF newlines, independent of checkout EOL."""
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise SupplementalAdmissionError("pinned source must be a regular nonsymlink file")
+    with path.open("r", encoding="utf-8", newline=None) as stream:
+        canonical = stream.read().replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _safe_separate_namespace(namespace: Path, original_roots: list[Path]) -> Path:
     raw = Path(namespace)
     if raw.is_symlink():
@@ -227,7 +237,7 @@ def create_review_plan(
         "host_evaluator_proxy.py": Path(__file__).with_name("host_evaluator_proxy.py"),
         "host_evaluator_worker.py": Path(__file__).with_name("host_evaluator_worker.py"),
     }
-    if {name: sha256_file(path) for name, path in evaluator_paths.items()} != EVALUATOR_FILE_SHA256:
+    if {name: sha256_source_text(path) for name, path in evaluator_paths.items()} != EVALUATOR_FILE_SHA256:
         raise SupplementalAdmissionError("checked out evaluator files differ from reviewed exact pins")
 
     target = _safe_separate_namespace(namespace, original_roots)
@@ -356,7 +366,7 @@ def create_single_arm_preflight(
         "host_evaluator_proxy.py": repo_root / "benchmarks/autonomous_v01/host_evaluator_proxy.py",
         "host_evaluator_worker.py": repo_root / "benchmarks/autonomous_v01/host_evaluator_worker.py",
     }
-    observed_evaluator_pins = {name: sha256_file(path) for name, path in evaluator_paths.items()}
+    observed_evaluator_pins = {name: sha256_source_text(path) for name, path in evaluator_paths.items()}
     if observed_evaluator_pins != EVALUATOR_FILE_SHA256:
         blockers.append("evaluator source files differ from exact reviewed pins")
     labelrisk_source = evaluator_paths["public_labelrisk_dev.py"].read_text(encoding="utf-8")
