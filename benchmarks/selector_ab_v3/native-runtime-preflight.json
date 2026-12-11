@@ -1,0 +1,142 @@
+{
+  "authentication": {
+    "codex_login_status": "logged_in",
+    "environment_api_keys_forwarded_to_codex_child": false,
+    "output_redacted": true
+  },
+  "calls_before_manifest": {
+    "campaigns": 0,
+    "codex_exec_model_invocations": 0,
+    "evaluator_invocations": 0
+  },
+  "chatgpt_consultation": "https://chatgpt.com/c/6b167648-c434-83eb-a7c0-e0157ce72913",
+  "codex_permission_resolution": {
+    "peeled_source_commit": "2d42293d1d32079068f1e4ed8aa70fdbf146ec01",
+    "release_tag": "rust-v0.174.0",
+    "resolver": "resolve_permission_config selects the SessionFlags default_permissions named profile ahead of lower-priority legacy sandbox selectors; codex exec parses -c into ConfigBuilder session overrides, passes active_permission_profile ID in ThreadStartParams.permissions, and supplies legacy sandbox only when no named profile is selected.",
+    "source_files": [
+      "codex-rs/config/src/permission_config.rs",
+      "codex-rs/config/src/permission_config_tests.rs",
+      "codex-rs/core/src/config/config_loader_tests.rs",
+      "codex-rs/exec/src/lib.rs"
+    ],
+    "tests": [
+      "permission_config_preserves_mixed_selector_precedence",
+      "ignore_user_config_keeps_empty_user_layer",
+      "project_layers_disabled_when_untrusted_or_unknown"
+    ],
+    "untrusted_project_layer": "Fresh isolated CODEX_HOME has no project trust state; task fixture has exactly four public files and git metadata, no .codex directory. Wrapper refuses a .codex directory at the task root before every real exec.",
+    "wrapper_translation": "Strip exactly adapter --sandbox <role> and --ignore-user-config, inject -c default_permissions=\"bl006-<role>\" into isolated CODEX_HOME, preserve --disable multi_agent, reject other policy arguments."
+  },
+  "created_utc": "2026-12-07T19:00:00Z",
+  "environment": {
+    "admission_sha256": "2c4c220ce013e3be6cfcdc5bcb059d6c7dd77cf5c2c8d8851e55160ce864a1c4",
+    "agent_profile_sha256": "c56f00804d5ed27b16456905fd34ce0f918efb324a3bee41ff368dc866ada464",
+    "architecture": "x86_64",
+    "auth_link_target": "/home/sonik/.codex/auth.json",
+    "bwrap_path": "/usr/bin/bwrap",
+    "bwrap_sha256": "d9498f8b15b1c69e09791badee317d56f33abd359a306d6e96534f136381ad74",
+    "bwrap_version": "bubblewrap 0.13.0",
+    "codex_cli_version": "codex-cli 0.174.0",
+    "codex_executable_sha256": "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f",
+    "codex_home_ro_config_sha256": "f35f2221d2ee48c810ac6c63bc8326f5f445d1c354e1151ce6aa5f0b0bdfee81",
+    "codex_home_rw_config_sha256": "bb79fa82ff0878a93005014393c061cc1cc56466c31e7cd60b5547de0e66db82",
+    "codex_official_binary_archive_sha256": "f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1",
+    "codex_path": "/home/sonik/.local/bin/codex",
+    "codex_release_source_commit": "2d42293d1d32079068f1e4ed8aa70fdbf146ec01",
+    "codex_release_tag": "rust-v0.174.0",
+    "codex_release_tag_object": "1aa9d8b4d3737552402b954ea6cd8a83e8307605",
+    "codex_source_archive_sha256": "e0348cac37dcd3bf0edb6802c24516f79121e80f0fc65f9ca2fba3fc3b5d5e53",
+    "host_fingerprint_sha256": "0bd9cb1f7e97f5417e7b26adaaac3d495e2e4f1910b58af7197270156a889d43",
+    "host_id": "local",
+    "hostname": "sonik-a520mpro4",
+    "image_id": null,
+    "kernel": "7.2.9-1-MANJARO",
+    "manifest_gates_sha256": "43312fe727e04726dddf093f2e09c07c6f46c9d69ba06faa463cbab6def8ab80",
+    "os_release_sha256": "be93e4009d014ff061a582f3ff9a5bef567c25233e9c71ea4afd927ef802bdef",
+    "packages_link_target": "/home/sonik/.codex/packages",
+    "python_executable": "/home/sonik/orca/workspaces/BananLoop/bl046-offline-resume-followup/.venv/bin/python",
+    "python_executable_sha256": "0886fb76ceec8ff568d23079b5da6342bb41675e216e11525d4d6a9e65988d10",
+    "python_packages_sha256": "9d34d658b380ebcd78f475194dcf888d2bc735e669fc47a96527c9bca3e02ccf",
+    "python_version": "3.12.15",
+    "readonly_agent_profile_sha256": "f35f2221d2ee48c810ac6c63bc8326f5f445d1c354e1151ce6aa5f0b0bdfee81",
+    "runner_sha256": "8b93c5300411e0ee5ec876dde5468977c4399c24f80af987ad1f8db5cbba6ed0",
+    "runtime_kind": "native_linux",
+    "uv_lock_sha256": "f73bd1ee2ddc9446b5786ef53f7d2400f106e5450af0a7a9a58724d23501927f",
+    "workspace_write_profile_sha256": "bb79fa82ff0878a93005014393c061cc1cc56466c31e7cd60b5547de0e66db82",
+    "wrapper_sha256": "cb9a3f241897d0dc825395921ebdba7614cb2e74dffcae44bb357a04980b7752"
+  },
+  "native_bwrap_probe": {
+    "command": "bwrap --unshare-user --unshare-pid --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --chdir /tmp /bin/true",
+    "exit_code": 0
+  },
+  "native_host_discovery": {
+    "disconnected_ssh_hosts": [
+      "ml-server"
+    ],
+    "docker_nested_bwrap": "blocked: bwrap could not mount /proc under default seccomp or seccomp=unconfined",
+    "hosts": [
+      {
+        "id": "local",
+        "machine": "sonik-a520mpro4",
+        "platform": "Linux Manjaro"
+      }
+    ],
+    "paired_environments": [],
+    "project_setups": [
+      {
+        "method": "cloned",
+        "path": "/home/sonik/orca/BananLoop",
+        "project": "BananLoop",
+        "setup_script_warning": "no setup script is defined",
+        "state": "ready"
+      }
+    ]
+  },
+  "offline_tests": {
+    "command": "env -u OPENAI_API_KEY -u AZURE_OPENAI_API_KEY PYTHONPATH=\"$PWD/src\" /home/sonik/orca/workspaces/BananLoop/bl046-offline-resume-followup/.venv/bin/python -m pytest -o addopts='' -q tests/test_selector_ab_v3_admission.py tests/test_bl006_codex_wrapper.py tests/test_codex_adapter.py",
+    "git_diff_check": "clean",
+    "result": "62 passed in 0.64s"
+  },
+  "owner_acceptance": {
+    "basis": "User instruction explicitly directs use of only equivalent/stricter isolation, record the selected environment in the manifest, and proceed if a suitable environment is found.",
+    "native_runtime_substitutes_for_container_image_pin": true
+  },
+  "profile_probes": {
+    "codex_sandbox_explicit_profiles": true,
+    "invalid_named_profile": "Codex exits 1 with undefined profile error before running command.",
+    "minimal_read_limit": "/etc/hostname can be readable under :minimal; no absolute root-read denial is claimed.",
+    "read_only_role": {
+      "descendant_auth_read": "denied",
+      "evaluator.py": "denied",
+      "isolated_CONFIG_HOME_config": "denied",
+      "synthetic_auth_direct": "denied",
+      "synthetic_auth_symlink_alias": "denied",
+      "tmp": "denied",
+      "var_tmp": "denied",
+      "workspace_write": "denied"
+    },
+    "workspace_write_role": {
+      "descendant_auth_read": "denied",
+      "evaluator.py": "denied",
+      "isolated_CONFIG_HOME_config": "denied",
+      "synthetic_auth_direct": "denied",
+      "synthetic_auth_symlink_alias": "denied",
+      "tmp": "denied",
+      "var_tmp": "denied",
+      "workspace_write": "allowed"
+    }
+  },
+  "schema": "bl006-native-runtime-preflight-v2",
+  "source": {
+    "archive_sha256": "fa9eb57f0d26f90f37b557c32b574446eb73c6b25daffd0533bd4db666b1d5e5",
+    "revision": "59056c8a4471a09e0eeb1b90f2962f2b5d6e45ca",
+    "tree_sha256": "a0487c821d9ed3137e1ff79b3eb536f91ca3331e6bd1535da9f72fc0247ec037"
+  },
+  "supersession": {
+    "previous_attempt_id": "attempt-001",
+    "previous_attempt_status": "PRE_DISPATCH_ADMISSION_FAILED",
+    "previous_manifest_sha256": "2f58a7ae27948bdc294f909e9d75e419ca448877a3ca750f6d711adcec3fb48e",
+    "reason": "Fixed native runner admission argument wiring and terminal failure-receipt finalization; previous attempt had zero Codex/evaluator dispatches and is preserved under attempts/attempt-001."
+  }
+}

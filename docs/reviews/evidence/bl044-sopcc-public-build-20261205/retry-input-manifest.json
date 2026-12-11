@@ -1,0 +1,19 @@
+{
+  "dependency_lock": "retry-requirements.lock; exact transitive wheel versions and hashes, installed --no-index --no-compile --require-hashes",
+  "dependency_lock_sha256": "cfc2020ddcea3ab1447b359295418b05f57c81e5af986756cbdde150439f7f81",
+  "files": {
+    "Dockerfile": "7af5bdceb64ddf6c656b54540294fa7590885c08cc348bfc5931725f666fc662",
+    "app/harness/baseline_policy.py": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+    "app/harness/dev_eval.py": "ddda42b94ad01bf2c63b563a16e5b51cd5e0c2a445bf6527a0d954dd7984f10a",
+    "app/harness/policy_worker.py": "c5a3171bbc2c7bd661639ae4f678286fef8dda75bb58248ecbca9cb7f5885375",
+    "app/harness/runner.py": "cda09e8181f900677a17f6525402a4e6c4841734484abbaa845b8267b9eee5b7",
+    "app/harness/sopcc.py": "2272ff4cfe0231321afde43eda0b54e9a532dc0f99966c2e46445cedeab0cca1",
+    "requirements.txt": "cfc2020ddcea3ab1447b359295418b05f57c81e5af986756cbdde150439f7f81"
+  },
+  "locally_patched_runner_sha256": "cda09e8181f900677a17f6525402a4e6c4841734484abbaa845b8267b9eee5b7",
+  "normalized_mtime_epoch": 1700000000,
+  "schema": "bl044-sopcc-retry-public-input-manifest-v1",
+  "selection": "public Dockerfile context only; source .dockerignore excludes are-grader-ctx",
+  "source_commit": "23c0d92e11af1dea821f972b5f0a739060958002",
+  "source_repository": "https://github.com/bespokelabsai/AutoResearchExam"
+}

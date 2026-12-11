@@ -1,0 +1,9 @@
+__pycache__/
+runtime-source-59056c8/
+source-59056c8.tar
+receipts/
+attempts/attempt-001/receipts/
+host-runtime/codex-home-rw/*
+!host-runtime/codex-home-rw/config.toml
+host-runtime/codex-home-ro/*
+!host-runtime/codex-home-ro/config.toml

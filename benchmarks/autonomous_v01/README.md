@@ -8,7 +8,8 @@ required before any live series.
 The time policy is **3600 wall-clock seconds per arm**. Exploration, verification,
 the Optimization child, and grader waits share that deadline. Model-turn and
 token usage are recorded where the CLI reports them; they are not call caps and
-do not prove provider-request counts. No paid API or fallback is permitted.
+do not prove provider-request counts. Estimated spend is unknown and no
+provider-enforced spend cap is confirmed; never use a provider fallback.
 
 ## Offline tools
 
@@ -34,8 +35,54 @@ symlinks, credential-like paths, and common API-key/Bearer-token patterns.
 `CodexDirectBackend` can run a persistent Codex CLI task and snapshot its final
 task output directory as-is, including missing or invalid output status.
 `BananLoopFullBackend` links Exploration, frozen auto-pivot authorization,
-inherited grader deadline checks, and Harbor Optimization. The complete
-production series launcher is tracked in BL-043.
+inherited grader deadline checks, and Harbor Optimization. The paired
+production path is `execute`; it verifies owner authorization at series
+admission and again at each real launcher boundary, consumes the launch ID,
+freezes all terminal arm receipts, archives/reindexes, and invokes public DEV
+scoring only after the global freeze. The default `--authorization-mode
+signed-ed25519` requires `--trust-policy` and never falls back. To select local
+confirmation explicitly, use `--authorization-mode local-interactive` and omit
+`--trust-policy`; the command prints the full frozen
+manifest, command, runtime/pin digest, 24-arm policy, expiry and full SHA-256
+of the exact approval subject bound to the manifest/preflight/configuration.
+The operator may type `OK` or `YES` in the terminal; the
+resulting mode-0600 `authorization-request.json` and `owner-receipt.json` are
+saved and archived. This records a local audit event; it does not prove the
+operator's identity, provide a cryptographic signature, or resist a local user
+who can change the code/files. Use an externally signed owner receipt when
+cryptographic attribution or protection from this machine is required.
+This local audit mode currently requires POSIX owner UID and permission-mode
+semantics; on Windows it fails closed and the signed authorization path remains
+available.
+
+If the owner has already granted a narrow batch scope in chat, `execute` also
+supports `--authorization-mode chat-audit --chat-authorization FILE`. This
+records the provenance as `user authorization via chat, executed by agent`; it
+does not fabricate a typed confirmation or claim cryptographic identity. The
+private grant binds the full manifest and exact approved arm IDs and is checked
+at admission and each launcher boundary. A grant for batches 1–3 admits only
+those batches; batches 4–8 remain `NOT_LAUNCHED`, each batch gets a separate
+one-use receipt, unknown outcomes stop later dispatch, and no scoring occurs
+until all 24 arms are terminal and globally frozen.
+
+All approval modes still require a fresh READY preflight and revalidate the
+exact input bytes, source checkout, runtime/pins, expiry and one-use launch ID
+at admission and each real launcher boundary. For local approval, pass a new
+path such as `--authorization /secure/run/owner-receipt.json`, select
+`--authorization-mode local-interactive`, and omit `--trust-policy`; do not pre-create that file or its sibling
+`authorization-request.json`. The CLI refuses non-interactive approval. Review
+the complete printed manifest, command and 64-hex approval digest before typing OK. The
+receipt expires after 36 hours and is consumed before dispatch; any changed
+manifest, preflight, runtime, pin or output destination requires fresh review.
+Run the command from the exact clean candidate checkout named in the manifest;
+the review output records that working directory and all other launch paths.
+The initial admission requires a preflight no older than one hour. Once the
+single-use launch ID is consumed, each launcher revalidates the selected signed
+or local receipt,
+expiry, exact manifest/preflight bytes, source checkout, runtime-tree digest,
+and current Codex, Harbor, and task-image pins; the preflight freshness timer is
+not restarted mid-series. Any changed pin or expired approval stops dispatch
+and records the remaining arms without replay.
 
 ## Prepare an offline launch manifest
 
@@ -47,6 +94,11 @@ pins, and the Full feature flags. It creates a new file of kind
 python -m benchmarks.autonomous_v01.runner prepare --out /tmp/are-plan.json \
   --seed 7 --model gpt-6-luna --reasoning medium --codex-version 'codex-cli 0.171.0'
 ```
+
+`execute` requires a separately signed `SPEND_AUTHORIZATION` receipt and the
+externally provisioned protected trust policy. Its signed launch configuration
+also pins the state, result, and archive roots. Do not copy a test key or create
+the policy in the benchmark checkout.
 
 A proposed full candidate Git SHA can be recorded with
 `--candidate-source-sha`. Its availability and the actual runtime pins are

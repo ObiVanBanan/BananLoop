@@ -51,6 +51,18 @@ def _read(path: Path, *, root: Path, limit: int) -> bytes:
     return path.read_bytes()
 
 
+def _deterministic_archive(files: dict[str, bytes]) -> bytes:
+    """Pack public fixture sources with stable ZIP metadata and member order."""
+    archive_bytes = io.BytesIO()
+    with zipfile.ZipFile(archive_bytes, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, raw in sorted(files.items()):
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o600 << 16
+            archive.writestr(info, raw)
+    return archive_bytes.getvalue()
+
+
 def build_fixture(*, repo: Path, source_task: Path, mcp_contract: Path,
                   out: Path) -> dict[str, object]:
     repo, source_task, mcp_contract = (p.expanduser() for p in (repo, source_task, mcp_contract))
@@ -141,21 +153,19 @@ def build_fixture(*, repo: Path, source_task: Path, mcp_contract: Path,
             "validation": cls.validation_aggregate_case_id,
         },
     }
-    archive_bytes = io.BytesIO()
-    with zipfile.ZipFile(archive_bytes, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for name, raw in {
-            "are-public-sopcc-backend.json": json.dumps(
-                manifest, sort_keys=True, separators=(",", ":"),
-            ).encode(),
-            **runtime, "public-mcp-contract.json": contract_raw,
-            "task-instruction.md": instruction, **task_files,
-        }.items():
-            archive.writestr(name, raw)
+    archive_files = {
+        "are-public-sopcc-backend.json": json.dumps(
+            manifest, sort_keys=True, separators=(",", ":"),
+        ).encode(),
+        **runtime, "public-mcp-contract.json": contract_raw,
+        "task-instruction.md": instruction, **task_files,
+    }
+    archive_raw = _deterministic_archive(archive_files)
 
     encode = lambda raw: base64.b64encode(raw).decode("ascii")
     fixture = EvaluatorFixtureV1.model_validate({
         "schema_version": 1,
-        "evaluator_bundle_base64": encode(archive_bytes.getvalue()),
+        "evaluator_bundle_base64": encode(archive_raw),
         "execution_backend_id": cls.backend_id,
         "entrypoint": ["python3", "{evaluator}/public_sopcc_dev.py"],
         "tiers": [
@@ -190,7 +200,7 @@ def build_fixture(*, repo: Path, source_task: Path, mcp_contract: Path,
     return {
         "fixture_path": str(out.resolve()),
         "fixture_sha256": hashlib.sha256(fixture.canonical_bytes()).hexdigest(),
-        "evaluator_bundle_sha256": hashlib.sha256(archive_bytes.getvalue()).hexdigest(),
+        "evaluator_bundle_sha256": hashlib.sha256(archive_raw).hexdigest(),
         "backend_id": cls.backend_id, "task_id": TASK_ID,
         "task_version": TASK_VERSION,
         "protocol_tiers": ["dev", "validation"],

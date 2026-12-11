@@ -449,6 +449,8 @@ class AREPublicEvaluatorRunner:
                 "container_network": "none",
                 "root_filesystem_read_only": True,
                 "mounted_candidate_path": "/app/output/impute.py",
+                "cpus": "8",
+                "memory": "14g",
             },
             "aggregate_case_ids": {
                 "dev": self.dev_aggregate_case_id,

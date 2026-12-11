@@ -1,0 +1,33 @@
+{
+  "arm": "llm",
+  "campaign_report_sha256": "ebfdb71ef8117b4a70fb06a78cc6b062ae341a843a03f344d9d4413b0a3eac55",
+  "codex_invocations_this_run": 11,
+  "codex_invocations_total": 11,
+  "duration_seconds": 51.725,
+  "ended_utc": "2026-12-07T19:01:06.160884+00:00",
+  "evaluator_receipts": 2,
+  "init_exit_code": 0,
+  "label": 811,
+  "logs": {
+    "init.log": "b874208e2ae24602839384445770450bea5bf3565842d65f47eac6451c275ec7",
+    "init.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "report.log": "b3c636999f451161500c5c592721a7a9513cbbd18cf0c941502637ec08bb8791",
+    "report.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "run.log": "ba09923ed66987a6458107499291dbe91fe02f616d1f765a7ea0c6ab544c92f6",
+    "run.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "report_exit_code": 0,
+  "run_exit_code": 0,
+  "run_id": "run-01",
+  "schema": "bl006-native-trial-receipt-v1",
+  "started_utc": "2026-12-07T19:00:14.435838+00:00",
+  "status": "completed",
+  "workspace_codex_config_present": false,
+  "workspace_final_git_head": "4c47943ebc958ad9436bb6f4370e42f2bd3568e3",
+  "workspace_initial_files": [
+    "TASK.md",
+    "README.md",
+    "evaluator.py",
+    "matcher.py"
+  ]
+}

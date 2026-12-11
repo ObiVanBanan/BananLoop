@@ -150,6 +150,8 @@ def build_fixture(*, repo: Path, source_task: Path, out: Path,
             "container_network": "none",
             "root_filesystem_read_only": True,
             "mounted_candidate_path": "/app/output/impute.py",
+            "cpus": "8",
+            "memory": "14g",
         },
         "aggregate_case_ids": {
             "dev": AREPublicEvaluatorRunner.dev_aggregate_case_id,

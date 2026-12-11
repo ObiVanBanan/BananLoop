@@ -1,0 +1,56 @@
+{
+  "evidence_scope": "public DEV only; no provider, private grader, or HOLDOUT calls",
+  "proxy_metric_payload_rejections": 3,
+  "schema": "bl041-public-dev-evidence-v1",
+  "source_sha": "5327417ec6fffddb9b5378ded9479bf82e406447",
+  "tasks": [
+    {
+      "candidate_sha256": "de698c7fe955613e2297088a7258ddbd0b99bf32d4f2febfe402b94659345861",
+      "dev_cases": 8,
+      "dev_image_id": "sha256:f8609c86115e4f304fc0c9e1e9d176693d3c11e53f7986a07d3bdbece23d6875",
+      "direction": "MAXIMIZE",
+      "evaluator_sha256": "218cf3781c148f77187e0046ceebb0f49efae44c757a4a25c1a15bb180a3ab61",
+      "invalid_candidate": {
+        "error_type": "PublicTaskRunnerError",
+        "status": "REJECTED"
+      },
+      "metric": -0.000438181838185947,
+      "metric_id": "imputation_r2",
+      "proxy_metric_payload_test": "REJECTED",
+      "task_id": "act-tensor-sparse-panel-imputation-r2",
+      "task_sha256": "81d2a54cf10d0729ad9f38b52a0d02e167b9141f38453245899493629273ba55"
+    },
+    {
+      "candidate_sha256": "2d3860a204e45446e2f4e02017566967d652f80209ad4d533a5504bf5cb4478d",
+      "dev_cases": 100,
+      "dev_image_id": "sha256:3b043696a33b787b0e05f960a7c180e47378016c0c7c0e72ec2cf658af795bac",
+      "direction": "MINIMIZE",
+      "evaluator_sha256": "218cf3781c148f77187e0046ceebb0f49efae44c757a4a25c1a15bb180a3ab61",
+      "invalid_candidate": {
+        "error_type": "PublicTaskRunnerError",
+        "status": "REJECTED"
+      },
+      "metric": 4.130251584660836,
+      "metric_id": "mean_pehe",
+      "proxy_metric_payload_test": "REJECTED",
+      "task_id": "causalpfn-cate-pehe-ihdp-surfaceb",
+      "task_sha256": "b85cb56673be920d7a027f8925080a158fbbf0578ec8bf4c6763603267605c7c"
+    },
+    {
+      "candidate_sha256": "884260a07e00aec3fb05c07e53ff837780fecdba8805c690f9be5b3d363c30a2",
+      "dev_cases": 24,
+      "dev_image_id": "sha256:4ac7196375b04b6804f2b9ccf0059a64fdfc0e1fb0058ee5d7275dbdb0e6198a",
+      "direction": "MAXIMIZE",
+      "evaluator_sha256": "218cf3781c148f77187e0046ceebb0f49efae44c757a4a25c1a15bb180a3ab61",
+      "invalid_candidate": {
+        "error_type": "PublicTaskRunnerError",
+        "status": "REJECTED"
+      },
+      "metric": -4.481569170868127,
+      "metric_id": "onehot_mse_reduction_pct",
+      "proxy_metric_payload_test": "REJECTED",
+      "task_id": "hicard-latent-encoder",
+      "task_sha256": "dd09dd774a8c64664119f34e663f7ca8bc9d3c25306596342ae876274c84c0b3"
+    }
+  ]
+}

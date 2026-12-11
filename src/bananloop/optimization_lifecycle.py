@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any
+from contextlib import nullcontext
+from typing import Any, Callable
 
 from .graph_store import MutateGraph, TransitionNodePhase, TransitionNodeStatus
 from .trusted_evaluator import (
@@ -41,6 +42,7 @@ class OptimizationAttemptCoordinator:
 
     def evaluate_candidate(
         self, *, node_id: str, worker_id: str = "core-evaluator",
+        projection_guard: Callable[[], Any] | None = None,
     ) -> EvaluatorRunReceiptV1:
         node = self._node(node_id)
         payload = node["payload"]
@@ -155,28 +157,29 @@ class OptimizationAttemptCoordinator:
             f"{node_id}\0{receipt.receipt_digest}".encode("utf-8")
         ).hexdigest()
         graph_revision = self.graph.graph_revision()
-        self.graph.mutate(MutateGraph(
-            command_id=f"rpdi11-candidate-ready-{key_suffix}",
-            idempotency_key=f"rpdi11-candidate-ready-{key_suffix}",
-            expected_graph_revision=graph_revision,
-            changes=(
-                TransitionNodeStatus(
-                    type="TransitionNodeStatus", node_id=node_id,
-                    expected_node_revision=int(node["revision"]),
-                    expected_status="READY", to_status="COMPLETED",
-                    guard="VERIFIED_COMPLETION", actor="CORE",
-                    evidence_refs=(receipt_ref,),
+        with (projection_guard() if projection_guard is not None else nullcontext()):
+            self.graph.mutate(MutateGraph(
+                command_id=f"rpdi11-candidate-ready-{key_suffix}",
+                idempotency_key=f"rpdi11-candidate-ready-{key_suffix}",
+                expected_graph_revision=graph_revision,
+                changes=(
+                    TransitionNodeStatus(
+                        type="TransitionNodeStatus", node_id=node_id,
+                        expected_node_revision=int(node["revision"]),
+                        expected_status="READY", to_status="COMPLETED",
+                        guard="VERIFIED_COMPLETION", actor="CORE",
+                        evidence_refs=(receipt_ref,),
+                    ),
+                    TransitionNodePhase(
+                        type="TransitionNodePhase", node_id=node_id,
+                        expected_node_revision=int(node["revision"]) + 1,
+                        from_phase="OPTIMIZATION", to_phase="VERIFICATION",
+                        guard="CANDIDATE_READY", actor="CORE",
+                        evidence_refs=(receipt_ref,),
+                    ),
                 ),
-                TransitionNodePhase(
-                    type="TransitionNodePhase", node_id=node_id,
-                    expected_node_revision=int(node["revision"]) + 1,
-                    from_phase="OPTIMIZATION", to_phase="VERIFICATION",
-                    guard="CANDIDATE_READY", actor="CORE",
-                    evidence_refs=(receipt_ref,),
-                ),
-            ),
-            evidence_refs=(receipt_ref,),
-        ))
+                evidence_refs=(receipt_ref,),
+            ))
         return receipt
 
     def _verified_unknown_timeout(self, *, job_id: str, candidate_node_id: str,
@@ -228,6 +231,7 @@ class OptimizationAttemptCoordinator:
     def verify_candidate(
         self, *, node_id: str, baseline_run_receipt_digest: str,
         executor: Any, worker_id: str,
+        projection_guard: Callable[[], Any] | None = None,
     ) -> IntegrationVerifierReceiptV1:
         node = self._node(node_id)
         payload = node["payload"]
@@ -338,29 +342,27 @@ class OptimizationAttemptCoordinator:
         key_suffix = hashlib.sha256(
             f"{node_id}\0{receipt.receipt_digest}".encode("utf-8")
         ).hexdigest()
-        self.graph.mutate(MutateGraph(
-            command_id=f"rpdi11-integration-decision-{key_suffix}",
-            idempotency_key=f"rpdi11-integration-decision-{key_suffix}",
-            expected_graph_revision=self.graph.graph_revision(),
-            changes=(
-                TransitionNodeStatus(
-                    type="TransitionNodeStatus", node_id=node_id,
-                    expected_node_revision=int(node["revision"]),
-                    expected_status="READY", to_status="COMPLETED",
-                    guard="VERIFIED_COMPLETION", actor="CORE",
-                    evidence_refs=(receipt_ref,),
+        with (projection_guard() if projection_guard is not None else nullcontext()):
+            self.graph.mutate(MutateGraph(
+                command_id=f"rpdi11-integration-decision-{key_suffix}",
+                idempotency_key=f"rpdi11-integration-decision-{key_suffix}",
+                expected_graph_revision=self.graph.graph_revision(),
+                changes=(
+                    TransitionNodeStatus(
+                        type="TransitionNodeStatus", node_id=node_id,
+                        expected_node_revision=int(node["revision"]),
+                        expected_status="READY", to_status="COMPLETED",
+                        guard="VERIFIED_COMPLETION", actor="CORE",
+                        evidence_refs=(receipt_ref,),
+                    ),
+                    phase_change,
                 ),
-                phase_change,
-            ),
-            evidence_refs=(receipt_ref,),
-        ))
+                evidence_refs=(receipt_ref,),
+            ))
         return receipt
 
-    def promote_candidate(
-        self, *, node_id: str, expected_champion_snapshot_id: str,
-        expected_champion_revision: int,
-    ) -> dict[str, Any]:
-        """Promote an integrated candidate in a separate Core-owned champion CAS."""
+    def _promotion_context(self, node_id: str):
+        """Resolve one completed verification node and its exact trusted PASS receipt."""
         node = self._node(node_id)
         payload = node["payload"]
         transition = payload.get("last_phase_transition", {})
@@ -375,9 +377,7 @@ class OptimizationAttemptCoordinator:
             None,
         )
         if integration_ref is None:
-            raise OptimizationLifecycleError(
-                "champion promotion requires the exact PASS integration receipt"
-            )
+            raise OptimizationLifecycleError("champion operation requires the exact PASS integration receipt")
         receipt = self._require_integration_receipt(
             integration_ref.removeprefix("integration://receipt/"),
             decision="PASS", payload=payload,
@@ -385,22 +385,45 @@ class OptimizationAttemptCoordinator:
         spec = self.graph.campaign_spec()
         campaign_id = self.graph.campaign_id
         if campaign_id is None or spec.evaluation.approval_digest is None:
-            raise OptimizationLifecycleError("champion promotion has no immutable campaign/evaluator binding")
+            raise OptimizationLifecycleError("champion operation has no immutable campaign/evaluator binding")
+        return receipt, spec, campaign_id
+
+    def anchor_candidate_baseline(
+        self, *, node_id: str, expected_champion_snapshot_id: str,
+        expected_champion_revision: int,
+    ) -> dict[str, Any]:
+        """Persist the source score before attempting the generation-guarded promotion."""
+        receipt, _spec, campaign_id = self._promotion_context(node_id)
         service = ChampionPromotionService(self.graph.conn, self.graph.evaluator_protocols)
         try:
-            # First successful promotion initializes the campaign champion to
-            # the verified receipt's source. Repeated calls preserve that pin.
-            service.initialize(campaign_id=campaign_id, source_snapshot_id=receipt.source_snapshot_id)
+            return service.anchor_baseline(
+                campaign_id=campaign_id,
+                expected_snapshot_id=expected_champion_snapshot_id,
+                expected_revision=expected_champion_revision,
+                candidate_snapshot_id=receipt.candidate_snapshot_id,
+                integration_receipt_digest=receipt.receipt_digest,
+                spec_hash=receipt.spec_hash, source_snapshot_id=receipt.source_snapshot_id,
+                approval_digest=receipt.approval_digest, protocol_digest=receipt.protocol_digest,
+            )
+        except ChampionPromotionError as exc:
+            raise OptimizationLifecycleError(str(exc)) from exc
+
+    def promote_candidate(
+        self, *, node_id: str, expected_champion_snapshot_id: str,
+        expected_champion_revision: int,
+    ) -> dict[str, Any]:
+        """Promote an integrated candidate in a separate Core-owned champion CAS."""
+        receipt, _spec, campaign_id = self._promotion_context(node_id)
+        service = ChampionPromotionService(self.graph.conn, self.graph.evaluator_protocols)
+        try:
             return service.promote(
                 campaign_id=campaign_id,
                 expected_snapshot_id=expected_champion_snapshot_id,
                 expected_revision=expected_champion_revision,
                 candidate_snapshot_id=receipt.candidate_snapshot_id,
                 integration_receipt_digest=receipt.receipt_digest,
-                spec_hash=receipt.spec_hash,
-                source_snapshot_id=receipt.source_snapshot_id,
-                approval_digest=receipt.approval_digest,
-                protocol_digest=receipt.protocol_digest,
+                spec_hash=receipt.spec_hash, source_snapshot_id=receipt.source_snapshot_id,
+                approval_digest=receipt.approval_digest, protocol_digest=receipt.protocol_digest,
             )
         except ChampionPromotionError as exc:
             raise OptimizationLifecycleError(str(exc)) from exc

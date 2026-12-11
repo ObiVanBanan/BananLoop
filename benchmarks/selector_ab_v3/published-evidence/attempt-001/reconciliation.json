@@ -1,0 +1,23 @@
+{
+  "attempt_id": "attempt-001",
+  "automatic_retry_performed": false,
+  "campaign_state_files": [],
+  "codex_dispatches": 0,
+  "evaluator_dispatches": 0,
+  "failure_phase": "validate_admission",
+  "failure_reason": "workspace-write profile is required for native execution",
+  "failure_type": "AdmissionError",
+  "genuine_trial_executed": false,
+  "manifest_sha256": "2f58a7ae27948bdc294f909e9d75e419ca448877a3ca750f6d711adcec3fb48e",
+  "model_allowance_consumed": 0,
+  "note": "The initial runner failed on its first admission before the dispatcher could run. The untouched run receipt remains in the archived receipts tree; this reconciliation is separate.",
+  "original_run_receipt_sha256": "87a52b24d70c2b406b27147c7f0a8535c0d3806279f3461c2d0744d962d0d365",
+  "original_run_receipt_status": "running",
+  "preserved_receipts_directory": "attempt-001/receipts",
+  "runner_exit_code": 1,
+  "schema": "bl006-pre-dispatch-attempt-reconciliation-v1",
+  "status": "PRE_DISPATCH_ADMISSION_FAILED",
+  "wrapper_ledger_path": "receipts/codex-invocations.jsonl",
+  "wrapper_ledger_rows": 0,
+  "wrapper_ledger_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

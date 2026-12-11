@@ -35,8 +35,8 @@ def test_public_devkit_checks_image_pin_and_returns_only_frozen_aggregate(tmp_pa
         assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
         assert "--read-only" in argv and "--pull=never" in argv
         assert "readonly" in argv[argv.index("--mount") + 1]
-        assert argv[argv.index("--memory") + 1] == "1g"
-        assert argv[argv.index("--cpus") + 1] == "1"
+        assert argv[argv.index("--memory") + 1] == "14g"
+        assert argv[argv.index("--cpus") + 1] == "8"
         assert kwargs["execution_deadline"] == 220.0
         return "dev1 0 0.04 0.2\npanel mean over 42 cells: 0.1234\n"
     monkeypatch.setattr(
