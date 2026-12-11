@@ -2269,7 +2269,7 @@ def main() -> int:
                         default="signed-ed25519",
                         help="approval mode; chat-audit uses a bounded prior user-chat grant")
     parser.add_argument("--chat-authorization", type=Path,
-                        help="bounded user-chat grant file for batch indices 1..3")
+                        help="bounded user-chat grant file for batches 1..3 or exact batch 4")
     parser.add_argument("--batch-index", type=int,
                         help="dispatch exactly one of the manifest's eight ordered 3-arm batches")
     parser.add_argument("--trust-policy", type=Path)

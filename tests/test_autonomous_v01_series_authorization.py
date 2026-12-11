@@ -15,7 +15,7 @@ from benchmarks.autonomous_v01.series_authorization import (
     AUTHORIZER_ROLE, SeriesAdmissionError, authorization_signing_payload,
     build_authorization_request, consume_launch_id, revalidate_consumed_owner_authorization,
     verify_owner_authorization, create_local_owner_confirmation, create_chat_owner_confirmation,
-    build_launch_configuration,
+    build_launch_configuration, validate_chat_authorization_record,
 )
 from benchmarks.v02_full.evidence import canonical_bytes, sign_evidence
 
@@ -337,7 +337,9 @@ def _verify_local(prepared, path, *, now=None, batch_index=None):
     )
 
 
-def _chat_grant(prepared):
+def _chat_grant(prepared, *, batch_indices=(1, 2, 3), authorization_task_id="task-chat-test",
+                dispatch_id="dispatch-chat-test", authorization_statement=None,
+                grant_directory="chat-grant"):
     from benchmarks.autonomous_v01.series_authorization import (
         CHAT_AUTHORIZATION_PROVENANCE, CHAT_AUTHORIZATION_SCHEMA,
     )
@@ -360,32 +362,41 @@ def _chat_grant(prepared):
     preflight = json.loads(prepared["preflight_path"].read_text())
     preflight["manifest_sha256"] = manifest["manifest_sha256"]
     prepared["preflight_path"].write_text(json.dumps(preflight), encoding="utf-8")
-    approved = [arm for batch in batches[:3] for arm in batch]
-    remaining = ordered[9:]
+    approved = [arm for batch_index in batch_indices for arm in batches[batch_index - 1]]
+    prior_indices = [] if tuple(batch_indices) == (1, 2, 3) else [1, 2, 3]
+    prior_arms = [arm for index in prior_indices for arm in batches[index - 1]]
+    remaining = ordered[max(batch_indices) * 3:]
     scope = {"manifest_sha256": manifest["manifest_sha256"],
-             "approved_batch_indices": [1, 2, 3], "approved_arm_ids": approved,
+             "approved_batch_indices": list(batch_indices), "approved_arm_ids": approved,
              "remaining_not_authorized_arm_ids": remaining,
              "sequential_only": True, "stop_on_unknown": True,
              "scoring_barrier": "all_24_terminal_and_globally_frozen"}
+    if prior_indices:
+        scope["previously_authorized_batch_indices"] = prior_indices
+        scope["previously_authorized_arm_ids"] = prior_arms
     grant = {
         "schema": CHAT_AUTHORIZATION_SCHEMA,
         "authorization_provenance": CHAT_AUTHORIZATION_PROVENANCE,
-        "authorization_task_id": "task-chat-test",
-        "dispatch_id": "dispatch-chat-test",
+        "authorization_task_id": authorization_task_id,
+        "dispatch_id": dispatch_id,
         "manifest_sha256": manifest["manifest_sha256"],
         "candidate_source_sha": manifest["candidate_source_sha"],
         "model": "gpt-6-luna", "seconds_per_arm": ARM_SECONDS,
         "usage_policy": "OBSERVE_ONLY", "estimated_spend": "UNKNOWN",
         "provider_enforced_spend_cap": "NONE_CONFIRMED",
-        "approved_batch_indices": [1, 2, 3], "approved_arm_ids": approved,
-        "only_authorized_batch_indices": [1, 2, 3],
+        "approved_batch_indices": list(batch_indices), "approved_arm_ids": approved,
+        "only_authorized_batch_indices": list(batch_indices),
         "remaining_not_authorized_arm_ids": remaining,
         "sequential_only": True, "stop_on_unknown": True,
         "scoring_barrier": "all_24_terminal_and_globally_frozen",
-        "authorization_statement": "User explicitly authorized batches 1-3 (9 of 24); later batches require a new instruction.",
+        "authorization_statement": (authorization_statement or
+                                     "User explicitly authorized batches 1-3 (9 of 24); later batches require a new instruction."),
         "scope_sha256": canonical_sha(scope),
     }
-    path = prepared["tmp_path"] / "chat-grant" / "authorization.json"
+    if prior_indices:
+        grant["previously_authorized_batch_indices"] = prior_indices
+        grant["previously_authorized_arm_ids"] = prior_arms
+    path = prepared["tmp_path"] / grant_directory / "authorization.json"
     path.parent.mkdir(mode=0o700)
     path.write_text(json.dumps(grant, sort_keys=True, separators=(",", ":")) + "\n")
     path.chmod(0o600)
@@ -440,6 +451,36 @@ def test_chat_authorization_is_manifest_bound_one_use_and_has_no_simulated_confi
 
 
 @pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
+def test_chat_continuation_authorizes_exactly_batch_four_and_preserves_prior_authorization(prepared):
+    grant_path = _chat_grant(
+        prepared, batch_indices=(4,), authorization_task_id="task-current-user-chat",
+        dispatch_id="dispatch-current-user-chat",
+        authorization_statement="User authorized one new batch (batch 4) via chat; agent records and executes it.",
+    )
+    grant = json.loads(grant_path.read_text())
+    scope = validate_chat_authorization_record(grant, manifest=prepared["manifest"], batch_index=4)
+    assert grant["approved_arm_ids"] == prepared["manifest"]["dispatch_plan"]["batches"][3]["arm_ids"]
+    assert len(grant["remaining_not_authorized_arm_ids"]) == 12
+    assert grant["previously_authorized_batch_indices"] == [1, 2, 3]
+    assert len(grant["previously_authorized_arm_ids"]) == 9
+    assert scope["approved_batch_indices"] == [4]
+    for forbidden in ([4, 5], [4, 5, 6], [7], [8], [True]):
+        tampered = dict(grant, approved_batch_indices=forbidden,
+                        only_authorized_batch_indices=forbidden)
+        with pytest.raises(SeriesAdmissionError, match="limited to batches 1-3 or exact batch 4"):
+            validate_chat_authorization_record(tampered, manifest=prepared["manifest"])
+    prior_scope_removed = dict(grant)
+    prior_scope_removed.pop("previously_authorized_batch_indices")
+    prior_scope_removed.pop("previously_authorized_arm_ids")
+    with pytest.raises(SeriesAdmissionError, match="arm list differs"):
+        validate_chat_authorization_record(prior_scope_removed, manifest=prepared["manifest"])
+    bool_expansion = dict(grant, approved_batch_indices=[1, 2, 3],
+                          only_authorized_batch_indices=[True, 2, 3])
+    with pytest.raises(SeriesAdmissionError, match="limited to batches 1-3 or exact batch 4"):
+        validate_chat_authorization_record(bool_expansion, manifest=prepared["manifest"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
 def test_chat_authorized_execute_never_reads_or_simulates_interactive_input(prepared, monkeypatch):
     import benchmarks.autonomous_v01.production_series as production_series
 
@@ -490,7 +531,7 @@ def test_chat_grant_tamper_and_scope_expansion_are_rejected(prepared):
         "scoring_barrier": "all_24_terminal_and_globally_frozen",
     })
     grant_path.write_text(json.dumps(grant, sort_keys=True, separators=(",", ":")) + "\n")
-    with pytest.raises(SeriesAdmissionError, match="limited to batches 1 through 3"):
+    with pytest.raises(SeriesAdmissionError, match="limited to batches 1-3 or exact batch 4"):
         create_chat_owner_confirmation(
             manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
             candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
@@ -1439,6 +1480,45 @@ def test_chat_grant_runs_only_three_sequential_batches_and_never_scores(prepared
     assert sum(entry["status"] == "NOT_LAUNCHED" for entry in state["arms"].values()) == 15
     assert all(not (result_root / "batches" / f"batch-{index:02d}").exists()
                for index in range(4, 9))
+
+    continuation_grant = _chat_grant(
+        prepared, batch_indices=(4,), authorization_task_id="task-current-user-chat",
+        dispatch_id="dispatch-current-user-chat",
+        authorization_statement="User authorized one new batch (batch 4) via chat; agent records and executes it.",
+        grant_directory="batch-four-chat-grant",
+    )
+    continuation_auth = prepared["tmp_path"] / "batch-four-owner" / "owner-receipt.json"
+    continuation_now = prepared["now"] + timedelta(seconds=4)
+    continuation_receipt = create_chat_owner_confirmation(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        receipt_path=continuation_auth, chat_authorization_path=continuation_grant,
+        batch_index=4, now=continuation_now,
+    )
+    assert continuation_receipt["authorization_provenance"] == "user authorization via chat, executed by agent"
+    continuation = run_authorized_batch(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=continuation_auth, trust_policy_path=None,
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        dispatch_arm=dispatch, scorer=lambda *args: scores.append(args) or 1,
+        batch_index=4, clock=lambda: continuation_now.timestamp() + 1,
+    )
+    assert continuation["status"] == "BATCH_COMPLETE_PENDING_SERIES"
+    assert continuation["terminal_arms"] == 3 and continuation["unlaunched_arms"] == 12
+    assert continuation["scores"] is None and scores == []
+    assert len(launches) == 12 and len(set(launches)) == 12
+    final_state = json.loads((result_root / "series-state.json").read_text())
+    assert final_state["completed_batches"] == [1, 2, 3, 4]
+    assert sum(entry["status"] == "NOT_LAUNCHED" for entry in final_state["arms"].values()) == 12
+    assert all(not (result_root / "batches" / f"batch-{index:02d}").exists()
+               for index in range(5, 9))
+    with pytest.raises(SeriesAdmissionError, match="does not authorize this batch"):
+        validate_chat_authorization_record(json.loads(continuation_grant.read_text()),
+                                           manifest=prepared["manifest"], batch_index=5)
     assert not (archive_root / "global-freeze.json").exists()
     assert verify_archive_index(archive_root)
 

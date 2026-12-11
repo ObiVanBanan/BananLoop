@@ -441,8 +441,6 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
             or record.get("usage_policy") != "OBSERVE_ONLY"
             or record.get("estimated_spend") != "UNKNOWN"
             or record.get("provider_enforced_spend_cap") != "NONE_CONFIRMED"
-            or record.get("approved_batch_indices") != [1, 2, 3]
-            or record.get("only_authorized_batch_indices") != [1, 2, 3]
             or record.get("stop_on_unknown") is not True
             or record.get("sequential_only") is not True
             or record.get("scoring_barrier") != "all_24_terminal_and_globally_frozen"):
@@ -450,18 +448,37 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
     plan = manifest.get("dispatch_plan")
     if not isinstance(plan, dict) or not isinstance(plan.get("batches"), list) or len(plan["batches"]) != 8:
         raise SeriesAdmissionError("chat grant requires the frozen eight-batch manifest")
-    approved = [arm for batch in plan["batches"][:3] for arm in batch.get("arm_ids", [])]
-    remaining = list(plan["ordered_arm_ids"][len(approved):])
-    if (len(approved) != 9 or record.get("approved_arm_ids") != approved
-            or record.get("remaining_not_authorized_arm_ids") != remaining):
-        raise SeriesAdmissionError("chat grant arm list differs from the first three frozen batches")
+    approved_indices = record.get("approved_batch_indices")
+    only_authorized_indices = record.get("only_authorized_batch_indices")
+    if (not isinstance(approved_indices, list)
+            or any(type(index) is not int for index in approved_indices)
+            or approved_indices not in ([1, 2, 3], [4])
+            or not isinstance(only_authorized_indices, list)
+            or any(type(index) is not int for index in only_authorized_indices)
+            or only_authorized_indices != approved_indices):
+        raise SeriesAdmissionError("chat grant is limited to batches 1-3 or exact batch 4")
+    approved = [arm for index in approved_indices
+                for arm in plan["batches"][index - 1].get("arm_ids", [])]
+    already_authorized_indices = [] if approved_indices == [1, 2, 3] else [1, 2, 3]
+    already_authorized_arms = [arm for index in already_authorized_indices
+                               for arm in plan["batches"][index - 1].get("arm_ids", [])]
+    remaining = list(plan["ordered_arm_ids"][(max(approved_indices)) * 3:])
+    expected_arm_count = 9 if approved_indices == [1, 2, 3] else 3
+    if (len(approved) != expected_arm_count or record.get("approved_arm_ids") != approved
+            or record.get("remaining_not_authorized_arm_ids") != remaining
+            or record.get("previously_authorized_batch_indices", []) != already_authorized_indices
+            or record.get("previously_authorized_arm_ids", []) != already_authorized_arms):
+        raise SeriesAdmissionError("chat grant arm list differs from its exact frozen batch window")
     if batch_index is not None and batch_index not in record["approved_batch_indices"]:
         raise SeriesAdmissionError("chat grant does not authorize this batch")
     scope = {"manifest_sha256": manifest["manifest_sha256"],
-             "approved_batch_indices": [1, 2, 3], "approved_arm_ids": approved,
+             "approved_batch_indices": approved_indices, "approved_arm_ids": approved,
              "remaining_not_authorized_arm_ids": remaining,
              "sequential_only": True, "stop_on_unknown": True,
              "scoring_barrier": "all_24_terminal_and_globally_frozen"}
+    if approved_indices == [4]:
+        scope["previously_authorized_batch_indices"] = already_authorized_indices
+        scope["previously_authorized_arm_ids"] = already_authorized_arms
     if record.get("scope_sha256") != canonical_sha(scope):
         raise SeriesAdmissionError("chat grant scope digest does not match its bounded authorization")
     statement = record.get("authorization_statement")
@@ -480,8 +497,8 @@ def create_chat_owner_confirmation(*, manifest_path: Path, preflight_path: Path,
                                    now: datetime | None = None) -> dict[str, Any]:
     """Record a bounded grant already given in chat; no physical input is simulated."""
     _require_local_confirmation_platform()
-    if isinstance(batch_index, bool) or batch_index not in {1, 2, 3}:
-        raise SeriesAdmissionError("chat authorization is limited to batches 1 through 3")
+    if type(batch_index) is not int or batch_index not in {1, 2, 3, 4}:
+        raise SeriesAdmissionError("chat authorization is limited to batches 1 through 4")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     expires_at = current.replace(microsecond=0) + timedelta(hours=36)
     manifest_path, preflight_path = Path(manifest_path), Path(preflight_path)
@@ -738,7 +755,7 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
         admitted.update({"authorization_provenance": CHAT_AUTHORIZATION_PROVENANCE,
                          "authorization_source": chat_source,
                          "chat_authorization_sha256": subject["chat_authorization_sha256"],
-                         "authorized_batch_indices": [1, 2, 3]})
+                         "authorized_batch_indices": chat_authorization["approved_batch_indices"]})
     if after_admission:
         consumed_path = Path(state_root) / f"{admitted['launch_id']}.json"
         if consumed_path.is_symlink() or not consumed_path.is_file():
