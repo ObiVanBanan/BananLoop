@@ -30,6 +30,16 @@ rechecks the preflight, manifest, clean source checkout and signature at use
 time. `consume_launch_id()` creates an exclusive durable receipt to reject
 replay.
 
+The immutable candidate checkout is not the trusted runner checkout. Each
+launch configuration pins the trusted runner's separate Git checkout, commit
+SHA, complete tracked-file tree digest, and working directory alongside the
+candidate path and source SHA. The executable verifies those runner pins and
+its actual working directory before admission; candidate code cannot select or
+replace the orchestration runtime. `runner execute --pre-dispatch-check`
+performs the same manifest, preflight, candidate, runner, and owner-receipt
+checks, then returns before creating a dispatcher, evaluator, launch
+reservation, or provider call.
+
 Preflight freshness (maximum age 3600 seconds) is required exactly when the
 series first enters admission. The 24 arms are sequential and can take up to 24
 hours, so freshness is not restarted or required at every arm boundary. After

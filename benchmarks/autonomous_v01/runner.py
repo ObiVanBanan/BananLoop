@@ -2318,6 +2318,12 @@ def main() -> int:
     parser.add_argument("--reasoning", help="reasoning pin for prepare")
     parser.add_argument("--candidate-source-sha", help="proposed exact candidate checkout for prepare")
     parser.add_argument("--candidate-checkout", type=Path)
+    parser.add_argument("--trusted-runner-checkout", type=Path,
+                        help="separate checkout containing the trusted series runner")
+    parser.add_argument("--trusted-runner-sha",
+                        help="full Git SHA pinned for the trusted runner checkout")
+    parser.add_argument("--trusted-runner-tree-sha256",
+                        help="content digest pinned for all tracked trusted-runner files")
     parser.add_argument("--preflight", type=Path)
     parser.add_argument("--authorization", type=Path)
     parser.add_argument("--authorization-mode", choices=("signed-ed25519", "local-interactive", "chat-audit"),
@@ -2327,6 +2333,8 @@ def main() -> int:
                         help="bounded user-chat grant file for batches 1..3 or exact batch 4")
     parser.add_argument("--batch-index", type=int,
                         help="dispatch exactly one of the manifest's eight ordered 3-arm batches")
+    parser.add_argument("--pre-dispatch-check", action="store_true",
+                        help="verify trusted runner and one-use admission inputs without starting providers")
     parser.add_argument("--trust-policy", type=Path)
     parser.add_argument("--state-root", type=Path)
     parser.add_argument("--result-root", type=Path)
@@ -2334,12 +2342,17 @@ def main() -> int:
     parser.add_argument("--codex-binary", default="codex")
     parser.add_argument("--python-binary", default=sys.executable)
     args = parser.parse_args()
+    if args.pre_dispatch_check and args.command != "execute":
+        parser.error("--pre-dispatch-check is only valid with execute")
     if args.command == "execute":
-        required = (args.out, args.candidate_checkout, args.preflight, args.authorization,
+        required = (args.out, args.candidate_checkout, args.trusted_runner_checkout,
+                    args.trusted_runner_sha, args.trusted_runner_tree_sha256,
+                    args.preflight, args.authorization,
                     args.state_root, args.result_root, args.archive_root)
         if any(value is None for value in required):
-            parser.error("execute requires --out, --candidate-checkout, --preflight, --authorization, "
-                         "--state-root, --result-root, and --archive-root")
+            parser.error("execute requires --manifest, --candidate-checkout, --trusted-runner-checkout, "
+                         "--trusted-runner-sha, --trusted-runner-tree-sha256, --preflight, "
+                         "--authorization, --state-root, --result-root, and --archive-root")
         if args.resume or args.seed is not None:
             parser.error("--resume and --seed are not supported by execute")
         from .production_series import execute_production_cli
@@ -2353,12 +2366,17 @@ def main() -> int:
                 state_root=args.state_root, result_root=args.result_root,
                 archive_root=args.archive_root, authorization_mode=args.authorization_mode,
                 batch_index=args.batch_index, chat_authorization_path=args.chat_authorization,
+                trusted_runner_checkout=args.trusted_runner_checkout,
+                trusted_runner_sha=args.trusted_runner_sha,
+                trusted_runner_tree_sha256=args.trusted_runner_tree_sha256,
+                pre_dispatch_only=args.pre_dispatch_check,
             )
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0 if report.get("status") in {
             "ARCHIVED_AND_SCORED", "BATCH_COMPLETE_PENDING_SERIES",
+            "PREDISPATCH_READY_NO_DISPATCH",
         } else 2
     if args.command == "prepare":
         if args.resume:

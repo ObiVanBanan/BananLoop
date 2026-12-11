@@ -363,8 +363,19 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                            authorization_mode: str = "signed-ed25519",
                            batch_index: int | None = None,
                            chat_authorization_path: Path | None = None,
+                           trusted_runner_checkout: Path | None = None,
+                           trusted_runner_sha: str | None = None,
+                           trusted_runner_tree_sha256: str | None = None,
+                           pre_dispatch_only: bool = False,
                            input_fn: Callable[[str], str] = input,
                            output_fn: Callable[[str], None] = print) -> dict[str, Any]:
+    from .series_authorization import trusted_runner_binding, validate_trusted_runner_context
+    binding = trusted_runner_binding()
+    validate_trusted_runner_context(
+        checkout=trusted_runner_checkout or Path(binding["checkout"]),
+        source_sha=trusted_runner_sha or binding["source_sha"],
+        tree_sha256=trusted_runner_tree_sha256 or binding["tree_sha256"],
+    )
     manifest = _read_manifest(manifest_path)
     if authorization_mode not in {"signed-ed25519", "local-interactive", "chat-audit"}:
         raise SeriesAdmissionError("authorization mode must be explicitly signed-ed25519 or local-interactive")
@@ -373,15 +384,30 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
     if authorization_mode == "chat-audit":
         if trust_policy_path is not None or batch_index is None or chat_authorization_path is None:
             raise SeriesAdmissionError("chat audit mode requires one approved batch and its chat grant file")
-        from .series_authorization import create_chat_owner_confirmation
-        create_chat_owner_confirmation(
-            manifest_path=manifest_path, preflight_path=preflight_path,
-            candidate_checkout=candidate_checkout, runtime_root=runtime_root,
-            codex_binary=codex_binary, harbor_binary=harbor_binary,
-            python_binary=python_binary, state_root=state_root,
-            result_root=result_root, archive_root=archive_root,
-            receipt_path=authorization_path, chat_authorization_path=chat_authorization_path,
-            batch_index=batch_index)
+        authorization_path = Path(authorization_path)
+        if authorization_path.is_symlink():
+            raise SeriesAdmissionError("chat authorization receipt is unsafe")
+        if authorization_path.exists():
+            from .series_authorization import verify_owner_authorization
+            verify_owner_authorization(
+                manifest_path=manifest_path, preflight_path=preflight_path,
+                candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+                codex_binary=codex_binary, harbor_binary=harbor_binary,
+                python_binary=python_binary, authorization_path=authorization_path,
+                trust_policy_path=None, state_root=state_root,
+                result_root=result_root, archive_root=archive_root,
+                batch_index=batch_index,
+            )
+        else:
+            from .series_authorization import create_chat_owner_confirmation
+            create_chat_owner_confirmation(
+                manifest_path=manifest_path, preflight_path=preflight_path,
+                candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+                codex_binary=codex_binary, harbor_binary=harbor_binary,
+                python_binary=python_binary, state_root=state_root,
+                result_root=result_root, archive_root=archive_root,
+                receipt_path=authorization_path, chat_authorization_path=chat_authorization_path,
+                batch_index=batch_index)
     elif chat_authorization_path is not None:
         raise SeriesAdmissionError("chat authorization file is only valid in chat-audit mode")
     if authorization_mode == "local-interactive":
@@ -439,6 +465,23 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
         )
     elif authorization_mode == "signed-ed25519" and trust_policy_path is None:
         raise SeriesAdmissionError("signed-ed25519 mode requires --trust-policy; no local fallback is allowed")
+    if pre_dispatch_only:
+        from .series_authorization import verify_owner_authorization
+        admitted = verify_owner_authorization(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            candidate_checkout=candidate_checkout, runtime_root=runtime_root,
+            codex_binary=codex_binary, harbor_binary=harbor_binary,
+            python_binary=python_binary, authorization_path=authorization_path,
+            trust_policy_path=trust_policy_path, state_root=state_root,
+            result_root=result_root, archive_root=archive_root,
+            batch_index=batch_index,
+        )
+        return {"status": "PREDISPATCH_READY_NO_DISPATCH", "admission": admitted,
+                "provider_call_started": False, "evaluator_started": False,
+                "trusted_runner_checkout": str(binding["checkout"]),
+                "trusted_runner_sha": binding["source_sha"],
+                "trusted_runner_tree_sha256": binding["tree_sha256"],
+                "candidate_checkout": str(Path(candidate_checkout).resolve())}
     dispatch = real_arm_dispatcher(
         codex_binary=codex_binary, candidate_checkout=candidate_checkout,
         runtime_root=runtime_root, state_root=state_root,

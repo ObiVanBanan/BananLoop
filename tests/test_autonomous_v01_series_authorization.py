@@ -16,6 +16,7 @@ from benchmarks.autonomous_v01.series_authorization import (
     build_authorization_request, consume_launch_id, revalidate_consumed_owner_authorization,
     verify_owner_authorization, create_local_owner_confirmation, create_chat_owner_confirmation,
     build_launch_configuration, validate_chat_authorization_record,
+    trusted_runner_binding,
 )
 from benchmarks.v02_full.evidence import canonical_bytes, sign_evidence
 
@@ -171,6 +172,69 @@ def test_authorization_is_bound_to_exact_request_bytes(prepared):
     request_path.write_text(json.dumps(request, sort_keys=True))
     with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
         _verify(prepared, receipt)
+
+
+def test_launch_config_separates_trusted_runner_from_immutable_candidate(prepared):
+    config = build_launch_configuration(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        trust_policy_path=None, state_root=prepared["tmp_path"] / "trusted-state",
+        result_root=prepared["tmp_path"] / "trusted-results",
+        archive_root=prepared["tmp_path"] / "trusted-archive",
+    )
+    binding = trusted_runner_binding()
+    command = config["command"]
+    assert config["candidate_checkout"] == str(prepared["repo"].resolve())
+    assert config["working_directory"] == binding["checkout"]
+    assert config["trusted_runner_checkout"] == binding["checkout"]
+    assert config["trusted_runner_sha"] == binding["source_sha"]
+    assert config["trusted_runner_tree_sha256"] == binding["tree_sha256"]
+    assert config["working_directory"] != config["candidate_checkout"]
+    assert command[command.index("--trusted-runner-checkout") + 1] == binding["checkout"]
+    assert command[command.index("--trusted-runner-sha") + 1] == binding["source_sha"]
+    assert command[command.index("--trusted-runner-tree-sha256") + 1] == binding["tree_sha256"]
+
+
+def test_launch_receipt_rejects_trusted_runner_pin_tampering(prepared):
+    receipt_path, _ = _local_receipt(prepared, launch_id="local-trusted-runner-tamper")
+    receipt = json.loads(receipt_path.read_text())
+    receipt["launch_configuration"]["trusted_runner_sha"] = "0" * 40
+    receipt_path.write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n")
+    with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
+        _verify_local(prepared, receipt_path)
+    assert not (prepared["tmp_path"] / "local-used" / "local-trusted-runner-tamper.json").exists()
+
+
+@pytest.mark.parametrize("field,bad_value", [
+    ("trusted_runner_checkout", "/tmp/untrusted-runner"),
+    ("trusted_runner_tree_sha256", "0" * 64),
+])
+def test_launch_receipt_rejects_trusted_runner_path_or_tree_substitution(prepared, field, bad_value):
+    receipt_path, _ = _local_receipt(prepared, launch_id=f"local-runner-{field}")
+    receipt = json.loads(receipt_path.read_text())
+    receipt["launch_configuration"][field] = bad_value
+    receipt_path.write_text(json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n")
+    with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
+        _verify_local(prepared, receipt_path)
+    assert not (prepared["tmp_path"] / "local-used" / f"local-runner-{field}.json").exists()
+
+
+def test_launch_receipt_rejects_candidate_checkout_path_substitution(prepared):
+    receipt_path, _ = _local_receipt(prepared, launch_id="local-candidate-path-substitution")
+    alternate = prepared["tmp_path"] / "alternate-candidate-path"
+    subprocess.run(["git", "clone", "--quiet", str(prepared["repo"]), str(alternate)], check=True)
+    with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
+        verify_owner_authorization(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=alternate, runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            authorization_path=receipt_path, trust_policy_path=None,
+            state_root=prepared["tmp_path"] / "local-used",
+            result_root=prepared["tmp_path"] / "local-results",
+            archive_root=prepared["tmp_path"] / "local-archive",
+        )
+    assert not (prepared["tmp_path"] / "local-used" / "local-candidate-path-substitution.json").exists()
 
 
 def test_authorized_dispatcher_freezes_all_24_before_scoring_and_reindexes(prepared):
@@ -515,6 +579,67 @@ def test_chat_authorized_execute_never_reads_or_simulates_interactive_input(prep
 
 
 @pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
+def test_pre_dispatch_smoke_verifies_grant_without_provider_evaluator_or_reservation(
+        prepared, monkeypatch, capsys):
+    import benchmarks.autonomous_v01.production_series as production_series
+    import benchmarks.autonomous_v01.runner as runner
+
+    grant_path = _chat_grant(prepared)
+    auth_path = prepared["tmp_path"] / "pre-dispatch-auth" / "owner-receipt.json"
+    roots = {name: prepared["tmp_path"] / f"pre-dispatch-{name}"
+             for name in ("used", "results", "archive")}
+    monkeypatch.setattr(production_series, "run_authorized_batch",
+                        lambda **_: pytest.fail("pre-dispatch smoke must not enter the arm runner"))
+    monkeypatch.setattr(production_series, "real_arm_dispatcher",
+                        lambda **_: pytest.fail("pre-dispatch smoke must not construct a provider dispatcher"))
+    monkeypatch.setattr(production_series, "public_dev_scorer",
+                        lambda **_: pytest.fail("pre-dispatch smoke must not construct an evaluator"))
+    config = build_launch_configuration(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=auth_path, authorization_mode="chat-audit", batch_index=1,
+        chat_authorization_path=grant_path, trust_policy_path=None,
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=roots["used"], result_root=roots["results"], archive_root=roots["archive"],
+    )
+    monkeypatch.setattr(runner.sys, "argv",
+                        [config["command"][2], *config["command"][3:], "--pre-dispatch-check"])
+    assert runner.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "PREDISPATCH_READY_NO_DISPATCH"
+    assert result["provider_call_started"] is False and result["evaluator_started"] is False
+    assert result["trusted_runner_checkout"] != result["candidate_checkout"]
+    assert auth_path.is_file()  # Auditable admission record only; no consumption.
+    assert not roots["used"].exists() and not roots["results"].exists() and not roots["archive"].exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
+def test_pre_dispatch_smoke_rejects_runner_context_substitution_before_receipt(prepared):
+    import benchmarks.autonomous_v01.production_series as production_series
+
+    grant_path = _chat_grant(prepared)
+    auth_path = prepared["tmp_path"] / "bad-runner-context" / "owner-receipt.json"
+    binding = trusted_runner_binding()
+    with pytest.raises(SeriesAdmissionError, match="trusted runner checkout, SHA, tree, or working directory"):
+        production_series.execute_production_cli(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=auth_path, trust_policy_path=None,
+            authorization_mode="chat-audit", batch_index=1,
+            chat_authorization_path=grant_path, codex_binary="codex",
+            harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=prepared["tmp_path"] / "bad-runner-used",
+            result_root=prepared["tmp_path"] / "bad-runner-results",
+            archive_root=prepared["tmp_path"] / "bad-runner-archive",
+            trusted_runner_checkout=prepared["repo"],
+            trusted_runner_sha=binding["source_sha"],
+            trusted_runner_tree_sha256=binding["tree_sha256"], pre_dispatch_only=True,
+        )
+    assert not auth_path.exists()
+    assert not (prepared["tmp_path"] / "bad-runner-used").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
 def test_chat_grant_tamper_and_scope_expansion_are_rejected(prepared):
     grant_path = _chat_grant(prepared)
     grant = json.loads(grant_path.read_text())
@@ -692,7 +817,8 @@ def test_execute_cli_creates_reviewable_local_receipt_only_after_matching_intera
         assert config["authorization_mode"] == "LOCAL_INTERACTIVE_AUDIT_ONLY"
         assert "--trust-policy" not in config["command"]
         assert str(out.resolve()) in config["command"]
-        assert config["working_directory"] == str(prepared["repo"])
+        assert config["working_directory"] == config["trusted_runner_checkout"]
+        assert config["working_directory"] != config["candidate_checkout"]
         assert len(preview["reviewed_subject_sha256"]) == 64
         return "OK"
 

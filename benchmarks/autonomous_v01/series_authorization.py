@@ -34,6 +34,60 @@ LOCAL_CONFIRMATION_SCHEMA = "bananloop-autonomous-v01-local-owner-confirmation-v
 CHAT_AUTHORIZATION_SCHEMA = "bananloop-autonomous-v01-chat-authorization-v1"
 CHAT_AUTHORIZATION_PROVENANCE = "user authorization via chat, executed by agent"
 CHAT_RECEIPT_ASSURANCE = "CHAT_PROVENANCE_AUDIT_ONLY_NOT_CRYPTOGRAPHIC_IDENTITY"
+TRUSTED_RUNNER_ROOT = Path(__file__).resolve().parents[2]
+
+
+def trusted_runner_binding() -> dict[str, str]:
+    """Bind the trusted orchestration checkout separately from the candidate pin.
+
+    The candidate checkout is intentionally immutable and may predate current
+    admission code.  The runner is imported from its own checkout, whose
+    commit and tracked file contents are included in the reviewed launch.
+    """
+    root = TRUSTED_RUNNER_ROOT.resolve(strict=True)
+    if root.is_symlink() or not root.is_dir():
+        raise SeriesAdmissionError("trusted runner checkout is missing or unsafe")
+    try:
+        head = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+        status = subprocess.run(["git", "-C", str(root), "status", "--porcelain",
+                                 "--untracked-files=all"], check=True, capture_output=True,
+                                text=True).stdout
+        files = subprocess.run(["git", "-C", str(root), "ls-files", "-z"],
+                               check=True, capture_output=True).stdout.split(b"\0")
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SeriesAdmissionError("trusted runner checkout cannot be verified") from exc
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise SeriesAdmissionError("trusted runner checkout has no full Git commit SHA")
+    if any(line.startswith("??") for line in status.splitlines()):
+        raise SeriesAdmissionError("trusted runner checkout contains untracked files")
+    rows = []
+    for raw_path in files:
+        if not raw_path:
+            continue
+        relative = Path(os.fsdecode(raw_path))
+        target = root / relative
+        if target.is_symlink() or not target.is_file():
+            raise SeriesAdmissionError("trusted runner tree contains a symlink or missing tracked file")
+        content = target.read_bytes()
+        rows.append({"path": relative.as_posix(),
+                     "sha256": hashlib.sha256(content).hexdigest(),
+                     "size_bytes": len(content)})
+    return {"checkout": str(root), "source_sha": head, "tree_sha256": canonical_sha(rows)}
+
+
+def validate_trusted_runner_context(*, checkout: Path, source_sha: str,
+                                    tree_sha256: str) -> dict[str, str]:
+    """Fail before admission if Python imported a different runner checkout."""
+    binding = trusted_runner_binding()
+    if (Path(checkout).resolve(strict=True) != Path(binding["checkout"])
+            or Path.cwd().resolve() != Path(binding["checkout"])
+            or source_sha != binding["source_sha"]
+            or tree_sha256 != binding["tree_sha256"]):
+        raise SeriesAdmissionError(
+            "trusted runner checkout, SHA, tree, or working directory differs from launch binding"
+        )
+    return binding
 
 
 def _require_local_confirmation_platform() -> None:
@@ -141,6 +195,7 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
     chat_authorization_path = (raw_paths[9].resolve(strict=True)
                                if raw_paths[9] is not None else None)
     manifest = _read_object(manifest_path, "manifest")
+    trusted_runner = trusted_runner_binding()
     if authorization_mode is None:
         authorization_mode = "signed-ed25519" if trust_policy_path else "local-interactive"
     if authorization_mode not in {"signed-ed25519", "local-interactive", "chat-audit"}:
@@ -154,6 +209,9 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                           if authorization_path is not None else Path("owner-receipt.json"))
     command = [python_binary, "-m", "benchmarks.autonomous_v01.runner", "execute",
                "--authorization-mode", authorization_mode,
+               "--trusted-runner-checkout", trusted_runner["checkout"],
+               "--trusted-runner-sha", trusted_runner["source_sha"],
+               "--trusted-runner-tree-sha256", trusted_runner["tree_sha256"],
                "--manifest", str(manifest_path), "--preflight", str(preflight_path),
                "--candidate-checkout", str(candidate_checkout),
                "--runtime-root", str(runtime_root), "--authorization", str(authorization_path),
@@ -169,7 +227,11 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
     return {
         "schema": "bananloop-autonomous-v01-production-launch-v1",
         "command": command,
-        "working_directory": str(candidate_checkout),
+        "working_directory": trusted_runner["checkout"],
+        "trusted_runner_checkout": trusted_runner["checkout"],
+        "trusted_runner_sha": trusted_runner["source_sha"],
+        "trusted_runner_tree_sha256": trusted_runner["tree_sha256"],
+        "candidate_checkout": str(candidate_checkout),
         "authorization_mode": {"signed-ed25519": "SIGNED_ED25519",
                                 "local-interactive": "LOCAL_INTERACTIVE_AUDIT_ONLY",
                                 "chat-audit": "CHAT_USER_AUTHORIZATION_AUDIT_ONLY"}[authorization_mode],
