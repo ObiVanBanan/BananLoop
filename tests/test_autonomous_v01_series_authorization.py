@@ -196,6 +196,7 @@ def test_launch_config_separates_trusted_runner_from_immutable_candidate(prepare
     assert command[command.index("--trusted-runner-tree-sha256") + 1] == binding["tree_sha256"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="local audit receipt requires POSIX ownership semantics")
 def test_launch_receipt_rejects_trusted_runner_pin_tampering(prepared):
     receipt_path, _ = _local_receipt(prepared, launch_id="local-trusted-runner-tamper")
     receipt = json.loads(receipt_path.read_text())
@@ -210,6 +211,7 @@ def test_launch_receipt_rejects_trusted_runner_pin_tampering(prepared):
     ("trusted_runner_checkout", "/tmp/untrusted-runner"),
     ("trusted_runner_tree_sha256", "0" * 64),
 ])
+@pytest.mark.skipif(os.name == "nt", reason="local audit receipt requires POSIX ownership semantics")
 def test_launch_receipt_rejects_trusted_runner_path_or_tree_substitution(prepared, field, bad_value):
     receipt_path, _ = _local_receipt(prepared, launch_id=f"local-runner-{field}")
     receipt = json.loads(receipt_path.read_text())
@@ -220,6 +222,7 @@ def test_launch_receipt_rejects_trusted_runner_path_or_tree_substitution(prepare
     assert not (prepared["tmp_path"] / "local-used" / f"local-runner-{field}.json").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="local audit receipt requires POSIX ownership semantics")
 def test_launch_receipt_rejects_candidate_checkout_path_substitution(prepared):
     receipt_path, _ = _local_receipt(prepared, launch_id="local-candidate-path-substitution")
     alternate = prepared["tmp_path"] / "alternate-candidate-path"
