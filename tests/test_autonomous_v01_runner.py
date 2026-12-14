@@ -57,8 +57,41 @@ def test_newton_fixture_preflight_rejects_stale_runtime_bundle_sources():
         _validate_fixture_runtime_sources("sketched-newton-public-v1", fixture_bundle(stale=True))
 
 
-def test_other_task_fixture_preflight_does_not_apply_newton_bundle_rules():
-    _validate_fixture_runtime_sources("shortest-ci-public-v1", {"evaluator_bundle_base64": "invalid"})
+def test_shortest_ci_fixture_preflight_binds_bundle_and_dev_case_to_catalogue_image():
+    task = next(item for item in json.loads(CATALOGUE.read_text())["tasks"]
+                if item["task_id"] == "shortest-valid-ci-l2-ece")
+
+    def fixture_for(image_id: str) -> dict[str, object]:
+        manifest = {
+            "task_id": task["task_id"], "task_version": task["version"],
+            "task_sha256": task["task_sha256"],
+            "public_dev_image": task["public_dev_image"],
+            "public_dev_image_id": image_id,
+            "public_dev_panel_count": 24, "replications_per_setting": 32,
+        }
+        dev_input = {"task_id": task["task_id"], "task_version": task["version"],
+                     "public_dev_image_id": image_id}
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w") as archive:
+            archive.writestr("are-public-shortest-ci-backend.json", json.dumps(manifest))
+        return {
+            "evaluator_bundle_base64": base64.b64encode(bundle.getvalue()).decode("ascii"),
+            "tiers": [{"tier": "dev", "cases": [{
+                "input_base64": base64.b64encode(json.dumps(dev_input).encode()).decode("ascii"),
+            }]}],
+        }
+
+    _validate_fixture_runtime_sources(
+        "shortest-ci-public-v1", fixture_for(task["public_dev_image_id"]), expected_task=task,
+    )
+    with pytest.raises(ValueError, match="shortest-CI evaluator fixture task/image pins differ"):
+        _validate_fixture_runtime_sources(
+            "shortest-ci-public-v1", fixture_for("sha256:" + "9c" * 32), expected_task=task,
+        )
+    with pytest.raises(ValueError, match="requires frozen catalogue pins"):
+        _validate_fixture_runtime_sources(
+            "shortest-ci-public-v1", fixture_for(task["public_dev_image_id"]),
+        )
 
 
 def _dispatch_fake_executables_through_python(monkeypatch, *paths):
@@ -268,12 +301,12 @@ def test_live_e2e_exports_checked_out_agent_modules_to_harbor():
 
 def test_shortest_ci_goal_distinguishes_candidate_and_evaluator_timeouts():
     guidance = shortest_ci_timeout_guidance()
-    assert "768 candidate subprocess calls" in guidance
-    assert "1536 seconds serially before overhead" in guidance
-    assert "cannot support a safe full-cycle timeout within a 600-second campaign" in guidance
-    assert "protocol review must reject it as infeasible" in guidance
-    assert "pinned backend supplies no finite upper bound" in guidance
-    assert "Do not claim a 300-second wall timeout is safe" in guidance
+    assert "768 isolated candidate subprocess calls" in guidance
+    assert "1536 seconds before setup" in guidance
+    assert "A 600-second evaluator timeout is therefore infeasible" in guidance
+    assert "include independent evidence for a finite full-evaluator work bound" in guidance
+    assert "Bind the evaluator bundle, DEV image tag, and image ID" in guidance
+    assert "If the bound or pins cannot be verified, the independent protocol review must reject" in guidance
 
 
 def test_sketched_newton_timeout_guidance_matches_measured_single_instance_contract():

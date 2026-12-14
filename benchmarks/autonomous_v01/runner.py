@@ -271,8 +271,47 @@ def _read_protocol_review_attestation(descriptor: dict[str, Any]) -> bytes | Non
     return raw
 
 
-def _validate_fixture_runtime_sources(adapter_id: str, fixture: dict[str, Any]) -> None:
+def _validate_fixture_runtime_sources(adapter_id: str, fixture: dict[str, Any],
+                                     *, expected_task: dict[str, Any] | None = None) -> None:
     """Reject pinned fixtures whose bundled runtime code is stale for this checkout."""
+    if adapter_id == "shortest-ci-public-v1":
+        if not isinstance(expected_task, dict):
+            raise ValueError("shortest-CI fixture validation requires frozen catalogue pins")
+        try:
+            encoded = fixture["evaluator_bundle_base64"]
+            if not isinstance(encoded, str):
+                raise ValueError
+            bundle = base64.b64decode(encoded, validate=True)
+            with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+                manifest = json.loads(archive.read("are-public-shortest-ci-backend.json"))
+            dev_cases = [case for tier in fixture["tiers"]
+                         if isinstance(tier, dict) and tier.get("tier") == "dev"
+                         for case in tier.get("cases", []) if isinstance(case, dict)]
+            if len(dev_cases) != 1:
+                raise ValueError
+            dev_input = json.loads(base64.b64decode(dev_cases[0]["input_base64"], validate=True))
+            expected = {
+                "task_id": expected_task.get("task_id"),
+                "task_version": expected_task.get("version"),
+                "task_sha256": expected_task.get("task_sha256"),
+                "public_dev_image": expected_task.get("public_dev_image"),
+                "public_dev_image_id": expected_task.get("public_dev_image_id"),
+            }
+            if (any(not isinstance(value, str) or not value for value in expected.values())
+                    or any(manifest.get(key) != value for key, value in expected.items())
+                    or dev_input.get("task_id") != expected["task_id"]
+                    or dev_input.get("task_version") != expected["task_version"]
+                    or dev_input.get("public_dev_image_id") != expected["public_dev_image_id"]
+                    or manifest.get("public_dev_panel_count") != 24
+                    or manifest.get("replications_per_setting") != 32):
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError,
+                zipfile.BadZipFile):
+            raise ValueError(
+                "shortest-CI evaluator fixture task/image pins differ from the frozen catalogue; "
+                "rebuild the fixture",
+            ) from None
+        return
     if adapter_id != "sketched-newton-public-v1":
         return
     from benchmarks.autoresearchexam.sketched_newton_runner import _RUNTIME_FILES
@@ -332,7 +371,9 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
             if (not fixture.is_file() or fixture.is_symlink()
                     or hashlib.sha256(fixture.read_bytes()).hexdigest() != descriptor.get("fixture_sha256")):
                 raise ValueError("evaluator fixture is missing or its SHA differs from descriptor")
-            _validate_fixture_runtime_sources(adapter.get("adapter_id", ""), read_json(fixture))
+            _validate_fixture_runtime_sources(
+                adapter.get("adapter_id", ""), read_json(fixture), expected_task=task,
+            )
             if (not overlay.is_dir() or not overlay_task.is_file() or overlay_task.is_symlink()
                     or hashlib.sha256(overlay_task.read_bytes()).hexdigest()
                     != descriptor.get("overlay_task_sha256")):
@@ -403,18 +444,19 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
 
 
 def shortest_ci_timeout_guidance() -> str:
-    """Reject shortest-CI protocols without enough budget for the full DEV panel."""
+    """Keep the deterministic call-time floor separate from the full evaluation budget."""
     return (
-        " The pinned shortest-CI DEV aggregate evaluates 24 settings × 32 "
-        "replications = 768 candidate subprocess calls, each allowed up to 2 seconds "
-        "(1536 seconds serially before overhead). This task cannot support a safe "
-        "full-cycle timeout within a 600-second campaign; protocol review must reject "
-        "it as infeasible. The 1536-second floor excludes process startup, panel "
-        "generation, and aggregate work, and the pinned backend supplies no finite "
-        "upper bound for that overhead; a larger budget is not proof of safe completion. "
-        "Do not claim a 300-second wall timeout is safe, raise the "
-        "evaluator timeout beyond the arm deadline, or reduce the per-candidate timeout "
-        "to pass protocol review."
+        " The frozen shortest-CI DEV aggregate has 24 settings × 32 replications = "
+        "768 isolated candidate subprocess calls with a 2-second per-call cap, so its serial "
+        "candidate-call ceiling is 1536 seconds before setup, panel generation, and "
+        "aggregation. A 600-second evaluator timeout is therefore infeasible. Any "
+        "proposed timeout must fit within the remaining shared arm deadline and include "
+        "independent evidence for a finite full-evaluator work bound; a timeout above "
+        "1536 seconds alone does not establish that bound. Bind the evaluator bundle, "
+        "DEV image tag, and image ID to the frozen catalogue. Keep the 24 × 32 panel, "
+        "replication count, and 2-second candidate-call cap unchanged; do not use the "
+        "validation tier or claim a comparative outcome. If the bound or pins cannot "
+        "be verified, the independent protocol review must reject the proposal."
     )
 
 

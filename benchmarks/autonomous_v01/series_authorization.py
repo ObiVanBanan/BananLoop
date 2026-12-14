@@ -514,14 +514,16 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
     only_authorized_indices = record.get("only_authorized_batch_indices")
     if (not isinstance(approved_indices, list)
             or any(type(index) is not int for index in approved_indices)
-            or approved_indices not in ([1, 2, 3], [4])
+            or approved_indices not in ([1], [1, 2, 3], [4])
             or not isinstance(only_authorized_indices, list)
             or any(type(index) is not int for index in only_authorized_indices)
             or only_authorized_indices != approved_indices):
-        raise SeriesAdmissionError("chat grant is limited to batches 1-3 or exact batch 4")
+        raise SeriesAdmissionError(
+            "chat grant is limited to exact batch 1, batches 1-3, or exact batch 4"
+        )
     approved = [arm for index in approved_indices
                 for arm in plan["batches"][index - 1].get("arm_ids", [])]
-    already_authorized_indices = [] if approved_indices == [1, 2, 3] else [1, 2, 3]
+    already_authorized_indices = [] if approved_indices in ([1], [1, 2, 3]) else [1, 2, 3]
     already_authorized_arms = [arm for index in already_authorized_indices
                                for arm in plan["batches"][index - 1].get("arm_ids", [])]
     remaining = list(plan["ordered_arm_ids"][(max(approved_indices)) * 3:])

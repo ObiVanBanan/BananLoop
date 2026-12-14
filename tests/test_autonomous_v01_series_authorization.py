@@ -430,7 +430,7 @@ def _chat_grant(prepared, *, batch_indices=(1, 2, 3), authorization_task_id="tas
     preflight["manifest_sha256"] = manifest["manifest_sha256"]
     prepared["preflight_path"].write_text(json.dumps(preflight), encoding="utf-8")
     approved = [arm for batch_index in batch_indices for arm in batches[batch_index - 1]]
-    prior_indices = [] if tuple(batch_indices) == (1, 2, 3) else [1, 2, 3]
+    prior_indices = [] if tuple(batch_indices) in ((1,), (1, 2, 3)) else [1, 2, 3]
     prior_arms = [arm for index in prior_indices for arm in batches[index - 1]]
     remaining = ordered[max(batch_indices) * 3:]
     scope = {"manifest_sha256": manifest["manifest_sha256"],
@@ -518,6 +518,36 @@ def test_chat_authorization_is_manifest_bound_one_use_and_has_no_simulated_confi
 
 
 @pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
+def test_chat_authorization_can_be_scoped_to_exactly_one_batch(prepared):
+    grant_path = _chat_grant(
+        prepared, batch_indices=(1,), authorization_task_id="task-exact-batch-chat",
+        dispatch_id="dispatch-exact-batch-chat",
+        authorization_statement=(
+            "User authorized only batch 1 of this fresh isolated series; no later batch or scoring."
+        ),
+    )
+    grant = json.loads(grant_path.read_text())
+    scope = validate_chat_authorization_record(
+        grant, manifest=prepared["manifest"], batch_index=1,
+    )
+    assert scope["approved_batch_indices"] == [1]
+    assert scope["approved_arm_ids"] == prepared["manifest"]["dispatch_plan"]["batches"][0]["arm_ids"]
+    assert len(scope["approved_arm_ids"]) == 3
+    assert len(scope["remaining_not_authorized_arm_ids"]) == 21
+
+    for batch_index in (2, 3, 4):
+        with pytest.raises(SeriesAdmissionError, match="does not authorize this batch"):
+            validate_chat_authorization_record(
+                grant, manifest=prepared["manifest"], batch_index=batch_index,
+            )
+    for forbidden in ([1, 2], [1, 2, 3, 4], [5], [True]):
+        tampered = dict(grant, approved_batch_indices=forbidden,
+                        only_authorized_batch_indices=forbidden)
+        with pytest.raises(SeriesAdmissionError, match="limited to exact batch 1"):
+            validate_chat_authorization_record(tampered, manifest=prepared["manifest"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
 def test_chat_continuation_authorizes_exactly_batch_four_and_preserves_prior_authorization(prepared):
     grant_path = _chat_grant(
         prepared, batch_indices=(4,), authorization_task_id="task-current-user-chat",
@@ -534,7 +564,7 @@ def test_chat_continuation_authorizes_exactly_batch_four_and_preserves_prior_aut
     for forbidden in ([4, 5], [4, 5, 6], [7], [8], [True]):
         tampered = dict(grant, approved_batch_indices=forbidden,
                         only_authorized_batch_indices=forbidden)
-        with pytest.raises(SeriesAdmissionError, match="limited to batches 1-3 or exact batch 4"):
+        with pytest.raises(SeriesAdmissionError, match="limited to exact batch 1"):
             validate_chat_authorization_record(tampered, manifest=prepared["manifest"])
     prior_scope_removed = dict(grant)
     prior_scope_removed.pop("previously_authorized_batch_indices")
@@ -543,7 +573,7 @@ def test_chat_continuation_authorizes_exactly_batch_four_and_preserves_prior_aut
         validate_chat_authorization_record(prior_scope_removed, manifest=prepared["manifest"])
     bool_expansion = dict(grant, approved_batch_indices=[1, 2, 3],
                           only_authorized_batch_indices=[True, 2, 3])
-    with pytest.raises(SeriesAdmissionError, match="limited to batches 1-3 or exact batch 4"):
+    with pytest.raises(SeriesAdmissionError, match="limited to exact batch 1"):
         validate_chat_authorization_record(bool_expansion, manifest=prepared["manifest"])
 
 
@@ -659,7 +689,7 @@ def test_chat_grant_tamper_and_scope_expansion_are_rejected(prepared):
         "scoring_barrier": "all_24_terminal_and_globally_frozen",
     })
     grant_path.write_text(json.dumps(grant, sort_keys=True, separators=(",", ":")) + "\n")
-    with pytest.raises(SeriesAdmissionError, match="limited to batches 1-3 or exact batch 4"):
+    with pytest.raises(SeriesAdmissionError, match="limited to exact batch 1"):
         create_chat_owner_confirmation(
             manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
             candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
