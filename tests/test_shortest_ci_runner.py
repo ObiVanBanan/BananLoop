@@ -184,6 +184,78 @@ def test_shortest_ci_host_aggregation_deadline_rejects_late_result(monkeypatch):
     assert time.monotonic() - started < 2.5
 
 
+def test_shortest_ci_eof_with_live_process_obeys_each_phase_deadline(monkeypatch):
+    import os
+    import sys
+    import time
+    import pytest
+    import benchmarks.autoresearchexam.public_shortest_ci_dev as evaluator
+    from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
+
+    if os.name != "posix":
+        pytest.skip("isolated process-group cleanup is exercised on the pinned Linux host")
+    monkeypatch.setattr(evaluator, "REPLICATION_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(evaluator, "AGGREGATION_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda *_args: {"container_absent": True},
+    )
+    scenarios = [
+        ("startup", "startup phase timed out", 5, 0.2,
+         "import os,time; os.close(1); os.close(2); time.sleep(10)"),
+        ("replication", "replication phase timed out", 5, 2, (
+            "import os,time; print('PUBLIC_SHORTEST_CI_STARTED',flush=True); "
+            "os.close(1); os.close(2); time.sleep(10)"
+        )),
+        ("aggregation", "aggregation phase timed out", 5, 2, (
+            "import os,time; print('PUBLIC_SHORTEST_CI_STARTED',flush=True); "
+            "[print('PUBLIC_SHORTEST_CI_CASE_COMPLETE='+str(i),flush=True) for i in range(1,769)]; "
+            "os.close(1); os.close(2); time.sleep(10)"
+        )),
+        ("overall", "container timed out", 0.2, 2,
+         "import os,time; os.close(1); os.close(2); time.sleep(10)"),
+    ]
+    for phase, expected_timeout, execution_seconds, startup_seconds, code in scenarios:
+        started = time.monotonic()
+        with pytest.raises(PublicDevkitTimeoutError, match=expected_timeout) as caught:
+            _run_shortest_ci_container(
+                [sys.executable, "-c", code], docker_binary="docker",
+                container_name=f"eof-hang-{phase}",
+                execution_deadline=started + execution_seconds,
+                startup_deadline=started + startup_seconds,
+                startup_marker="PUBLIC_SHORTEST_CI_STARTED",
+            )
+        assert caught.value.cleanup_receipt["status"] == "VERIFIED_STOPPED"
+        assert time.monotonic() - started < 2.5
+
+
+def test_shortest_ci_eof_after_full_protocol_and_successful_exit_returns_output(monkeypatch):
+    import os
+    import sys
+    import time
+    import pytest
+
+    if os.name != "posix":
+        pytest.skip("isolated process-group cleanup is exercised on the pinned Linux host")
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda *_args: {"container_absent": True},
+    )
+    started = time.monotonic()
+    code = (
+        "print('PUBLIC_SHORTEST_CI_STARTED',flush=True); "
+        "[print('PUBLIC_SHORTEST_CI_CASE_COMPLETE='+str(i),flush=True) for i in range(1,769)]; "
+        "print('PUBLIC_SHORTEST_CI_RESULT=ok',flush=True)"
+    )
+    result = _run_shortest_ci_container(
+        [sys.executable, "-c", code], docker_binary="docker", container_name="eof-success",
+        execution_deadline=started + 5, startup_deadline=started + 2,
+        startup_marker="PUBLIC_SHORTEST_CI_STARTED",
+    )
+    assert result.endswith("PUBLIC_SHORTEST_CI_RESULT=ok\n")
+    assert time.monotonic() - started < 2.5
+
+
 def test_shortest_ci_fixture_pins_task_toml_and_public_docker_inputs():
     import hashlib
 

@@ -49,6 +49,14 @@
     "public_dev_image": "bananloop-are-shortest-ci-public-dev:1.1.0",
     "public_dev_image_id": "sha256:926252b1f9c047d96fac104aebbcd9128739d23c22a7bb3a7de9ddb1f9682fe7"
   },
+  "fixture_pins_verified": {
+    "evaluator_bundle_sha256": "12e490983982c30fb0e3fe53caaaf3665680c686b0a2259bb137da21951751bd",
+    "fixture_content_sha256": "ff0baba06321f3cc9df1da68ea60528308b19d24f192b52a0c073feddffc43cf",
+    "image_id": "sha256:926252b1f9c047d96fac104aebbcd9128739d23c22a7bb3a7de9ddb1f9682fe7",
+    "mcp_contract_sha256": "5ec441bc0090607ee87a42e53350545c9ce8013b9a414f32be9b9844afb426fb",
+    "method": "Validated external fresh fixture with EvaluatorFixtureV1.load, recomputed canonical fixture and bundle SHA256, and checked validation case contract_sha256.",
+    "timeout_budget": "startup 60 + 768*4 + aggregation 30 = 3162; execution cap 3175 + cleanup reserve 25 = 3200; arm admission 3200 + shared cleanup reserve 25 = 3225 <= 3600"
+  },
   "fresh_preflight": {
     "ai_judge_started": false,
     "arm_deadline_seconds": 3600,
@@ -78,24 +86,37 @@
     "series_id": "bl043-isolated-pr154-20261214-bdfd6675",
     "series_state_sha256_unchanged": "15651b928bda48be2f289554f97ed7b78e9030251bf1c05ebb6d8d88e7064e3a"
   },
+  "independent_review_regression": {
+    "evaluator_source_sha256": "4a82af317e428763ee323b0f91f9eb9d53648bafdaa7d8250561d42bb2502747",
+    "finding": "After stdout EOF, process.wait used only execution_deadline and could exceed the active phase deadline when the child remained alive.",
+    "fix": "EOF wait timeout is now min(execution_deadline, active_phase_deadline) minus monotonic now; expiry classifies the earlier overall or phase deadline and goes through the existing verified cleanup path.",
+    "test_file_sha256": "8eae76da201d750f18ac085c2023fdf2e63475f626b40284a98a8335206ba38c",
+    "tests": [
+      "live process closes stdout during startup and times out at startup deadline",
+      "live process closes stdout after startup marker and times out at replication deadline",
+      "live process closes stdout after all 768 markers and times out at aggregation deadline",
+      "earlier overall execution deadline takes precedence over a later phase deadline",
+      "full protocol markers plus successful normal EOF still return output"
+    ]
+  },
   "schema": "bananloop-shortest-ci-bounded-timeout-evidence-v1",
   "scope": "offline protocol implementation and preflight only; no model, benchmark arm, Harbor evaluation, scoring, or provider call",
   "source_hashes": {
     "benchmarks/autoresearchexam/build_shortest_ci_fixture.py": "f2897f7936b0816a479a3b0337d888c49c5a38aefc171f30b3703a08af4695f6",
     "benchmarks/autoresearchexam/public_devkit.py": "8d933e805ff88abc98685681d76ffddb182e80bb6ac55dae6da52eb6cae9c011",
-    "benchmarks/autoresearchexam/public_shortest_ci_dev.py": "3bd3a4f02f6330e8c8c15163a80c611a194782c9885996a131441787a951742c",
+    "benchmarks/autoresearchexam/public_shortest_ci_dev.py": "4a82af317e428763ee323b0f91f9eb9d53648bafdaa7d8250561d42bb2502747",
     "benchmarks/autoresearchexam/shortest_ci_runner.py": "8b97874252e95c7eca2cb3c4f39d42bdf1b303a9d00d96f8bf232f1ae6df468c",
     "tests/test_are_public_devkit.py": "d06b5e3b44e2e925941b55fbb9fd91f769d7af8252a67c0a05a589a04ce38481",
-    "tests/test_shortest_ci_runner.py": "7d2ae5f7901398a86193ce2f1193ca2d55e02e381a470b9d14afdce00ad5b964"
+    "tests/test_shortest_ci_runner.py": "8eae76da201d750f18ac085c2023fdf2e63475f626b40284a98a8335206ba38c"
   },
   "status": "CONDITIONAL_PROTOCOL_BOUND",
   "verification": {
     "chatgpt_consultation": "Discussed in the existing Orca ChatGPT chat; advice agreed the wall-time claim must be conditional and called out Popen, per-case watchdog classification, cumulative deadline, cleanup uncertainty, late scores, and hash-bound admission as review points.",
     "docker_daemon": "Docker 29.8.2",
     "docker_image_inspection": "matched pinned image ID",
-    "local_ruff": "passed",
+    "local_ruff": "passed after EOF regression fix",
     "matching_evaluator_or_benchmark_processes_after_preflight": 0,
-    "offline_tests": "passed: test_shortest_ci_runner.py, test_are_public_devkit.py, test_are_optimization_runner.py, and test_are_public_fixture_builder.py::test_are_public_fixture_builder_pins_public_runtime_and_omits_private_sidecar",
+    "offline_tests": "passed: tests/test_shortest_ci_runner.py, tests/test_are_public_devkit.py, tests/test_are_optimization_runner.py, and tests/test_are_public_fixture_builder.py::test_are_public_fixture_builder_pins_public_runtime_and_omits_private_sidecar, including EOF hang regression on POSIX",
     "review_material_budget_regression": {
       "correction": "moved startup and progress supervision into shortest-specific source; reduced shared public_devkit source delta to 17 bytes; the exact size-limit regression test passes locally",
       "failed_test": "tests/test_are_public_fixture_builder.py::test_are_public_fixture_builder_pins_public_runtime_and_omits_private_sidecar",

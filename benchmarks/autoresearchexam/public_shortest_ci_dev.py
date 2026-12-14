@@ -234,6 +234,16 @@ def _run_shortest_ci_container(
     phase_deadline = startup_deadline
     pending = bytearray()
     timeout_observed = False
+
+    def timeout_message() -> str:
+        if execution_deadline <= phase_deadline:
+            return "public shortest-CI container timed out"
+        if not startup_seen:
+            return "public shortest-CI startup phase timed out"
+        if case_count < MAX_REPLICATIONS:
+            return "public shortest-CI replication phase timed out"
+        return "public shortest-CI aggregation phase timed out"
+
     try:
         fd = process.stdout.fileno()
         while True:
@@ -242,16 +252,22 @@ def _run_shortest_ci_container(
             remaining = deadline - now
             if remaining <= 0:
                 timeout_observed = True
-                message = ("public shortest-CI startup phase timed out" if not startup_seen
-                           else "public shortest-CI replication phase timed out"
-                           if case_count < MAX_REPLICATIONS
-                           else "public shortest-CI aggregation phase timed out")
-                raise PublicDevkitTimeoutError(message)
+                raise PublicDevkitTimeoutError(timeout_message())
             readable, _, _ = select.select([fd], [], [], min(remaining, 0.25))
             if not readable:
                 continue
             chunk = os.read(fd, min(65536, MAX_CONTAINER_STDOUT_BYTES + 1 - len(output)))
             if not chunk:
+                # EOF only closes the output stream; the Docker CLI or another
+                # child may still be alive. Bound that wait by the active phase
+                # as well as the overall execution cap.
+                if process.poll() is None:
+                    remaining = min(execution_deadline, phase_deadline) - time.monotonic()
+                    try:
+                        process.wait(timeout=max(0.0, remaining))
+                    except subprocess.TimeoutExpired:
+                        timeout_observed = True
+                        raise PublicDevkitTimeoutError(timeout_message()) from None
                 break
             output.extend(chunk)
             if len(output) > MAX_CONTAINER_STDOUT_BYTES:
