@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,13 +37,48 @@ DEFAULT_REPLICATIONS_PER_SETTING = 32
 EXPECTED_SETTINGS = 24
 ALPHA = 0.10
 PER_CALL_TIMEOUT_SECONDS = 2.0
+STARTUP_BUDGET_SECONDS = 60
+REPLICATION_BUDGET_SECONDS = 4
+AGGREGATION_BUDGET_SECONDS = 30
+PROTOCOL_TIMEOUT_SECONDS = 3200
+CLEANUP_RESERVE_SECONDS = 25
+EVALUATOR_EXECUTION_BUDGET_SECONDS = PROTOCOL_TIMEOUT_SECONDS - CLEANUP_RESERVE_SECONDS
+MAX_REPLICATIONS = EXPECTED_SETTINGS * DEFAULT_REPLICATIONS_PER_SETTING
+BOUNDED_WORK_SECONDS = (STARTUP_BUDGET_SECONDS
+                        + MAX_REPLICATIONS * REPLICATION_BUDGET_SECONDS
+                        + AGGREGATION_BUDGET_SECONDS)
 MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 RESULT_PREFIX = "PUBLIC_SHORTEST_CI_RESULT="
+STARTED_PREFIX = "PUBLIC_SHORTEST_CI_STARTED"
 
 
 class PublicShortestCIError(RuntimeError):
     """The public shortest-CI DEV evaluator could not return a valid score."""
+
+
+class PublicShortestCIPhaseTimeout(PublicShortestCIError):
+    """A bounded trusted-evaluator phase exceeded its protocol allowance."""
+
+
+@contextlib.contextmanager
+def _phase_budget(name: str, seconds: int):
+    """Fail closed when a trusted phase stalls; supported by the pinned Linux image."""
+    if not hasattr(signal, "setitimer"):
+        raise PublicShortestCIError("pinned evaluator platform lacks phase watchdog support")
+    previous_handler = signal.getsignal(signal.SIGALRM)
+    previous_timer = signal.getitimer(signal.ITIMER_REAL)
+
+    def expired(_signum: int, _frame: Any) -> None:
+        raise PublicShortestCIPhaseTimeout(f"public shortest-CI {name} phase timed out")
+
+    signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+        signal.signal(signal.SIGALRM, previous_handler)
 
 
 def _candidate_interval(result: subprocess.CompletedProcess[bytes], k: int) -> tuple[float, float] | None:
@@ -184,67 +220,71 @@ def evaluate_public_panel(
         raise PublicShortestCIError("candidate interval module is missing or unsafe")
     if candidate_path.stat().st_size > MAX_CANDIDATE_BYTES:
         raise PublicShortestCIError("candidate interval module exceeds its file-size limit")
-    panel, generator = _verify_public_inputs(app_root)
-    try:
-        import numpy as np
-    except ImportError:
-        raise PublicShortestCIError("numpy is required by the public task image") from None
+    with _phase_budget("startup", STARTUP_BUDGET_SECONDS):
+        panel, generator = _verify_public_inputs(app_root)
+        try:
+            import numpy as np
+        except ImportError:
+            raise PublicShortestCIError("numpy is required by the public task image") from None
 
-    root = Path(tempfile.gettempdir())
-    request_path = root / ("bananloop-shortest-ci-request-" + uuid4().hex + ".npz")
-    score_sum = 0.0
+        root = Path(tempfile.gettempdir())
+        request_path = root / ("bananloop-shortest-ci-request-" + uuid4().hex + ".npz")
+    sys.stdout.write(STARTED_PREFIX + "\n")
+    sys.stdout.flush()
     total_replications = 0
     try:
         with request_path.open("xb") as request_stream:
             request_path.chmod(0o600)
             request_stream.close()
-        setting_scores: list[float] = []
+        setting_results: list[tuple[int, list[float]]] = []
         for setting_index, entry in enumerate(panel["settings"]):
             spec = entry["spec"]
             covered = 0
             relative_lengths: list[float] = []
             for repetition in range(replications_per_setting):
-                seed_seq = np.random.SeedSequence(
-                    [ROOT_SEED, int(entry["draw"]), setting_index, repetition],
-                )
-                theta_seq, data_seq, candidate_seq = seed_seq.spawn(3)
-                theta = float(generator.theta_for(spec, np.random.default_rng(theta_seq)))
-                Z, Y = generator.draw_replication(spec, theta, np.random.default_rng(data_seq))
-                k = int(spec["k"])
-                with request_path.open("wb") as stream:
-                    np.savez(stream, Z=Z, Y=Y, k=np.asarray(k, dtype=np.int64))
-                candidate_seed = int(candidate_seq.generate_state(1, dtype=np.uint64)[0])
-                try:
-                    result = subprocess.run(
-                        [sys.executable, "-I", str(Path(__file__).resolve()),
-                         "--candidate-worker", str(candidate_path), str(request_path),
-                         str(candidate_seed)],
-                        stdin=subprocess.DEVNULL, capture_output=True, timeout=PER_CALL_TIMEOUT_SECONDS,
-                        check=False,
+                with _phase_budget("replication", REPLICATION_BUDGET_SECONDS):
+                    seed_seq = np.random.SeedSequence(
+                        [ROOT_SEED, int(entry["draw"]), setting_index, repetition],
                     )
-                except subprocess.TimeoutExpired:
-                    result = None
-                except OSError:
-                    raise PublicShortestCIError("could not start isolated public shortest-CI candidate worker") from None
-                interval = None if result is None else _candidate_interval(result, k)
-                if interval is None:
-                    # Task contract: a raised, invalid, or timed-out candidate call
-                    # is a non-covering interval of length k. This contributes
-                    # width 1.0 and no coverage, but does not abort the panel.
-                    relative_lengths.append(1.0)
+                    theta_seq, data_seq, candidate_seq = seed_seq.spawn(3)
+                    theta = float(generator.theta_for(spec, np.random.default_rng(theta_seq)))
+                    Z, Y = generator.draw_replication(spec, theta, np.random.default_rng(data_seq))
+                    k = int(spec["k"])
+                    with request_path.open("wb") as stream:
+                        np.savez(stream, Z=Z, Y=Y, k=np.asarray(k, dtype=np.int64))
+                    candidate_seed = int(candidate_seq.generate_state(1, dtype=np.uint64)[0])
+                    try:
+                        result = subprocess.run(
+                            [sys.executable, "-I", str(Path(__file__).resolve()),
+                             "--candidate-worker", str(candidate_path), str(request_path),
+                             str(candidate_seed)],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=PER_CALL_TIMEOUT_SECONDS,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired:
+                        result = None
+                    except OSError:
+                        raise PublicShortestCIError("could not start isolated public shortest-CI candidate worker") from None
+                    interval = None if result is None else _candidate_interval(result, k)
+                    if interval is None:
+                        # Task contract: a raised, invalid, or timed-out candidate call
+                        # is a non-covering interval of length k. This contributes
+                        # width 1.0 and no coverage, but does not abort the panel.
+                        relative_lengths.append(1.0)
+                        total_replications += 1
+                        continue
+                    lo, hi = interval
+                    covered += int(lo <= theta <= hi)
+                    relative_lengths.append((hi - lo) / k)
                     total_replications += 1
-                    continue
-                lo, hi = interval
-                covered += int(lo <= theta <= hi)
-                relative_lengths.append((hi - lo) / k)
-                total_replications += 1
-            coverage = covered / replications_per_setting
-            setting_score = (
-                sum(relative_lengths) / replications_per_setting if coverage >= 0.88 else 1.0
-            )
-            score_sum += setting_score
-            setting_scores.append(setting_score)
-        metric = score_sum / len(setting_scores)
+            setting_results.append((covered, relative_lengths))
+        with _phase_budget("aggregation", AGGREGATION_BUDGET_SECONDS):
+            setting_scores = [
+                (sum(lengths) / replications_per_setting
+                 if covered / replications_per_setting >= 0.88 else 1.0)
+                for covered, lengths in setting_results
+            ]
+            metric = sum(setting_scores) / len(setting_scores)
         if not math.isfinite(metric) or not 0.0 <= metric <= 1.0:
             raise PublicShortestCIError("public shortest-CI aggregate metric is invalid")
         return {
@@ -277,6 +317,7 @@ def run_public_shortest_ci_dev(
     docker_binary: str = "docker",
 ) -> dict[str, Any]:
     """Run the bounded public panel in a networkless, read-only task container."""
+    started = time.monotonic()
     if not isinstance(candidate, bytes) or not candidate or len(candidate) > MAX_CANDIDATE_BYTES:
         raise PublicShortestCIError("candidate interval module is empty or exceeds the file-size limit")
     if (not isinstance(image, str) or not image or any(ch.isspace() for ch in image)
@@ -284,19 +325,22 @@ def run_public_shortest_ci_dev(
         raise PublicShortestCIError("public shortest-CI DEV image pin is malformed")
     if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
         raise PublicShortestCIError("public shortest-CI DEV timeout must be between 1 and 3600 seconds")
+    execution_deadline = started + min(timeout_seconds, EVALUATOR_EXECUTION_BUDGET_SECONDS)
+    startup_deadline = min(started + STARTUP_BUDGET_SECONDS, execution_deadline)
     try:
-        started = time.monotonic()
+        inspect_remaining = startup_deadline - time.monotonic()
+        if inspect_remaining <= 0:
+            raise PublicShortestCIError("public shortest-CI startup budget expired before image verification")
         inspected = subprocess.run(
             [docker_binary, "image", "inspect", "--format", "{{.Id}}", image],
-            capture_output=True, text=True, timeout=min(20, timeout_seconds), check=False,
+            capture_output=True, text=True, timeout=min(20, inspect_remaining), check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         raise PublicShortestCIError("could not inspect pinned public shortest-CI image") from None
     if inspected.returncode != 0 or inspected.stdout.strip() != expected_image_id:
         raise PublicShortestCIError("public shortest-CI image ID differs from its frozen pin")
-    remaining = int(timeout_seconds - (time.monotonic() - started))
-    if remaining < 1:
-        raise PublicShortestCIError("public shortest-CI DEV budget expired during image verification")
+    if time.monotonic() >= startup_deadline or time.monotonic() >= execution_deadline:
+        raise PublicShortestCIError("public shortest-CI budget expired during image verification")
 
     # Reuse the shared bounded Docker process supervisor, without changing or
     # broadening the shared Harbor bridge.
@@ -329,7 +373,9 @@ def run_public_shortest_ci_dev(
             try:
                 stdout = _run_bounded_container(
                     argv, docker_binary=docker_binary, container_name=container_name,
-                    timeout_seconds=remaining,
+                    execution_deadline=execution_deadline,
+                    startup_deadline=startup_deadline,
+                    startup_marker=STARTED_PREFIX,
                 )
             except PublicDevkitError:
                 raise PublicShortestCIError("public shortest-CI DEV container failed or timed out") from None

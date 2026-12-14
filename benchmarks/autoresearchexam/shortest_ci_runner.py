@@ -19,12 +19,19 @@ from bananloop.trusted_evaluator import (
 from .optimization_runner import AREPublicEvaluatorRunner, DEV_CLEANUP_RESERVE_SECONDS
 from .public_mcp_contract import validate_public_mcp_contract
 from .public_shortest_ci_dev import (
+    AGGREGATION_BUDGET_SECONDS,
+    BOUNDED_WORK_SECONDS,
+    CLEANUP_RESERVE_SECONDS,
+    EVALUATOR_EXECUTION_BUDGET_SECONDS,
     DEFAULT_REPLICATIONS_PER_SETTING,
     DEV_PANEL_SHA256,
     EXPECTED_SETTINGS,
     INSTRUCTION_SHA256,
     PANEL_SOURCE_SHA256,
     ROOT_SEED,
+    PROTOCOL_TIMEOUT_SECONDS,
+    REPLICATION_BUDGET_SECONDS,
+    STARTUP_BUDGET_SECONDS,
     TASK_ID,
     TASK_SHA256,
     TASK_VERSION,
@@ -33,18 +40,16 @@ from .public_shortest_ci_dev import (
 
 def require_shortest_ci_full_panel_budget(*, available_seconds: int,
                                           evaluator_timeout_seconds: int) -> None:
-    """Reject budgets at or below the call-time floor, excluding setup overhead.
-
-    The pinned backend bounds each candidate subprocess at two seconds, but does
-    not define a finite upper bound for process startup, panel generation, or
-    aggregate work. Passing this floor check therefore does not prove a safe
-    completion margin; callers must not claim that it does.
-    """
-    required = EXPECTED_SETTINGS * DEFAULT_REPLICATIONS_PER_SETTING * 2
-    if available_seconds <= required or evaluator_timeout_seconds <= required:
+    """Require the hash-pinned finite phase budget plus verified-cleanup reserve."""
+    required = PROTOCOL_TIMEOUT_SECONDS + CLEANUP_RESERVE_SECONDS
+    if (available_seconds < required
+            or evaluator_timeout_seconds != PROTOCOL_TIMEOUT_SECONDS
+            or BOUNDED_WORK_SECONDS > EVALUATOR_EXECUTION_BUDGET_SECONDS):
         raise TrustedEvaluatorError(
-            "shortest-CI full DEV panel call-time floor is "
-            f"{required} seconds before unbounded backend overhead"
+            "shortest-CI bounded protocol requires exactly "
+            f"{PROTOCOL_TIMEOUT_SECONDS}s callback envelope including "
+            f"{CLEANUP_RESERVE_SECONDS}s cleanup; "
+            f"phase work bound is {BOUNDED_WORK_SECONDS}s"
         )
 
 
@@ -155,6 +160,16 @@ class AREPublicShortestCIEvaluatorRunner(AREPublicEvaluatorRunner):
                 "replications_per_setting": DEFAULT_REPLICATIONS_PER_SETTING,
                 "root_seed": ROOT_SEED,
                 "panel_count": EXPECTED_SETTINGS,
+                "execution_budget": {
+                    "startup_seconds": STARTUP_BUDGET_SECONDS,
+                    "replication_seconds": REPLICATION_BUDGET_SECONDS,
+                    "replication_count": EXPECTED_SETTINGS * DEFAULT_REPLICATIONS_PER_SETTING,
+                    "aggregation_seconds": AGGREGATION_BUDGET_SECONDS,
+                    "bounded_work_seconds": BOUNDED_WORK_SECONDS,
+                    "protocol_timeout_seconds": PROTOCOL_TIMEOUT_SECONDS,
+                    "evaluator_execution_budget_seconds": EVALUATOR_EXECUTION_BUDGET_SECONDS,
+                    "cleanup_reserve_seconds": CLEANUP_RESERVE_SECONDS,
+                },
             }
         elif tier == "validation":
             value = {
@@ -296,6 +311,14 @@ class AREPublicShortestCIEvaluatorRunner(AREPublicEvaluatorRunner):
                         "container_network": "none",
                         "root_filesystem_read_only": True,
                         "candidate_call_timeout_seconds": 2.0,
+                        "startup_budget_seconds": STARTUP_BUDGET_SECONDS,
+                        "replication_budget_seconds": REPLICATION_BUDGET_SECONDS,
+                        "replication_count": EXPECTED_SETTINGS * DEFAULT_REPLICATIONS_PER_SETTING,
+                        "aggregation_budget_seconds": AGGREGATION_BUDGET_SECONDS,
+                        "bounded_work_seconds": BOUNDED_WORK_SECONDS,
+                        "protocol_timeout_seconds": PROTOCOL_TIMEOUT_SECONDS,
+                        "evaluator_execution_budget_seconds": EVALUATOR_EXECUTION_BUDGET_SECONDS,
+                        "cleanup_reserve_seconds": CLEANUP_RESERVE_SECONDS,
                         "mounted_candidate_path": self.public_output_path,
                     },
                     "public_dev_metric_semantics": {

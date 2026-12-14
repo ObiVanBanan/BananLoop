@@ -146,11 +146,21 @@ def run_public_devkit(
 def _run_bounded_container(
     argv: list[str], *, docker_binary: str, container_name: str,
     timeout_seconds: int | None = None, execution_deadline: float | None = None,
+    startup_deadline: float | None = None, startup_marker: str | None = None,
     raise_on_nonzero: bool = False,
 ) -> str | None:
     """Read bounded Docker output, optionally honoring an owner's absolute deadline."""
     if (execution_deadline is None) == (timeout_seconds is None):
         raise ValueError("provide exactly one of timeout_seconds or execution_deadline")
+    if (startup_deadline is None) != (startup_marker is None):
+        raise ValueError("startup_deadline and startup_marker must be provided together")
+    if startup_deadline is not None:
+        if (execution_deadline is None or not isinstance(startup_deadline, (int, float))
+                or isinstance(startup_deadline, bool) or not math.isfinite(startup_deadline)
+                or startup_deadline > execution_deadline or not startup_marker):
+            raise ValueError("startup deadline must be finite, bounded by execution, with a marker")
+        if startup_deadline <= time.monotonic():
+            raise PublicDevkitDispatchExpired("public DEV startup deadline expired before Docker dispatch")
     if execution_deadline is not None:
         if (isinstance(execution_deadline, bool)
                 or not isinstance(execution_deadline, (int, float))
@@ -176,12 +186,18 @@ def _run_bounded_container(
                 else time.monotonic() + timeout_seconds)
     fd = process.stdout.fileno()
     nonzero_exit = False
+    startup_seen = startup_marker is None
     try:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise PublicDevkitTimeoutError()
-            readable, _, _ = select.select([fd], [], [], min(remaining, 0.25))
+            phase_remaining = remaining
+            if not startup_seen:
+                phase_remaining = min(phase_remaining, float(startup_deadline) - time.monotonic())
+                if phase_remaining <= 0:
+                    raise PublicDevkitTimeoutError("public DEV startup phase timed out")
+            readable, _, _ = select.select([fd], [], [], min(phase_remaining, 0.25))
             if readable:
                 chunk = os.read(fd, min(65536, _MAX_STDOUT_BYTES + 1 - len(output)))
                 if not chunk:
@@ -189,9 +205,13 @@ def _run_bounded_container(
                 output.extend(chunk)
                 if len(output) > _MAX_STDOUT_BYTES:
                     raise PublicDevkitError("public ARE DEV output exceeded its limit")
+                if not startup_seen and startup_marker.encode("utf-8") in output:
+                    startup_seen = True
             elif process.poll() is not None:
                 # Keep draining until EOF after the CLI has exited.
                 continue
+        if not startup_seen:
+            raise PublicDevkitTimeoutError("public DEV exited without its startup marker")
         try:
             wait_remaining = deadline - time.monotonic()
             if wait_remaining <= 0:
@@ -272,17 +292,18 @@ def _run_bounded_container(
 
 
 def _stop_container(docker_binary: str, container_name: str) -> dict[str, Any]:
-    """Stop/remove the named container and verify it is absent."""
-    for args in (("kill", container_name), ("rm", "-f", container_name)):
-        try:
-            subprocess.run(
-                [docker_binary, *args], stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=10, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            raise PublicDevkitCleanupError(
-                "public DEV container stop/remove command did not finish",
-            ) from None
+    """Force-remove and verify the named container within a 15-second bound."""
+    # `docker rm -f` already stops a running container; a preceding `kill`
+    # needlessly doubled the worst-case cleanup time beyond the 25s reserve.
+    try:
+        subprocess.run(
+            [docker_binary, "rm", "-f", container_name], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise PublicDevkitCleanupError(
+            "public DEV container stop/remove command did not finish",
+        ) from None
     try:
         inspected = subprocess.run(
             [docker_binary, "ps", "-aq", "--filter", f"name=^/{container_name}$"],

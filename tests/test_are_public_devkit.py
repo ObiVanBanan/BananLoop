@@ -13,6 +13,46 @@ from benchmarks.autoresearchexam.public_devkit import (
     run_public_devkit,
 )
 from benchmarks.autoresearchexam.public_devkit import _run_bounded_container
+from benchmarks.autoresearchexam.public_devkit import _stop_container
+
+
+def test_container_cleanup_uses_one_bounded_force_remove_then_absence_check(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if argv[1:3] == ["ps", "-aq"]:
+            return type("Result", (), {"returncode": 0, "stdout": ""})()
+        return type("Result", (), {"returncode": 0, "stdout": ""})()
+
+    monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit.subprocess.run", fake_run)
+    assert _stop_container("docker", "ci-test") == {"container_absent": True}
+    assert [call[0][1:] for call in calls] == [
+        ["rm", "-f", "ci-test"],
+        ["ps", "-aq", "--filter", "name=^/ci-test$"],
+    ]
+    assert [call[1]["timeout"] for call in calls] == [10, 5]
+
+
+def test_container_startup_marker_deadline_kills_a_stalled_evaluator(monkeypatch):
+    import time
+
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda *_args: {"container_absent": True},
+    )
+    with pytest.raises(PublicDevkitTimeoutError, match="startup phase timed out") as caught:
+        _run_bounded_container(
+            [sys.executable, "-c", "import time; time.sleep(10)"],
+            docker_binary="docker", container_name="stalled-ci",
+            execution_deadline=time.monotonic() + 5,
+            startup_deadline=time.monotonic() + 0.2,
+            startup_marker="PUBLIC_SHORTEST_CI_STARTED",
+        )
+    assert caught.value.cleanup_receipt == {
+        "status": "VERIFIED_STOPPED", "container_absent": True,
+        "evaluator_process_group_absent": True, "candidate_mount_readonly": True,
+    }
 
 
 def test_public_devkit_checks_image_pin_and_returns_only_frozen_aggregate(tmp_path, monkeypatch):

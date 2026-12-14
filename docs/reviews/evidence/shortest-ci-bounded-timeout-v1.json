@@ -1,0 +1,100 @@
+{
+  "benchmark_conditions_preserved": {
+    "candidate_call_timeout_seconds": 2.0,
+    "candidate_calls": 768,
+    "dev_panel_sha256": "584b0d154d072140ad893f53487287d9e75bdfe4861846d5e6f1587f6178d2a9",
+    "fresh_process_per_candidate_call": true,
+    "instruction_sha256": "be11f61a026312478f96b11af65a2872d7108682970b6a1d686fdf7996739726",
+    "metric": "mean relative interval length; MINIMIZE; setting score is 1.0 below 0.88 sampled coverage",
+    "panel_source_sha256": "9632aaea88db6983db037cbf546b8d79983b757fc68d6d9760a210c264a6297c",
+    "replications_per_setting": 32,
+    "root_seed": 20261113,
+    "settings": 24,
+    "task_id": "shortest-valid-ci-l2-ece",
+    "task_sha256": "5c6344e36db8db95f7a89aca961ba14de65874b27ca61de299ac4e2f54530ba3",
+    "task_version": "1.1.0"
+  },
+  "conditionality": "These are enforced monotonic-clock watchdog budgets under a responsive host scheduler and system calls. A universal hard real-time guarantee is impossible here: Python process creation, Docker daemon/kernel system calls, and arbitrary host scheduling stalls are not preemptible with a portable finite wall-clock guarantee. The global watchdog detects overrun when control returns; it does not convert an unresponsive kernel into a mathematical bound.",
+  "execution_profile": {
+    "aggregation_deadline_seconds": 30,
+    "arithmetic": {
+      "arm_admission_at_fresh_start": "3200 + shared 25-second cleanup reserve = 3225 <= 3600 (375 seconds remaining)",
+      "bounded_work": "60 + 768*4 + 30 = 3162",
+      "execution_cap_plus_cleanup_reserve": "3175 + 25 = 3200",
+      "work_fits_execution_cap": "3162 <= 3175 (13 seconds margin)"
+    },
+    "bounded_phase_work_seconds": 3162,
+    "cleanup_components_seconds": {
+      "docker_absence_verification_timeout": 5,
+      "docker_rm_force_timeout": 10,
+      "local_process_group_absence_poll": 0.5,
+      "local_process_group_kill_reap_wait": 1,
+      "local_process_group_term_wait": 0.2,
+      "maximum_sum": 16.7
+    },
+    "cleanup_reserve_seconds": 25,
+    "evaluator_execution_cap_seconds": 3175,
+    "overrun_behavior": "trusted startup, replication, aggregate, or overall deadline expiry raises an evaluator failure without a numeric score; unverified cleanup is UNKNOWN; no automatic replay",
+    "per_replication_deadline_seconds": 4,
+    "protocol_callback_envelope_seconds": 3200,
+    "replication_count": 768,
+    "startup_deadline_seconds": 60,
+    "task_candidate_timeout_behavior": "the existing 2-second task timeout remains a non-covering candidate response under the task metric; the new 4-second replication watchdog instead fails the whole evaluator scorelessly"
+  },
+  "fixture_pins": {
+    "evaluator_bundle_sha256": "f8f2b7a6422ddb159f9daa3f1edd43edc58b94a38231cee8dfecdb06a198dbd5",
+    "fixture_content_sha256": "06b54b2df91b31fb647063b9360b8cd07bbbf5140e97492a54cbe2a1190c19d3",
+    "mcp_contract_sha256": "5ec441bc0090607ee87a42e53350545c9ce8013b9a414f32be9b9844afb426fb",
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-isolated-pr154-20261214-bdfd6675/diagnostics/bounded-timeout-v1/runtime/fixtures/shortest-valid-ci-l2-ece.budget-v5.fixture.json",
+    "public_dev_image": "bananloop-are-shortest-ci-public-dev:1.1.0",
+    "public_dev_image_id": "sha256:926252b1f9c047d96fac104aebbcd9128739d23c22a7bb3a7de9ddb1f9682fe7"
+  },
+  "fresh_preflight": {
+    "ai_judge_started": false,
+    "arm_deadline_seconds": 3600,
+    "blockers": [],
+    "harbor_started": false,
+    "live_models_started": false,
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-isolated-pr154-20261214-bdfd6675/diagnostics/bounded-timeout-v1/preflight-final.json",
+    "sha256": "04d3e7bd22979d6d02dc9acab7ed6d12d1a6ce6271054ecc527248dbc7907a10",
+    "status": "READY_NON_RPDI_DIAGNOSTIC"
+  },
+  "generated_utc_date": "2026-12-14",
+  "historical_series": {
+    "batch_1_dispatch_receipt_sha256": "10f28543d62d09212cca91434c8846f88e52bc592413f8c667b4c8c7b92252ad",
+    "batch_1_states": {
+      "shortest-valid-ci-l2-ece--bananloop_full": "PROTOCOL_REJECTED",
+      "shortest-valid-ci-l2-ece--codex_direct": "COMPLETED",
+      "sketched-newton-cov-estimator--codex_direct": "COMPLETED"
+    },
+    "original_verifier": {
+      "approval_digest": null,
+      "decision": "REJECT",
+      "proposal_digest": "735d3bcc121213f4cbacc596e49019ff7eea6d710aec3138056dd570a6f07a7a",
+      "protocol_digest": "dbd83b1c3526a6680a9bc6e803f5bd16447f0747c93710ba66fb05b593bdbc20",
+      "receipt_digest": "7a48880fe8b7c7704eb4b2c96b88c82e366d97d0460e4cdf5f3a61cd8c41cd89"
+    },
+    "scoring_started": false,
+    "series_id": "bl043-isolated-pr154-20261214-bdfd6675",
+    "series_state_sha256_unchanged": "15651b928bda48be2f289554f97ed7b78e9030251bf1c05ebb6d8d88e7064e3a"
+  },
+  "schema": "bananloop-shortest-ci-bounded-timeout-evidence-v1",
+  "scope": "offline protocol implementation and preflight only; no model, benchmark arm, Harbor evaluation, scoring, or provider call",
+  "source_hashes": {
+    "benchmarks/autoresearchexam/build_shortest_ci_fixture.py": "f2897f7936b0816a479a3b0337d888c49c5a38aefc171f30b3703a08af4695f6",
+    "benchmarks/autoresearchexam/public_devkit.py": "0a064ebfb65906e836e65c0a7522cba235cef25bb2ad38988e011a987e47ad72",
+    "benchmarks/autoresearchexam/public_shortest_ci_dev.py": "46ca6f24fbcd76c3b7fec05623840cf9d7ff04a7effdca03eaf3b344b3a5b32a",
+    "benchmarks/autoresearchexam/shortest_ci_runner.py": "8b97874252e95c7eca2cb3c4f39d42bdf1b303a9d00d96f8bf232f1ae6df468c",
+    "tests/test_are_public_devkit.py": "ae0aedf4664b6b1d4939031c9cc270f635c8836d143c34ef18ab482a4a954ba4",
+    "tests/test_shortest_ci_runner.py": "a3a4b861ae1878c7acf0260526354a1543724be16c26dbcda78a6fe59ca1c82b"
+  },
+  "status": "CONDITIONAL_PROTOCOL_BOUND",
+  "verification": {
+    "chatgpt_consultation": "Discussed in the existing Orca ChatGPT chat; advice agreed the wall-time claim must be conditional and called out Popen, per-case watchdog classification, cumulative deadline, cleanup uncertainty, late scores, and hash-bound admission as review points.",
+    "docker_daemon": "Docker 29.8.2",
+    "docker_image_inspection": "matched pinned image ID",
+    "local_ruff": "passed",
+    "matching_evaluator_or_benchmark_processes_after_preflight": 0,
+    "offline_tests": "passed: tests/test_shortest_ci_runner.py, tests/test_are_public_devkit.py, tests/test_are_optimization_runner.py"
+  }
+}

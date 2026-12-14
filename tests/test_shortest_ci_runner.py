@@ -5,9 +5,18 @@ from benchmarks.autoresearchexam.build_shortest_ci_fixture import (
     _task_file_hashes,
 )
 from benchmarks.autoresearchexam.public_shortest_ci_dev import (
+    AGGREGATION_BUDGET_SECONDS,
+    BOUNDED_WORK_SECONDS,
+    CLEANUP_RESERVE_SECONDS,
+    EVALUATOR_EXECUTION_BUDGET_SECONDS,
+    PROTOCOL_TIMEOUT_SECONDS,
+    REPLICATION_BUDGET_SECONDS,
+    STARTUP_BUDGET_SECONDS,
     EXPECTED_SETTINGS,
     TASK_ID,
     TASK_VERSION,
+    PublicShortestCIPhaseTimeout,
+    _phase_budget,
     _candidate_interval,
 )
 from benchmarks.autoresearchexam.shortest_ci_runner import (
@@ -44,24 +53,51 @@ def test_shortest_ci_protocol_uses_task_raw_lower_is_better_metric():
     assert "higher-is-better" not in validation["measurement"]
 
 
-def test_shortest_ci_full_panel_budget_rejects_600_seconds_and_short_timeouts():
+def test_shortest_ci_full_panel_budget_requires_exact_bounded_protocol():
     import pytest
 
-    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
+    with pytest.raises(TrustedEvaluatorError, match="exactly 3200s callback envelope"):
         require_shortest_ci_full_panel_budget(
-            available_seconds=600, evaluator_timeout_seconds=1799,
+            available_seconds=600, evaluator_timeout_seconds=3200,
         )
-    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
+    with pytest.raises(TrustedEvaluatorError, match="exactly 3200s callback envelope"):
         require_shortest_ci_full_panel_budget(
-            available_seconds=1800, evaluator_timeout_seconds=1200,
+            available_seconds=3225, evaluator_timeout_seconds=3600,
         )
-    with pytest.raises(TrustedEvaluatorError, match="call-time floor is 1536 seconds"):
+    with pytest.raises(TrustedEvaluatorError, match="exactly 3200s callback envelope"):
         require_shortest_ci_full_panel_budget(
-            available_seconds=1536, evaluator_timeout_seconds=1536,
+            available_seconds=3224, evaluator_timeout_seconds=3200,
         )
     require_shortest_ci_full_panel_budget(
-        available_seconds=1537, evaluator_timeout_seconds=1537,
+        available_seconds=3225, evaluator_timeout_seconds=3200,
     )
+    assert BOUNDED_WORK_SECONDS == 3162
+    assert BOUNDED_WORK_SECONDS < PROTOCOL_TIMEOUT_SECONDS
+    assert BOUNDED_WORK_SECONDS <= EVALUATOR_EXECUTION_BUDGET_SECONDS
+    assert EVALUATOR_EXECUTION_BUDGET_SECONDS + CLEANUP_RESERVE_SECONDS == PROTOCOL_TIMEOUT_SECONDS
+    assert PROTOCOL_TIMEOUT_SECONDS + CLEANUP_RESERVE_SECONDS <= 3600
+
+
+def test_shortest_ci_budget_profile_preserves_task_call_and_panel_limits():
+    assert (STARTUP_BUDGET_SECONDS, REPLICATION_BUDGET_SECONDS,
+            AGGREGATION_BUDGET_SECONDS) == (60, 4, 30)
+    assert EXPECTED_SETTINGS * 32 == 768
+    assert REPLICATION_BUDGET_SECONDS >= 2.0
+
+
+def test_shortest_ci_startup_replication_and_aggregation_watchdogs_fail_closed():
+    import pytest
+    import signal
+    import time
+
+    if not hasattr(signal, "setitimer"):
+        pytest.skip("Linux signal watchdog is only available in the pinned evaluator image")
+    for phase in ("startup", "replication", "aggregation"):
+        started = time.monotonic()
+        with pytest.raises(PublicShortestCIPhaseTimeout, match=f"{phase} phase timed out"):
+            with _phase_budget(phase, 1):
+                time.sleep(2)
+        assert time.monotonic() - started < 1.8
 
 
 def test_shortest_ci_fixture_pins_task_toml_and_public_docker_inputs():
