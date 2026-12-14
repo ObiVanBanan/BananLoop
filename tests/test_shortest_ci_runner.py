@@ -16,6 +16,7 @@ from benchmarks.autoresearchexam.public_shortest_ci_dev import (
     TASK_ID,
     TASK_VERSION,
     PublicShortestCIPhaseTimeout,
+    _run_shortest_ci_container,
     _phase_budget,
     _candidate_interval,
 )
@@ -98,6 +99,89 @@ def test_shortest_ci_startup_replication_and_aggregation_watchdogs_fail_closed()
             with _phase_budget(phase, 1):
                 time.sleep(2)
         assert time.monotonic() - started < 1.8
+
+
+def test_shortest_ci_host_startup_deadline_kills_a_stalled_container(monkeypatch):
+    import os
+    import sys
+    import time
+    import pytest
+    from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
+
+    if os.name != "posix":
+        pytest.skip("isolated process-group cleanup is exercised on the pinned Linux host")
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda *_args: {"container_absent": True},
+    )
+    started = time.monotonic()
+    with pytest.raises(PublicDevkitTimeoutError, match="startup phase timed out") as caught:
+        _run_shortest_ci_container(
+            [sys.executable, "-c", "import time; time.sleep(10)"],
+            docker_binary="docker", container_name="stalled-ci",
+            execution_deadline=started + 5,
+            startup_deadline=started + 0.2,
+            startup_marker="PUBLIC_SHORTEST_CI_STARTED",
+        )
+    assert caught.value.cleanup_receipt["status"] == "VERIFIED_STOPPED"
+    assert time.monotonic() - started < 2.5
+
+
+def test_shortest_ci_host_replication_deadline_kills_a_stalled_case(monkeypatch):
+    import os
+    import sys
+    import time
+    import pytest
+    import benchmarks.autoresearchexam.public_shortest_ci_dev as evaluator
+    from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
+
+    if os.name != "posix":
+        pytest.skip("isolated process-group cleanup is exercised on the pinned Linux host")
+    monkeypatch.setattr(evaluator, "REPLICATION_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda *_args: {"container_absent": True},
+    )
+    started = time.monotonic()
+    code = "import time; print('PUBLIC_SHORTEST_CI_STARTED', flush=True); time.sleep(10)"
+    with pytest.raises(PublicDevkitTimeoutError, match="replication phase timed out"):
+        _run_shortest_ci_container(
+            [sys.executable, "-c", code], docker_binary="docker", container_name="stalled-case",
+            execution_deadline=started + 5, startup_deadline=started + 2,
+            startup_marker="PUBLIC_SHORTEST_CI_STARTED",
+        )
+    assert time.monotonic() - started < 2.5
+
+
+def test_shortest_ci_host_aggregation_deadline_rejects_late_result(monkeypatch):
+    import os
+    import sys
+    import time
+    import pytest
+    import benchmarks.autoresearchexam.public_shortest_ci_dev as evaluator
+    from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
+
+    if os.name != "posix":
+        pytest.skip("isolated process-group cleanup is exercised on the pinned Linux host")
+    monkeypatch.setattr(evaluator, "REPLICATION_BUDGET_SECONDS", 1)
+    monkeypatch.setattr(evaluator, "AGGREGATION_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(
+        "benchmarks.autoresearchexam.public_devkit._stop_container",
+        lambda *_args: {"container_absent": True},
+    )
+    started = time.monotonic()
+    code = (
+        "import time; print('PUBLIC_SHORTEST_CI_STARTED',flush=True); "
+        "[print('PUBLIC_SHORTEST_CI_CASE_COMPLETE='+str(i),flush=True) for i in range(1,769)]; "
+        "time.sleep(10)"
+    )
+    with pytest.raises(PublicDevkitTimeoutError, match="aggregation phase timed out"):
+        _run_shortest_ci_container(
+            [sys.executable, "-c", code], docker_binary="docker", container_name="stalled-aggregate",
+            execution_deadline=started + 5, startup_deadline=started + 2,
+            startup_marker="PUBLIC_SHORTEST_CI_STARTED",
+        )
+    assert time.monotonic() - started < 2.5
 
 
 def test_shortest_ci_fixture_pins_task_toml_and_public_docker_inputs():

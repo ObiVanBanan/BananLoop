@@ -34,27 +34,6 @@ def test_container_cleanup_uses_one_bounded_force_remove_then_absence_check(monk
     assert [call[1]["timeout"] for call in calls] == [10, 5]
 
 
-def test_container_startup_marker_deadline_kills_a_stalled_evaluator(monkeypatch):
-    import time
-
-    monkeypatch.setattr(
-        "benchmarks.autoresearchexam.public_devkit._stop_container",
-        lambda *_args: {"container_absent": True},
-    )
-    with pytest.raises(PublicDevkitTimeoutError, match="startup phase timed out") as caught:
-        _run_bounded_container(
-            [sys.executable, "-c", "import time; time.sleep(10)"],
-            docker_binary="docker", container_name="stalled-ci",
-            execution_deadline=time.monotonic() + 5,
-            startup_deadline=time.monotonic() + 0.2,
-            startup_marker="PUBLIC_SHORTEST_CI_STARTED",
-        )
-    assert caught.value.cleanup_receipt == {
-        "status": "VERIFIED_STOPPED", "container_absent": True,
-        "evaluator_process_group_absent": True, "candidate_mount_readonly": True,
-    }
-
-
 def test_public_devkit_checks_image_pin_and_returns_only_frozen_aggregate(tmp_path, monkeypatch):
     calls = []
 

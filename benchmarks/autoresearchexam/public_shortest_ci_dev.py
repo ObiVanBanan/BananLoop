@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -51,6 +52,8 @@ MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 RESULT_PREFIX = "PUBLIC_SHORTEST_CI_RESULT="
 STARTED_PREFIX = "PUBLIC_SHORTEST_CI_STARTED"
+CASE_COMPLETE_PREFIX = "PUBLIC_SHORTEST_CI_CASE_COMPLETE="
+MAX_CONTAINER_STDOUT_BYTES = 1024 * 1024
 
 
 class PublicShortestCIError(RuntimeError):
@@ -207,6 +210,132 @@ def _candidate_worker(candidate_path: Path, request_path: Path, seed: int) -> in
         return 2
 
 
+def _run_shortest_ci_container(
+    argv: list[str], *, docker_binary: str, container_name: str,
+    execution_deadline: float, startup_deadline: float, startup_marker: str,
+) -> str:
+    """Supervise this task's container through a bounded trusted startup marker."""
+    from .public_devkit import (
+        PublicDevkitCleanupError, PublicDevkitError, PublicDevkitTimeoutError,
+        _stop_container, _stop_evaluator_process_group,
+    )
+
+    try:
+        process = subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+    except OSError:
+        raise PublicShortestCIError("could not start isolated public shortest-CI container") from None
+    assert process.stdout is not None
+    output = bytearray()
+    marker = startup_marker.encode("utf-8")
+    startup_seen = False
+    case_count = 0
+    phase_deadline = startup_deadline
+    pending = bytearray()
+    timeout_observed = False
+    try:
+        fd = process.stdout.fileno()
+        while True:
+            now = time.monotonic()
+            deadline = min(execution_deadline, phase_deadline)
+            remaining = deadline - now
+            if remaining <= 0:
+                timeout_observed = True
+                message = ("public shortest-CI startup phase timed out" if not startup_seen
+                           else "public shortest-CI replication phase timed out"
+                           if case_count < MAX_REPLICATIONS
+                           else "public shortest-CI aggregation phase timed out")
+                raise PublicDevkitTimeoutError(message)
+            readable, _, _ = select.select([fd], [], [], min(remaining, 0.25))
+            if not readable:
+                continue
+            chunk = os.read(fd, min(65536, MAX_CONTAINER_STDOUT_BYTES + 1 - len(output)))
+            if not chunk:
+                break
+            output.extend(chunk)
+            if len(output) > MAX_CONTAINER_STDOUT_BYTES:
+                raise PublicDevkitError("public shortest-CI output exceeded its limit")
+            pending.extend(chunk)
+            while b"\n" in pending:
+                line, _, rest = pending.partition(b"\n")
+                pending = bytearray(rest)
+                if line == marker:
+                    if startup_seen:
+                        raise PublicDevkitError("public shortest-CI startup marker was repeated")
+                    startup_seen = True
+                    phase_deadline = time.monotonic() + REPLICATION_BUDGET_SECONDS
+                elif line.startswith(CASE_COMPLETE_PREFIX.encode("ascii")):
+                    suffix = line[len(CASE_COMPLETE_PREFIX):]
+                    try:
+                        reported_case = int(suffix)
+                    except ValueError:
+                        raise PublicDevkitError("public shortest-CI case progress marker is malformed") from None
+                    if (not startup_seen or reported_case != case_count + 1
+                            or reported_case > MAX_REPLICATIONS):
+                        raise PublicDevkitError("public shortest-CI case progress is out of sequence")
+                    case_count = reported_case
+                    phase_deadline = time.monotonic() + (
+                        AGGREGATION_BUDGET_SECONDS if case_count == MAX_REPLICATIONS
+                        else REPLICATION_BUDGET_SECONDS
+                    )
+        if time.monotonic() >= execution_deadline:
+            timeout_observed = True
+            raise PublicDevkitTimeoutError("public shortest-CI container timed out")
+        if not startup_seen:
+            timeout_observed = True
+            raise PublicDevkitTimeoutError("public shortest-CI container exited without its startup marker")
+        if case_count != MAX_REPLICATIONS:
+            raise PublicDevkitError("public shortest-CI container exited before all pinned cases completed")
+        try:
+            returncode = process.wait(timeout=max(0.001, execution_deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            timeout_observed = True
+            raise PublicDevkitTimeoutError("public shortest-CI container timed out") from None
+        if returncode != 0:
+            raise PublicDevkitError("public shortest-CI container exited nonzero")
+        try:
+            result = output.decode("utf-8")
+        except UnicodeDecodeError:
+            raise PublicDevkitError("public shortest-CI output is not UTF-8") from None
+    except BaseException as exc:
+        timeout_observed = timeout_observed or isinstance(exc, PublicDevkitTimeoutError)
+        try:
+            container_absent = _stop_container(docker_binary, container_name).get("container_absent") is True
+        except Exception:
+            container_absent = False
+        try:
+            group_absent = _stop_evaluator_process_group(process)
+        except Exception:
+            group_absent = False
+        if not container_absent or not group_absent:
+            raise PublicDevkitCleanupError(
+                "public shortest-CI cleanup could not be verified",
+                timeout_observed=timeout_observed,
+            ) from None
+        if isinstance(exc, PublicDevkitTimeoutError):
+            exc.cleanup_receipt = {
+                "status": "VERIFIED_STOPPED", "container_absent": True,
+                "evaluator_process_group_absent": True,
+                "candidate_mount_readonly": True,
+            }
+        raise
+    finally:
+        process.stdout.close()
+
+    try:
+        container_absent = _stop_container(docker_binary, container_name).get("container_absent") is True
+    except Exception:
+        container_absent = False
+    try:
+        group_absent = _stop_evaluator_process_group(process)
+    except Exception:
+        group_absent = False
+    if not container_absent or not group_absent:
+        raise PublicDevkitCleanupError("public shortest-CI success cleanup could not be verified")
+    return result
+
+
 def evaluate_public_panel(
     *, candidate_path: Path, app_root: Path,
     replications_per_setting: int = DEFAULT_REPLICATIONS_PER_SETTING,
@@ -272,11 +401,13 @@ def evaluate_public_panel(
                         # width 1.0 and no coverage, but does not abort the panel.
                         relative_lengths.append(1.0)
                         total_replications += 1
-                        continue
-                    lo, hi = interval
-                    covered += int(lo <= theta <= hi)
-                    relative_lengths.append((hi - lo) / k)
-                    total_replications += 1
+                    else:
+                        lo, hi = interval
+                        covered += int(lo <= theta <= hi)
+                        relative_lengths.append((hi - lo) / k)
+                        total_replications += 1
+                sys.stdout.write(CASE_COMPLETE_PREFIX + str(total_replications) + "\n")
+                sys.stdout.flush()
             setting_results.append((covered, relative_lengths))
         with _phase_budget("aggregation", AGGREGATION_BUDGET_SECONDS):
             setting_scores = [
@@ -342,9 +473,7 @@ def run_public_shortest_ci_dev(
     if time.monotonic() >= startup_deadline or time.monotonic() >= execution_deadline:
         raise PublicShortestCIError("public shortest-CI budget expired during image verification")
 
-    # Reuse the shared bounded Docker process supervisor, without changing or
-    # broadening the shared Harbor bridge.
-    from .public_devkit import PublicDevkitError, _run_bounded_container
+    from .public_devkit import PublicDevkitError
 
     try:
         with tempfile.TemporaryDirectory(prefix="bananloop-are-ci-") as temp_name:
@@ -371,7 +500,7 @@ def run_public_shortest_ci_dev(
                 "--replications-per-setting", str(DEFAULT_REPLICATIONS_PER_SETTING),
             ]
             try:
-                stdout = _run_bounded_container(
+                stdout = _run_shortest_ci_container(
                     argv, docker_binary=docker_binary, container_name=container_name,
                     execution_deadline=execution_deadline,
                     startup_deadline=startup_deadline,

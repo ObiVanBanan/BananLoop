@@ -42,10 +42,10 @@
     "task_candidate_timeout_behavior": "the existing 2-second task timeout remains a non-covering candidate response under the task metric; the new 4-second replication watchdog instead fails the whole evaluator scorelessly"
   },
   "fixture_pins": {
-    "evaluator_bundle_sha256": "f8f2b7a6422ddb159f9daa3f1edd43edc58b94a38231cee8dfecdb06a198dbd5",
-    "fixture_content_sha256": "06b54b2df91b31fb647063b9360b8cd07bbbf5140e97492a54cbe2a1190c19d3",
+    "evaluator_bundle_sha256": "12e490983982c30fb0e3fe53caaaf3665680c686b0a2259bb137da21951751bd",
+    "fixture_content_sha256": "ff0baba06321f3cc9df1da68ea60528308b19d24f192b52a0c073feddffc43cf",
     "mcp_contract_sha256": "5ec441bc0090607ee87a42e53350545c9ce8013b9a414f32be9b9844afb426fb",
-    "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-isolated-pr154-20261214-bdfd6675/diagnostics/bounded-timeout-v1/runtime/fixtures/shortest-valid-ci-l2-ece.budget-v5.fixture.json",
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-isolated-pr154-20261214-bdfd6675/diagnostics/bounded-timeout-v1/runtime/fixtures/shortest-valid-ci-l2-ece.final-v2.fixture.json",
     "public_dev_image": "bananloop-are-shortest-ci-public-dev:1.1.0",
     "public_dev_image_id": "sha256:926252b1f9c047d96fac104aebbcd9128739d23c22a7bb3a7de9ddb1f9682fe7"
   },
@@ -56,7 +56,7 @@
     "harbor_started": false,
     "live_models_started": false,
     "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-isolated-pr154-20261214-bdfd6675/diagnostics/bounded-timeout-v1/preflight-final.json",
-    "sha256": "04d3e7bd22979d6d02dc9acab7ed6d12d1a6ce6271054ecc527248dbc7907a10",
+    "sha256": "df9f3b9b2769540e86847b5ffd5ebf1b74492b57ebcdc69807e3796e042e25d2",
     "status": "READY_NON_RPDI_DIAGNOSTIC"
   },
   "generated_utc_date": "2026-12-14",
@@ -82,11 +82,11 @@
   "scope": "offline protocol implementation and preflight only; no model, benchmark arm, Harbor evaluation, scoring, or provider call",
   "source_hashes": {
     "benchmarks/autoresearchexam/build_shortest_ci_fixture.py": "f2897f7936b0816a479a3b0337d888c49c5a38aefc171f30b3703a08af4695f6",
-    "benchmarks/autoresearchexam/public_devkit.py": "0a064ebfb65906e836e65c0a7522cba235cef25bb2ad38988e011a987e47ad72",
-    "benchmarks/autoresearchexam/public_shortest_ci_dev.py": "46ca6f24fbcd76c3b7fec05623840cf9d7ff04a7effdca03eaf3b344b3a5b32a",
+    "benchmarks/autoresearchexam/public_devkit.py": "8d933e805ff88abc98685681d76ffddb182e80bb6ac55dae6da52eb6cae9c011",
+    "benchmarks/autoresearchexam/public_shortest_ci_dev.py": "3bd3a4f02f6330e8c8c15163a80c611a194782c9885996a131441787a951742c",
     "benchmarks/autoresearchexam/shortest_ci_runner.py": "8b97874252e95c7eca2cb3c4f39d42bdf1b303a9d00d96f8bf232f1ae6df468c",
-    "tests/test_are_public_devkit.py": "ae0aedf4664b6b1d4939031c9cc270f635c8836d143c34ef18ab482a4a954ba4",
-    "tests/test_shortest_ci_runner.py": "a3a4b861ae1878c7acf0260526354a1543724be16c26dbcda78a6fe59ca1c82b"
+    "tests/test_are_public_devkit.py": "d06b5e3b44e2e925941b55fbb9fd91f769d7af8252a67c0a05a589a04ce38481",
+    "tests/test_shortest_ci_runner.py": "7d2ae5f7901398a86193ce2f1193ca2d55e02e381a470b9d14afdce00ad5b964"
   },
   "status": "CONDITIONAL_PROTOCOL_BOUND",
   "verification": {
@@ -95,6 +95,14 @@
     "docker_image_inspection": "matched pinned image ID",
     "local_ruff": "passed",
     "matching_evaluator_or_benchmark_processes_after_preflight": 0,
-    "offline_tests": "passed: tests/test_shortest_ci_runner.py, tests/test_are_public_devkit.py, tests/test_are_optimization_runner.py"
+    "offline_tests": "passed: test_shortest_ci_runner.py, test_are_public_devkit.py, test_are_optimization_runner.py, and test_are_public_fixture_builder.py::test_are_public_fixture_builder_pins_public_runtime_and_omits_private_sidecar",
+    "review_material_budget_regression": {
+      "correction": "moved startup and progress supervision into shortest-specific source; reduced shared public_devkit source delta to 17 bytes; the exact size-limit regression test passes locally",
+      "failed_test": "tests/test_are_public_fixture_builder.py::test_are_public_fixture_builder_pins_public_runtime_and_omits_private_sidecar",
+      "first_commit_sha": "bacc5a7960757f8e03365e84067c1c369324aff2",
+      "limit_bytes": 104000,
+      "observed_size_bytes": 105407,
+      "workflow_run_id": 49214581066
+    }
   }
 }
