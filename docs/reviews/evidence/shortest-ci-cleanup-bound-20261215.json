@@ -1,0 +1,35 @@
+{
+  "schema": "shortest-ci-cleanup-bound-v1",
+  "scope": "public shortest-CI evaluator source and local regression evidence; no model/scoring execution",
+  "cleanup_bound_seconds": {
+    "previously_accounted_cleanup_phases_total": 16.7,
+    "additional_sequential_cleanup_timeout": 10,
+    "worst_case_total": 26.7,
+    "configured_reserve": 30,
+    "slack_seconds": 3.3
+  },
+  "admission": {
+    "protocol_timeout_seconds": 3200,
+    "cleanup_reserve_seconds": 30,
+    "required_seconds": 3230,
+    "agent_limit_seconds": 3600,
+    "remaining_seconds": 370
+  },
+  "execution": {
+    "protocol_timeout_seconds": 3200,
+    "cleanup_reserve_seconds": 30,
+    "execution_cap_seconds": 3170,
+    "bounded_work_seconds": 3162,
+    "execution_slack_seconds": 8
+  },
+  "source_digests": {
+    "benchmarks/autoresearchexam/public_shortest_ci_dev.py": "146b0029023cfc229a404d0528bcd5958c4d4f71d2c0339a09f3f6afa5eace45",
+    "benchmarks/autoresearchexam/public_devkit.py": "8d933e805ff88abc98685681d76ffddb182e80bb6ac55dae6da52eb6cae9c011",
+    "benchmarks/autoresearchexam/shortest_ci_runner.py": "8b97874252e95c7eca2cb3c4f39d42bdf1b303a9d00d96f8bf232f1ae6df468c",
+    "benchmarks/autoresearchexam/build_shortest_ci_fixture.py": "f2897f7936b0816a479a3b0337d888c49c5a38aefc171f30b3703a08af4695f6",
+    "tests/test_shortest_ci_runner.py": "2888220ba36261916ab104d455e536ec6739562eead1bcb1e6d3398e9e97ec52"
+  },
+  "fixture_access": "No external fixture path is needed for these claims: the proof uses the tracked runtime source, public source constants, and test assertions. Full external task fixture bytes were not independently reviewed.",
+  "test_command": "pytest -q tests/test_shortest_ci_runner.py",
+  "test_result": "8 passed"
+}

@@ -63,20 +63,22 @@ def test_shortest_ci_full_panel_budget_requires_exact_bounded_protocol():
         )
     with pytest.raises(TrustedEvaluatorError, match="exactly 3200s callback envelope"):
         require_shortest_ci_full_panel_budget(
-            available_seconds=3225, evaluator_timeout_seconds=3600,
+            available_seconds=3230, evaluator_timeout_seconds=3600,
         )
     with pytest.raises(TrustedEvaluatorError, match="exactly 3200s callback envelope"):
         require_shortest_ci_full_panel_budget(
-            available_seconds=3224, evaluator_timeout_seconds=3200,
+            available_seconds=3229, evaluator_timeout_seconds=3200,
         )
     require_shortest_ci_full_panel_budget(
-        available_seconds=3225, evaluator_timeout_seconds=3200,
+        available_seconds=3230, evaluator_timeout_seconds=3200,
     )
     assert BOUNDED_WORK_SECONDS == 3162
     assert BOUNDED_WORK_SECONDS < PROTOCOL_TIMEOUT_SECONDS
     assert BOUNDED_WORK_SECONDS <= EVALUATOR_EXECUTION_BUDGET_SECONDS
     assert EVALUATOR_EXECUTION_BUDGET_SECONDS + CLEANUP_RESERVE_SECONDS == PROTOCOL_TIMEOUT_SECONDS
     assert PROTOCOL_TIMEOUT_SECONDS + CLEANUP_RESERVE_SECONDS <= 3600
+    assert CLEANUP_RESERVE_SECONDS >= 26.7
+    assert EVALUATOR_EXECUTION_BUDGET_SECONDS + 26.7 <= PROTOCOL_TIMEOUT_SECONDS
 
 
 def test_shortest_ci_budget_profile_preserves_task_call_and_panel_limits():
