@@ -194,9 +194,11 @@ class AREPublicShortestCIEvaluatorRunner(AREPublicEvaluatorRunner):
         if protocol.execution_backend_id != self.backend_id:
             raise TrustedEvaluatorError("shortest-CI protocol is not pinned to this public backend")
         if kwargs.get("tier") == "dev":
-            available_seconds = max(
-                0, int(self.deadline_epoch - self.clock()) - DEV_CLEANUP_RESERVE_SECONDS,
-            )
+            # This backend has its own 30s cleanup reserve inside its 3,200s
+            # protocol envelope. Check the full remaining arm window here;
+            # the shared runner separately enforces its generic reserve before
+            # dispatch, so subtracting that reserve here would double-count it.
+            available_seconds = max(0, int(self.deadline_epoch - self.clock()))
             require_shortest_ci_full_panel_budget(
                 available_seconds=available_seconds,
                 evaluator_timeout_seconds=protocol.timeout_seconds,

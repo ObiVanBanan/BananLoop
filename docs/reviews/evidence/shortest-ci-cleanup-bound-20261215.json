@@ -13,7 +13,8 @@
     "cleanup_reserve_seconds": 30,
     "required_seconds": 3230,
     "agent_limit_seconds": 3600,
-    "remaining_seconds": 370
+    "remaining_seconds": 370,
+    "enforcement": "Backend precheck requires full 3230s remaining; shared outer DEV guard also passes independently (minimum 3225s), without subtracting its reserve twice in the backend check."
   },
   "execution": {
     "protocol_timeout_seconds": 3200,
@@ -25,7 +26,7 @@
   "source_digests": {
     "benchmarks/autoresearchexam/public_shortest_ci_dev.py": "146b0029023cfc229a404d0528bcd5958c4d4f71d2c0339a09f3f6afa5eace45",
     "benchmarks/autoresearchexam/public_devkit.py": "8d933e805ff88abc98685681d76ffddb182e80bb6ac55dae6da52eb6cae9c011",
-    "benchmarks/autoresearchexam/shortest_ci_runner.py": "8b97874252e95c7eca2cb3c4f39d42bdf1b303a9d00d96f8bf232f1ae6df468c",
+    "benchmarks/autoresearchexam/shortest_ci_runner.py": "65aec058c65170ae57ba81269c5ec00326260a13944b642a93a205aae50a6e5b",
     "benchmarks/autoresearchexam/build_shortest_ci_fixture.py": "f2897f7936b0816a479a3b0337d888c49c5a38aefc171f30b3703a08af4695f6",
     "tests/test_shortest_ci_runner.py": "2888220ba36261916ab104d455e536ec6739562eead1bcb1e6d3398e9e97ec52"
   },
