@@ -278,18 +278,18 @@ def test_context_is_fresh_role_scoped_and_discards_unapproved_fields():
         build_role_context(member, {"campaign_goal": "raw caller value"})
 
 
-def test_public_task_context_supports_bounded_full_protocol_review_material():
+def test_public_task_context_matches_complete_verifier_material_bound():
     from bananloop.roles import RoleContextV1
 
     review = RoleContextV1(
         role_id="independent_verifier", campaign_goal="Review the public evaluator.",
-        public_task="x" * 153_947,
+        public_task="x" * 220_000,
     )
-    assert len(review.public_task) == 153_947
+    assert len(review.public_task) == 220_000
     with pytest.raises(ValidationError):
         RoleContextV1(
             role_id="independent_verifier", campaign_goal="Review the public evaluator.",
-            public_task="x" * 180_001,
+            public_task="x" * 220_001,
         )
 
 
