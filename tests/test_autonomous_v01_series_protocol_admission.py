@@ -11,6 +11,7 @@ from benchmarks.autonomous_v01.series_authorization import SeriesAdmissionError
 from benchmarks.autonomous_v01.series_protocol_admission import (
     HANDOFF_SCHEMA, _full_runtime_fixture_digests, consume_series_protocol_handoff,
     create_series_protocol_handoff, verify_series_protocol_handoff,
+    require_supported_full_protocol_continuation,
 )
 
 
@@ -229,3 +230,14 @@ def test_full_fixture_binds_raw_file_and_canonical_dev_content_separately(tmp_pa
     assert pins["effective_dev_fixture_sha256"] == expected_dev.content_digest()
     assert pins["source_fixture_content_sha256"] == fixture.content_digest()
     assert pins["effective_dev_fixture_sha256"] != pins["source_fixture_content_sha256"]
+
+
+def test_full_fresh_campaign_mismatch_is_denied_before_provider_boundary():
+    direct_only = {"arm_bindings": [{"arm_id": "x", "authority": "PINNED_PUBLIC_TASK_EVALUATOR"}]}
+    require_supported_full_protocol_continuation(direct_only)
+    full_batch = {"arm_bindings": [
+        {"arm_id": "x", "authority": "PINNED_PUBLIC_TASK_EVALUATOR"},
+        {"arm_id": "y", "authority": "DURABLE_VERIFIER_APPROVAL"},
+    ]}
+    with pytest.raises(SeriesAdmissionError, match="batch denied before provider calls"):
+        require_supported_full_protocol_continuation(full_batch)

@@ -48,11 +48,15 @@ def _full_runtime_fixture_digests(runtime_descriptor: dict[str, Any], *, arm_id:
 
     fixture_path = Path(runtime_descriptor.get("fixture_path", ""))
     if (not fixture_path.is_absolute() or fixture_path.is_symlink() or not fixture_path.is_file()
-            or any(parent.is_symlink() for parent in fixture_path.parents)
-            or _hash_file(fixture_path) != runtime_descriptor.get("fixture_sha256")):
+            or any(parent.is_symlink() for parent in fixture_path.parents)):
         raise SeriesAdmissionError(f"{arm_id}: pinned evaluator fixture file is missing or changed")
     try:
-        source_fixture = EvaluatorFixtureV1.load(fixture_path)
+        raw = fixture_path.read_bytes()
+        if (len(raw) > 36 * 1024 * 1024
+                or hashlib.sha256(raw).hexdigest() != runtime_descriptor.get("fixture_sha256")):
+            raise ValueError("fixture file SHA differs from runtime descriptor")
+        # Parse precisely the bytes whose raw file hash was checked above.
+        source_fixture = EvaluatorFixtureV1.model_validate_json(raw)
         dev_tier = next((tier for tier in source_fixture.tiers if tier.tier == "dev"), None)
         if dev_tier is None:
             raise ValueError("pinned evaluator fixture has no DEV tier")
@@ -327,6 +331,22 @@ def verify_series_protocol_handoff(*, manifest_path: Path, preflight_path: Path,
     return {"status": "SERIES_PROTOCOL_COVERAGE_VERIFIED", "handoff_sha256": digest,
             "manifest_sha256": manifest["manifest_sha256"], "preflight_sha256": _hash_file(preflight_path),
             "batch_index": batch_index, "arm_bindings": verified}
+
+
+def require_supported_full_protocol_continuation(verified: dict[str, Any]) -> None:
+    """Block before grants/dispatch while the Full launcher creates a fresh campaign.
+
+    The immutable handoff binds exact proposal, receipt, and approval digests.
+    The current Full launcher creates a fresh campaign and cannot continue that
+    exact approved child, so accepting the batch would start provider work before
+    knowing whether the fresh receipt is the pinned receipt.
+    """
+    if any(item.get("authority") == "DURABLE_VERIFIER_APPROVAL"
+           for item in verified.get("arm_bindings", []) if isinstance(item, dict)):
+        raise SeriesAdmissionError(
+            "Full exact-approval continuation is unsupported by the current launcher; "
+            "batch denied before provider calls"
+        )
 
 
 def create_series_protocol_handoff(*, manifest_path: Path, preflight_path: Path,

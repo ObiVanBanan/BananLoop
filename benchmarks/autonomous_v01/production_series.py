@@ -202,7 +202,9 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
         BananLoopFullBackend, CodexDirectBackend, read_json,
         validate_task_runtime_descriptors,
     )
-    from .series_protocol_admission import verify_series_protocol_handoff
+    from .series_protocol_admission import (
+        require_supported_full_protocol_continuation, verify_series_protocol_handoff,
+    )
 
     def dispatch(task: dict[str, Any], system: str, arm_root: Path, deadline_epoch: float,
                  usage: UsageLedger, checkout: Path, manifest_file: Path,
@@ -214,6 +216,7 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
             runtime_root=runtime_root, handoff_path=series_protocol_handoff_path,
             batch_index=batch_index, now=datetime.fromtimestamp(clock(), timezone.utc),
         )
+        require_supported_full_protocol_continuation(protocol_coverage)
         handoff_use_path = (Path(state_root) / "series-protocol-handoffs"
                             / f"{protocol_coverage['handoff_sha256']}.json")
         if handoff_use_path.is_symlink() or not handoff_use_path.is_file():
@@ -424,12 +427,15 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
         raise SeriesAdmissionError("production series protocol handoff is batch-specific; choose one batch")
     if protocol_handoff_path is None:
         raise SeriesAdmissionError("production execution requires --protocol-handoff coverage for every arm")
-    from .series_protocol_admission import verify_series_protocol_handoff
+    from .series_protocol_admission import (
+        require_supported_full_protocol_continuation, verify_series_protocol_handoff,
+    )
     protocol_handoff = verify_series_protocol_handoff(
         manifest_path=manifest_path, preflight_path=preflight_path,
         runtime_root=runtime_root, handoff_path=protocol_handoff_path,
         batch_index=batch_index,
     )
+    require_supported_full_protocol_continuation(protocol_handoff)
     if authorization_mode == "chat-audit":
         if trust_policy_path is not None or batch_index is None or chat_authorization_path is None:
             raise SeriesAdmissionError("chat audit mode requires one approved batch and its chat grant file")
@@ -857,7 +863,8 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
     if len(selected_ids) != 3 or any(arm_id not in arm_lookup for arm_id in selected_ids):
         raise SeriesAdmissionError("approved batch is not exactly three manifest arms")
     from .series_protocol_admission import (
-        consume_series_protocol_handoff, verify_series_protocol_handoff,
+        consume_series_protocol_handoff, require_supported_full_protocol_continuation,
+        verify_series_protocol_handoff,
     )
     if protocol_handoff_path is not None:
         protocol_handoff = verify_series_protocol_handoff(
@@ -865,6 +872,7 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
             runtime_root=runtime_root, handoff_path=protocol_handoff_path,
             batch_index=batch_index, now=datetime.fromtimestamp(clock(), timezone.utc),
         )
+        require_supported_full_protocol_continuation(protocol_handoff)
     elif protocol_handoff_verifier is not None:
         # Test seam for the offline state-machine tests; the production CLI
         # never accepts or constructs an injected verifier.
@@ -872,6 +880,7 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
             manifest=manifest, preflight_path=preflight_path, runtime_root=runtime_root,
             batch_index=batch_index, now=datetime.fromtimestamp(clock(), timezone.utc),
         )
+        require_supported_full_protocol_continuation(protocol_handoff)
     else:
         raise SeriesAdmissionError("exact per-arm series protocol handoff is required before dispatch")
     admitted = verify_owner_authorization(

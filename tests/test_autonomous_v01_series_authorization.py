@@ -661,6 +661,42 @@ def test_chat_authorized_execute_never_reads_or_simulates_interactive_input(prep
     assert receipt["authorization_provenance"] == "user authorization via chat, executed by agent"
 
 
+def test_full_protocol_handoff_holds_execute_before_owner_authorization_or_provider(prepared, monkeypatch):
+    import benchmarks.autonomous_v01.production_series as production_series
+    import benchmarks.autonomous_v01.series_authorization as series_authorization
+    import benchmarks.autonomous_v01.series_protocol_admission as protocol_admission
+
+    fake_trusted_runner = {"checkout": str(prepared["repo"]), "source_sha": "a" * 40,
+                           "tree_sha256": "b" * 64}
+    monkeypatch.setattr(series_authorization, "trusted_runner_binding", lambda: fake_trusted_runner)
+    monkeypatch.setattr(series_authorization, "validate_trusted_runner_context", lambda **_: None)
+    monkeypatch.setattr(protocol_admission, "verify_series_protocol_handoff", lambda **_: {
+        "status": "SERIES_PROTOCOL_COVERAGE_VERIFIED", "handoff_sha256": "c" * 64,
+        "manifest_sha256": prepared["manifest"]["manifest_sha256"], "batch_index": 1,
+        "arm_bindings": [{"arm_id": "some-task--bananloop_full",
+                          "authority": "DURABLE_VERIFIER_APPROVAL"}],
+    })
+    auth_path = prepared["tmp_path"] / "full-held" / "owner-receipt.json"
+    roots = [prepared["tmp_path"] / "full-held-state",
+             prepared["tmp_path"] / "full-held-results",
+             prepared["tmp_path"] / "full-held-archive"]
+
+    with pytest.raises(SeriesAdmissionError, match="batch denied before provider calls"):
+        production_series.execute_production_cli(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=auth_path, trust_policy_path=None,
+            authorization_mode="local-interactive", batch_index=1,
+            protocol_handoff_path=prepared["tmp_path"] / "unused-handoff.json",
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=roots[0], result_root=roots[1], archive_root=roots[2],
+            input_fn=lambda _: pytest.fail("owner prompt must not run for unsupported Full handoff"),
+        )
+
+    assert not auth_path.exists()
+    assert all(not path.exists() for path in roots)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
 def test_pre_dispatch_smoke_verifies_grant_without_provider_evaluator_or_reservation(
         prepared, monkeypatch, capsys):
