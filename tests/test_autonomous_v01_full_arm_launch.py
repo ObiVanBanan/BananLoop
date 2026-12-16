@@ -375,6 +375,21 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
         "runtime_root": str(runtime_root), "state_root": str(state_root),
         "jobs_root": str(root / "harbor-jobs"),
         "harbor_binary": "/bin/false", "manifest_sha256": manifest["manifest_sha256"],
+        # This test exercises the watchdog after the exact per-arm protocol
+        # gate has succeeded. Keep the durable authority binding explicit so
+        # this launch reaches the controlled clone barrier.
+        "series_protocol_requirement": {
+            "authority": "DURABLE_VERIFIER_APPROVAL",
+            "arm_id": "task-4--bananloop_full",
+            "task_id": "task-4",
+            "protocol_id": "fixture-protocol",
+            "protocol_version": 1,
+            "protocol_digest": "a" * 64,
+            "approval_digest": "b" * 64,
+            "evaluator_bundle_sha256": "c" * 64,
+            "evaluator_fixture_sha256": "d" * 64,
+            "source_snapshot_id": sha,
+        },
     }}
     arm_id = "pair-4-bananloop_full"
     campaign_id = "campaign-launch-recovery"
