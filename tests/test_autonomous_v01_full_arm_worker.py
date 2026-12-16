@@ -15,7 +15,16 @@ def _inputs(tmp_path):
     manifest["manifest_sha256"] = runner.canonical_sha(manifest)
     config = {"backend_kwargs": {"initial_repo": tmp_path, "base_sha": "b" * 40,
                                  "runtime_root": tmp_path, "state_root": tmp_path / "state",
-                                 "jobs_root": tmp_path / "jobs"}}
+                                 "jobs_root": tmp_path / "jobs",
+                                 "series_protocol_requirement": {
+                                     "authority": "DURABLE_VERIFIER_APPROVAL",
+                                     "task_id": "task-a", "arm_id": "task-a--bananloop_full",
+                                     "source_snapshot_id": "b" * 40,
+                                     "protocol_id": "task-a-public-v1", "protocol_version": 1,
+                                     "protocol_digest": "c" * 64, "approval_digest": "d" * 64,
+                                     "evaluator_bundle_sha256": "e" * 64,
+                                     "evaluator_fixture_sha256": "f" * 64,
+                                 }}}
     return manifest, task, config
 
 
@@ -43,6 +52,15 @@ def test_rejects_task_manifest_mismatch_before_backend_creation(tmp_path, monkey
     task = {**task, "task_id": "different-task"}
     monkeypatch.setattr(runner, "BananLoopFullBackend", lambda **kwargs: pytest.fail("backend must not be created"))
     with pytest.raises(ValueError, match="task identity/content"):
+        full_arm_worker.run_full_arm(manifest=manifest, task=task, config=config,
+            arm_id="are-01-bananloop_full", arm_root=tmp_path / "arm", deadline_epoch=runner.time.time() + 60)
+
+
+def test_rejects_full_worker_without_per_arm_protocol_authority(tmp_path, monkeypatch):
+    manifest, task, config = _inputs(tmp_path)
+    config["backend_kwargs"].pop("series_protocol_requirement")
+    monkeypatch.setattr(runner, "BananLoopFullBackend", lambda **kwargs: pytest.fail("must deny before backend"))
+    with pytest.raises(ValueError, match="exact per-arm durable protocol authority"):
         full_arm_worker.run_full_arm(manifest=manifest, task=task, config=config,
             arm_id="are-01-bananloop_full", arm_root=tmp_path / "arm", deadline_epoch=runner.time.time() + 60)
 

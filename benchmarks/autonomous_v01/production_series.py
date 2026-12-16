@@ -31,6 +31,7 @@ NONTERMINAL_ARM_STATUSES = frozenset({"RUNNING", "PENDING", "READY", "STARTED", 
                                      "LEASED", "DISPATCHED", "IN_PROGRESS"})
 UNKNOWN_ARM_STATUSES = frozenset({"UNKNOWN", "INTERRUPTED_UNKNOWN", "DISPATCH_UNKNOWN",
                                   "STOPPED_UNKNOWN", "INDETERMINATE"})
+PROTOCOL_REJECT_ARM_STATUSES = frozenset({"PROTOCOL_REJECTED"})
 
 
 def _terminal(result: object) -> bool:
@@ -192,7 +193,8 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
                         preflight_path: Path, authorization_path: Path,
                         trust_policy_path: Path | None, result_root: Path,
                         archive_root: Path, clock: Callable[[], float] = time.time,
-                        batch_index: int | None = None):
+                        batch_index: int | None = None,
+                        series_protocol_handoff_path: Path | None = None):
     """Build the production callback around the existing supervised launchers."""
     from .arm_watchdog import ArmDeadline
     from .full_arm_launch import launch_full_arm
@@ -200,10 +202,33 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
         BananLoopFullBackend, CodexDirectBackend, read_json,
         validate_task_runtime_descriptors,
     )
+    from .series_protocol_admission import verify_series_protocol_handoff
 
     def dispatch(task: dict[str, Any], system: str, arm_root: Path, deadline_epoch: float,
                  usage: UsageLedger, checkout: Path, manifest_file: Path,
                  preflight_file: Path) -> dict[str, Any]:
+        if batch_index is None or series_protocol_handoff_path is None:
+            raise SeriesAdmissionError("launcher boundary requires a consumed batch protocol handoff")
+        protocol_coverage = verify_series_protocol_handoff(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            runtime_root=runtime_root, handoff_path=series_protocol_handoff_path,
+            batch_index=batch_index, now=datetime.fromtimestamp(clock(), timezone.utc),
+        )
+        handoff_use_path = (Path(state_root) / "series-protocol-handoffs"
+                            / f"{protocol_coverage['handoff_sha256']}.json")
+        if handoff_use_path.is_symlink() or not handoff_use_path.is_file():
+            raise SeriesAdmissionError("launcher boundary has no consumed protocol handoff")
+        handoff_use = _read_object(handoff_use_path, "consumed protocol handoff")
+        if (handoff_use.get("schema") != "bananloop-autonomous-v01-series-protocol-handoff-consumed-v1"
+                or handoff_use.get("handoff_sha256") != protocol_coverage["handoff_sha256"]
+                or handoff_use.get("manifest_sha256") != protocol_coverage["manifest_sha256"]
+                or handoff_use.get("batch_index") != batch_index):
+            raise SeriesAdmissionError("consumed protocol handoff differs from verified coverage")
+        arm_id = f"{task.get('task_id')}--{system}"
+        protocol_arm = next((item for item in protocol_coverage["arm_bindings"]
+                             if item.get("arm_id") == arm_id), None)
+        if protocol_arm is None:
+            raise SeriesAdmissionError("launcher arm is not covered by the consumed protocol handoff")
         # Re-verify signed authorization at the actual launcher boundary; the
         # helper factory is not a bypass for direct callers.
         admitted = revalidate_consumed_owner_authorization(
@@ -215,6 +240,7 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
             result_root=result_root, archive_root=archive_root,
             now=datetime.fromtimestamp(clock(), timezone.utc),
             batch_index=batch_index,
+            series_protocol_handoff_path=series_protocol_handoff_path,
         )
         consumed_path = Path(state_root) / f"{admitted['launch_id']}.json"
         if consumed_path.is_symlink() or not consumed_path.is_file():
@@ -242,7 +268,6 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
         if checkout_head != admitted["source_commit"]:
             raise SeriesAdmissionError("launcher candidate snapshot differs from owner-approved source")
         task_id = task["task_id"]
-        arm_id = f"{task_id}--{system}"
         descriptor = read_json(runtime_root / f"{task_id}.json")
         if system == "codex_direct":
             host_evaluator_binding = {
@@ -269,6 +294,13 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
             "runtime_root": str(runtime_root), "state_root": str(state_root / arm_id),
             "jobs_root": str(jobs_root / arm_id), "manifest_sha256": _read_manifest(manifest_file)["manifest_sha256"],
             "model": model, "python_binary": python_binary, "harbor_binary": str(harbor_binary),
+        }
+        kwargs["series_protocol_requirement"] = {
+            key: protocol_arm[key] for key in (
+                "authority", "arm_id", "task_id", "protocol_id", "protocol_version", "protocol_digest",
+                "proposal_digest", "receipt_digest", "approval_digest",
+                "evaluator_bundle_sha256", "evaluator_fixture_sha256", "source_snapshot_id",
+            ) if key in protocol_arm
         }
         launch_receipt = launch_full_arm(
             manifest_path=manifest_file, preflight_path=preflight_file,
@@ -367,6 +399,7 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                            trusted_runner_sha: str | None = None,
                            trusted_runner_tree_sha256: str | None = None,
                            pre_dispatch_only: bool = False,
+                           protocol_handoff_path: Path | None = None,
                            input_fn: Callable[[str], str] = input,
                            output_fn: Callable[[str], None] = print) -> dict[str, Any]:
     from .series_authorization import trusted_runner_binding, validate_trusted_runner_context
@@ -379,8 +412,24 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
     manifest = _read_manifest(manifest_path)
     if authorization_mode not in {"signed-ed25519", "local-interactive", "chat-audit"}:
         raise SeriesAdmissionError("authorization mode must be explicitly signed-ed25519 or local-interactive")
+    if authorization_mode == "signed-ed25519" and trust_policy_path is None:
+        raise SeriesAdmissionError("signed-ed25519 mode requires --trust-policy; no local fallback is allowed")
+    if authorization_mode == "local-interactive" and trust_policy_path is not None:
+        raise SeriesAdmissionError("local-interactive mode does not accept a signed trust policy")
+    if authorization_mode == "chat-audit" and trust_policy_path is not None:
+        raise SeriesAdmissionError("chat-audit mode does not accept a signed trust policy")
     if batch_index is not None and authorization_mode not in {"local-interactive", "chat-audit"}:
         raise SeriesAdmissionError("batch dispatch requires a batch-specific owner authorization")
+    if batch_index is None:
+        raise SeriesAdmissionError("production series protocol handoff is batch-specific; choose one batch")
+    if protocol_handoff_path is None:
+        raise SeriesAdmissionError("production execution requires --protocol-handoff coverage for every arm")
+    from .series_protocol_admission import verify_series_protocol_handoff
+    protocol_handoff = verify_series_protocol_handoff(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        runtime_root=runtime_root, handoff_path=protocol_handoff_path,
+        batch_index=batch_index,
+    )
     if authorization_mode == "chat-audit":
         if trust_policy_path is not None or batch_index is None or chat_authorization_path is None:
             raise SeriesAdmissionError("chat audit mode requires one approved batch and its chat grant file")
@@ -397,6 +446,7 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                 trust_policy_path=None, state_root=state_root,
                 result_root=result_root, archive_root=archive_root,
                 batch_index=batch_index,
+                series_protocol_handoff_path=protocol_handoff_path,
             )
         else:
             from .series_authorization import create_chat_owner_confirmation
@@ -407,7 +457,8 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                 python_binary=python_binary, state_root=state_root,
                 result_root=result_root, archive_root=archive_root,
                 receipt_path=authorization_path, chat_authorization_path=chat_authorization_path,
-                batch_index=batch_index)
+                batch_index=batch_index,
+                series_protocol_handoff_path=protocol_handoff_path)
     elif chat_authorization_path is not None:
         raise SeriesAdmissionError("chat authorization file is only valid in chat-audit mode")
     if authorization_mode == "local-interactive":
@@ -437,6 +488,7 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
             state_root=state_root, result_root=result_root, archive_root=archive_root,
             authorization_path=authorization_path,
             batch_index=batch_index,
+            series_protocol_handoff_path=protocol_handoff_path,
         )
         policy = batch_execution_policy(manifest, batch_index)
         subject = {"manifest_sha256": manifest["manifest_sha256"],
@@ -462,9 +514,8 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
             state_root=state_root, result_root=result_root, archive_root=archive_root,
             receipt_path=authorization_path, expires_at=expires_at, confirmation=typed,
             reviewed_subject_sha256=reviewed_subject_sha256, batch_index=batch_index,
+            series_protocol_handoff_path=protocol_handoff_path,
         )
-    elif authorization_mode == "signed-ed25519" and trust_policy_path is None:
-        raise SeriesAdmissionError("signed-ed25519 mode requires --trust-policy; no local fallback is allowed")
     if pre_dispatch_only:
         from .series_authorization import verify_owner_authorization
         admitted = verify_owner_authorization(
@@ -475,6 +526,7 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
             trust_policy_path=trust_policy_path, state_root=state_root,
             result_root=result_root, archive_root=archive_root,
             batch_index=batch_index,
+            series_protocol_handoff_path=protocol_handoff_path,
         )
         return {"status": "PREDISPATCH_READY_NO_DISPATCH", "admission": admitted,
                 "provider_call_started": False, "evaluator_started": False,
@@ -491,10 +543,11 @@ def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
         preflight_path=preflight_path, authorization_path=authorization_path,
         trust_policy_path=trust_policy_path, result_root=result_root,
         archive_root=archive_root, batch_index=batch_index,
+        series_protocol_handoff_path=protocol_handoff_path,
     )
     scorer = public_dev_scorer(manifest=manifest, runtime_root=runtime_root)
-    series_runner = run_authorized_series if batch_index is None else run_authorized_batch
-    run_kwargs = {"batch_index": batch_index} if batch_index is not None else {}
+    series_runner = run_authorized_batch
+    run_kwargs = {"batch_index": batch_index, "protocol_handoff_path": protocol_handoff_path}
     return series_runner(
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=candidate_checkout, runtime_root=runtime_root,
@@ -785,7 +838,9 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
                                                  Path, Path, Path], dict[str, Any]],
                          scorer: Callable[[str, Mapping[str, bytes]], int | float],
                          batch_index: int,
-                         clock: Callable[[], float] = time.time) -> dict[str, Any]:
+                         clock: Callable[[], float] = time.time,
+                         protocol_handoff_path: Path | None = None,
+                         protocol_handoff_verifier: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any]:
     """Run one approved 3-arm slice, archive it, and defer all scoring to the 24-arm freeze."""
     from .series_authorization import _validate_batch_resume_roots
 
@@ -801,6 +856,24 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
     }
     if len(selected_ids) != 3 or any(arm_id not in arm_lookup for arm_id in selected_ids):
         raise SeriesAdmissionError("approved batch is not exactly three manifest arms")
+    from .series_protocol_admission import (
+        consume_series_protocol_handoff, verify_series_protocol_handoff,
+    )
+    if protocol_handoff_path is not None:
+        protocol_handoff = verify_series_protocol_handoff(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            runtime_root=runtime_root, handoff_path=protocol_handoff_path,
+            batch_index=batch_index, now=datetime.fromtimestamp(clock(), timezone.utc),
+        )
+    elif protocol_handoff_verifier is not None:
+        # Test seam for the offline state-machine tests; the production CLI
+        # never accepts or constructs an injected verifier.
+        protocol_handoff = protocol_handoff_verifier(
+            manifest=manifest, preflight_path=preflight_path, runtime_root=runtime_root,
+            batch_index=batch_index, now=datetime.fromtimestamp(clock(), timezone.utc),
+        )
+    else:
+        raise SeriesAdmissionError("exact per-arm series protocol handoff is required before dispatch")
     admitted = verify_owner_authorization(
         manifest_path=manifest_path, preflight_path=preflight_path,
         candidate_checkout=candidate_checkout, runtime_root=runtime_root,
@@ -809,6 +882,7 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
         trust_policy_path=trust_policy_path, state_root=state_root,
         result_root=result_root, archive_root=archive_root,
         now=datetime.fromtimestamp(clock(), timezone.utc), batch_index=batch_index,
+        series_protocol_handoff_path=protocol_handoff_path,
     )
     if _read_manifest(manifest_path) != manifest or sha256_file(preflight_path) != admitted["preflight_sha256"]:
         raise SeriesAdmissionError("approved batch manifest or fresh preflight changed before dispatch")
@@ -832,6 +906,8 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
                               for p in original.rglob("*") if p.is_file() and not p.is_symlink()}
             if archived_files != original_files:
                 raise SeriesAdmissionError("previous batch archived arm differs from frozen result bytes")
+    consumed_handoff = consume_series_protocol_handoff(verified=protocol_handoff,
+                                                       state_root=state_root)
     consume_launch_id(admitted=admitted, state_root=state_root)
     _reserve_batch_slot(state_root=state_root,
                         manifest_sha256=manifest["manifest_sha256"],
@@ -886,9 +962,15 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
     (batch_root / "approved-inputs").mkdir(mode=0o700)
     (batch_root / "approved-inputs" / "preflight.json").write_bytes(preflight_path.read_bytes())
     os.chmod(batch_root / "approved-inputs" / "preflight.json", 0o400)
+    if protocol_handoff_path is not None:
+        handoff_copy = batch_root / "approved-inputs" / "series-protocol-handoff.json"
+        handoff_copy.write_bytes(Path(protocol_handoff_path).read_bytes())
+        os.chmod(handoff_copy, 0o400)
     batch_admission = {**admitted, "batch_index": batch_index,
                        "arm_ids": selected_ids,
-                       "preflight_sha256": sha256_file(preflight_path)}
+                       "preflight_sha256": sha256_file(preflight_path),
+                       "protocol_handoff_sha256": protocol_handoff["handoff_sha256"],
+                       "protocol_coverage": protocol_handoff["arm_bindings"]}
     _atomic_json(batch_root / "admission.json", batch_admission, replace=False)
     _atomic_json(batch_root / "authorization-request.json",
                  _read_object(Path(authorization_path).with_name("authorization-request.json"),
@@ -933,6 +1015,7 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
                 trust_policy_path=trust_policy_path, state_root=state_root,
                 result_root=result_root, archive_root=archive_root,
                 now=datetime.fromtimestamp(clock(), timezone.utc), batch_index=batch_index,
+                series_protocol_handoff_path=protocol_handoff_path,
             )
             if current != admitted:
                 raise SeriesAdmissionError("batch launcher admission changed after initial verification")
@@ -956,7 +1039,7 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
                                      if result.get("failure_reason") else {})}
         _atomic_json(result_root / "series-state.json", state)
         records.append(result_record)
-        if result["status"] in UNKNOWN_ARM_STATUSES:
+        if result["status"] in UNKNOWN_ARM_STATUSES | PROTOCOL_REJECT_ARM_STATUSES:
             stop_reason = result["status"]
         if stop_reason:
             break
@@ -967,12 +1050,15 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
                        for arm_id in plan["ordered_arm_ids"])
     batch_receipt = {"schema": "bananloop-autonomous-v01-batch-dispatch-v1",
                      "manifest_sha256": manifest["manifest_sha256"],
+                     "protocol_handoff_sha256": protocol_handoff["handoff_sha256"],
+                     "protocol_handoff_consumed_sha256": sha256_file(consumed_handoff),
                      "batch_index": batch_index, "batch_count": 8,
                      "planned_arms": selected_ids,
                      "dispatched_arms": len(records),
                      "batch_terminal": len(records) == 3 and not stop_reason,
-                     "status": "BATCH_COMPLETE_PENDING_SERIES" if len(records) == 3 and not stop_reason
-                               else "STOPPED_UNKNOWN",
+                     "status": ("BATCH_COMPLETE_PENDING_SERIES" if len(records) == 3 and not stop_reason
+                                else "STOPPED_REJECTED" if stop_reason in PROTOCOL_REJECT_ARM_STATUSES
+                                else "STOPPED_UNKNOWN"),
                      "scoring_started": False,
                      "usage": usage.summary(),
                      "remaining_not_launched": [arm for arm in plan["ordered_arm_ids"]

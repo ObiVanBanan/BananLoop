@@ -1054,6 +1054,37 @@ def test_full_backend_explicit_explorer_approval_is_bounded_and_default_safe(tmp
         BananLoopFullBackend(**kwargs, approve_up_to_calls=True)
 
 
+def test_full_series_requires_the_exact_approved_protocol_output():
+    from types import SimpleNamespace
+
+    from benchmarks.autonomous_v01.runner import _series_protocol_approval_matches
+
+    requirement = {
+        "protocol_id": "pinned-protocol", "protocol_version": 3,
+        "protocol_digest": "a" * 64, "source_snapshot_id": "b" * 40,
+        "evaluator_bundle_sha256": "c" * 64, "proposal_digest": "e" * 64,
+        "receipt_digest": "f" * 64, "approval_digest": "d" * 64,
+    }
+    protocol = SimpleNamespace(
+        protocol_id="pinned-protocol", version=3,
+        content_digest=lambda: "a" * 64, source_snapshot_id="b" * 40,
+        evaluator_bundle_sha256="c" * 64,
+    )
+    receipt = SimpleNamespace(decision="APPROVE", approval_digest="d" * 64,
+                              receipt_digest="f" * 64)
+
+    class Authority:
+        def approved_protocol(self, digest):
+            assert digest == "d" * 64
+            return SimpleNamespace(protocol=protocol, proposal_digest="e" * 64), receipt
+
+    assert _series_protocol_approval_matches(Authority(), "d" * 64, requirement)
+    assert not _series_protocol_approval_matches(
+        Authority(), "d" * 64, {**requirement, "protocol_digest": "e" * 64})
+    receipt.decision = "REJECT"
+    assert not _series_protocol_approval_matches(Authority(), "d" * 64, requirement)
+
+
 def test_full_backend_t2_handoff_requires_separate_explicit_opt_in(tmp_path, monkeypatch):
     kwargs = {
         "initial_repo": tmp_path,

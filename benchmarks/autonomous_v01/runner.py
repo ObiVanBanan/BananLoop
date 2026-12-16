@@ -443,6 +443,28 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
     return True
 
 
+def _series_protocol_approval_matches(authority: Any, approval_digest: str,
+                                      requirement: Mapping[str, Any]) -> bool:
+    """Require the actual Full pivot approval to implement its admitted arm protocol."""
+    try:
+        proposal, receipt = authority.approved_protocol(approval_digest)
+        protocol = proposal.protocol
+        return bool(
+            receipt.decision == "APPROVE"
+            and receipt.approval_digest == approval_digest
+            and receipt.approval_digest == requirement.get("approval_digest")
+            and receipt.receipt_digest == requirement.get("receipt_digest")
+            and proposal.proposal_digest == requirement.get("proposal_digest")
+            and protocol.protocol_id == requirement.get("protocol_id")
+            and protocol.version == requirement.get("protocol_version")
+            and protocol.content_digest() == requirement.get("protocol_digest")
+            and protocol.source_snapshot_id == requirement.get("source_snapshot_id")
+            and protocol.evaluator_bundle_sha256 == requirement.get("evaluator_bundle_sha256")
+        )
+    except Exception:
+        return False
+
+
 def shortest_ci_timeout_guidance() -> str:
     """Keep the deterministic call-time floor separate from the full evaluation budget."""
     return (
@@ -1638,7 +1660,8 @@ class BananLoopFullBackend:
                  model: str = "gpt-6-luna", harbor_binary: Path = HARBOR_BINARY,
                  python_binary: str = sys.executable, docker_binary: str = "docker",
                  approve_up_to_calls: int = 0,
-                 t2_transport_interruption: bool = False):
+                 t2_transport_interruption: bool = False,
+                 series_protocol_requirement: dict[str, Any] | None = None):
         self.initial_repo = initial_repo.expanduser().resolve(strict=True)
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True)
@@ -1660,6 +1683,13 @@ class BananLoopFullBackend:
                 != "I_APPROVE_ONE_REAL_REQUEST" or os.environ.get("OPENAI_API_KEY")):
             raise ValueError("T2 mode requires the explicit public subscription opt-in")
         self.t2_transport_interruption = t2_transport_interruption
+        self.series_protocol_requirement = dict(series_protocol_requirement or {})
+        if self.series_protocol_requirement and (
+                self.series_protocol_requirement.get("authority") != "DURABLE_VERIFIER_APPROVAL"
+                or not re.fullmatch(r"[0-9a-f]{64}", str(
+                    self.series_protocol_requirement.get("protocol_digest", "")))
+                or self.series_protocol_requirement.get("source_snapshot_id") != base_sha):
+            raise ValueError("Full series protocol requirement is not bound to this source")
         if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
             raise ValueError("BananLoop Full backend requires the frozen series manifest SHA")
 
@@ -1929,6 +1959,9 @@ class BananLoopFullBackend:
         if dev_tier is None:
             return terminal("FAILED_PUBLIC_DEV_TIER_MISSING")
         fixture = source_fixture.model_copy(update={"tiers": (dev_tier,)})
+        if (self.series_protocol_requirement
+                and fixture.content_digest() != self.series_protocol_requirement.get("evaluator_fixture_sha256")):
+            return terminal("PROTOCOL_REJECTED", failure_reason="Full DEV fixture differs from per-arm protocol authority")
         effective_fixture_path = arm_root / "benchmark-public-dev-fixture.json"
         effective_fixture_path.write_bytes(fixture.canonical_bytes())
         effective_fixture_path.chmod(0o400)
@@ -1945,6 +1978,9 @@ class BananLoopFullBackend:
         )
         bundle = base64.b64decode(fixture.evaluator_bundle_base64, validate=True)
         bundle_sha = hashlib.sha256(bundle).hexdigest()
+        if (self.series_protocol_requirement
+                and bundle_sha != self.series_protocol_requirement.get("evaluator_bundle_sha256")):
+            return terminal("PROTOCOL_REJECTED", failure_reason="Full evaluator bundle differs from per-arm protocol authority")
         binding = {
             "schema": "bananloop-autonomous-v01-pivot-binding-v1",
             "manifest_sha256": self.manifest_sha256,
@@ -2052,6 +2088,32 @@ class BananLoopFullBackend:
             "usage": observed_usage,
             "usage_unknown": usage_unknown,
         })
+        if self.series_protocol_requirement:
+            created = [item for item in explore_report.get("optimization_pivot", [])
+                       if isinstance(item, dict)
+                       and item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"]
+            approval_digests = [item.get("protocol_approval_digest") for item in created]
+            if len(approval_digests) != 1 or not isinstance(approval_digests[0], str):
+                return terminal("PROTOCOL_REJECTED", failure_reason="approved protocol pivot is absent or ambiguous")
+            campaign_dir = Path(str(explore_report.get("state_dir", "")))
+            arm_state_root = state_dir.resolve(strict=True)
+            if (not campaign_dir.is_absolute() or campaign_dir.is_symlink()
+                    or not campaign_dir.resolve(strict=True).is_relative_to(arm_state_root)):
+                return terminal("PROTOCOL_REJECTED", failure_reason="Full campaign state directory is not bound to this arm")
+            database = campaign_dir / "campaign.sqlite3"
+            try:
+                from bananloop.evaluator_verification import EvaluatorProtocolAuthority
+                uri = database.resolve(strict=True).as_uri() + "?mode=ro"
+                with sqlite3.connect(uri, uri=True, timeout=5) as connection:
+                    authority = object.__new__(EvaluatorProtocolAuthority)
+                    authority.conn = connection
+                    matched = _series_protocol_approval_matches(
+                        authority, approval_digests[0], self.series_protocol_requirement,
+                    )
+            except Exception:
+                matched = False
+            if not matched:
+                return terminal("PROTOCOL_REJECTED", failure_reason="Full proposal approval differs from per-arm handoff")
         if explore_status != "COMPLETED":
             return terminal(
                 "TIMED_OUT_DURING_EXPLORATION" if explore_status.startswith("TIMED_OUT")
@@ -2400,7 +2462,8 @@ def _prepare_series_manifest(*, catalogue: dict[str, Any], seed: int, model: str
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "dry-run", "prepare", "execute"))
+    parser.add_argument("command", choices=("preflight", "dry-run", "prepare", "execute",
+                                             "create-protocol-handoff"))
     parser.add_argument("--catalogue", type=Path, default=CATALOGUE)
     parser.add_argument("--codex-auth-status")
     parser.add_argument("--codex-version")
@@ -2424,6 +2487,13 @@ def main() -> int:
     parser.add_argument("--trusted-runner-tree-sha256",
                         help="content digest pinned for all tracked trusted-runner files")
     parser.add_argument("--preflight", type=Path)
+    parser.add_argument("--series-manifest", type=Path,
+                        help="frozen series manifest used when creating a protocol handoff")
+    parser.add_argument("--protocol-handoff", type=Path,
+                        help="exact per-arm protocol authority handoff required for batch execution")
+    parser.add_argument("--arm-bindings", type=Path,
+                        help="JSON list of exact per-arm evaluator authority proofs")
+    parser.add_argument("--expires-at", help="UTC expiry for a one-batch protocol handoff")
     parser.add_argument("--authorization", type=Path)
     parser.add_argument("--authorization-mode", choices=("signed-ed25519", "local-interactive", "chat-audit"),
                         default="signed-ed25519",
@@ -2443,15 +2513,37 @@ def main() -> int:
     args = parser.parse_args()
     if args.pre_dispatch_check and args.command != "execute":
         parser.error("--pre-dispatch-check is only valid with execute")
+    if args.command == "create-protocol-handoff":
+        required = (args.series_manifest, args.out, args.preflight, args.runtime_root, args.batch_index,
+                    args.arm_bindings, args.expires_at)
+        if any(value is None for value in required):
+            parser.error("create-protocol-handoff requires --out, --preflight, --runtime-root, "
+                         "--batch-index, --arm-bindings, and --expires-at")
+        try:
+            bindings = json.loads(args.arm_bindings.read_text(encoding="utf-8"))
+            if not isinstance(bindings, list):
+                raise ValueError("arm bindings must be a JSON list")
+            from .series_protocol_admission import create_series_protocol_handoff
+            report = create_series_protocol_handoff(
+                manifest_path=args.series_manifest,
+                preflight_path=args.preflight, runtime_root=args.runtime_root,
+                batch_index=args.batch_index, arm_bindings=bindings,
+                output_path=args.out, expires_at=args.expires_at,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
     if args.command == "execute":
         required = (args.out, args.candidate_checkout, args.trusted_runner_checkout,
                     args.trusted_runner_sha, args.trusted_runner_tree_sha256,
-                    args.preflight, args.authorization,
+                    args.preflight, args.protocol_handoff, args.authorization,
                     args.state_root, args.result_root, args.archive_root)
         if any(value is None for value in required):
             parser.error("execute requires --manifest, --candidate-checkout, --trusted-runner-checkout, "
                          "--trusted-runner-sha, --trusted-runner-tree-sha256, --preflight, "
-                         "--authorization, --state-root, --result-root, and --archive-root")
+                         "--protocol-handoff, --authorization, --state-root, --result-root, "
+                         "and --archive-root")
         if args.resume or args.seed is not None:
             parser.error("--resume and --seed are not supported by execute")
         from .production_series import execute_production_cli
@@ -2469,6 +2561,7 @@ def main() -> int:
                 trusted_runner_sha=args.trusted_runner_sha,
                 trusted_runner_tree_sha256=args.trusted_runner_tree_sha256,
                 pre_dispatch_only=args.pre_dispatch_check,
+                protocol_handoff_path=args.protocol_handoff,
             )
         except (OSError, ValueError) as exc:
             parser.error(str(exc))

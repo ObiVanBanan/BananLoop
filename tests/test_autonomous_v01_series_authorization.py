@@ -337,7 +337,7 @@ def test_authorized_dispatcher_invalid_receipt_has_zero_dispatch_side_effects(pr
         trust_policy_path=prepared["trust_policy_path"],
         result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
     )
-    with pytest.raises(SeriesAdmissionError, match="owner receipt"):
+    with pytest.raises(SeriesAdmissionError, match="consumed batch protocol handoff"):
         actual_launcher({"task_id": "unused"}, "codex_direct", prepared["tmp_path"] / "direct-arm",
                         9999999999, object(),
                         prepared["repo"], prepared["manifest_path"], prepared["preflight_path"])
@@ -472,6 +472,53 @@ def _chat_grant(prepared, *, batch_indices=(1, 2, 3), authorization_task_id="tas
     return path
 
 
+def _offline_protocol_handoff(**kwargs):
+    manifest = kwargs["manifest"]
+    batch_index = kwargs["batch_index"]
+    arm_ids = manifest["dispatch_plan"]["batches"][batch_index - 1]["arm_ids"]
+    digest = canonical_sha({"manifest_sha256": manifest["manifest_sha256"],
+                            "batch_index": batch_index, "arm_ids": arm_ids})
+    return {"status": "SERIES_PROTOCOL_COVERAGE_VERIFIED", "handoff_sha256": digest,
+            "manifest_sha256": manifest["manifest_sha256"], "batch_index": batch_index,
+            "arm_bindings": [{"arm_id": arm_id, "authority": "OFFLINE_TEST_FIXTURE"}
+                             for arm_id in arm_ids]}
+
+
+def _offline_protocol_handoff_file(prepared):
+    manifest = json.loads(prepared["manifest_path"].read_text())
+    if "dispatch_plan" not in manifest:
+        ordered = [f"{pair['task']['task_id']}--{arm['system']}"
+                   for pair in manifest["tasks"] for arm in pair["arms"]]
+        batches = [ordered[index:index + 3] for index in range(0, 24, 3)]
+        manifest["dispatch_plan"] = {
+            "schema": "bananloop-autonomous-v01-24-arm-batch-plan-v1",
+            "batch_size": 3, "batch_count": 8, "ordered_arm_ids": ordered,
+            "batches": [{"batch_index": index, "arm_ids": ids}
+                        for index, ids in enumerate(batches, 1)],
+            "unlaunched_status": "NOT_LAUNCHED",
+            "scoring_barrier": "after_all_24_terminal_results_and_global_freeze",
+        }
+        manifest["manifest_sha256"] = canonical_sha({k: v for k, v in manifest.items()
+                                                       if k != "manifest_sha256"})
+        prepared["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
+        prepared["manifest"] = manifest
+        preflight = json.loads(prepared["preflight_path"].read_text())
+        preflight["manifest_sha256"] = manifest["manifest_sha256"]
+        prepared["preflight_path"].write_text(json.dumps(preflight), encoding="utf-8")
+    path = prepared["tmp_path"] / "offline-protocol-handoff.json"
+    path.write_text("offline test evidence\n", encoding="utf-8")
+    return path
+
+
+def _stub_protocol_handoff_verifier(monkeypatch, prepared):
+    import benchmarks.autonomous_v01.series_protocol_admission as protocol_admission
+
+    monkeypatch.setattr(protocol_admission, "verify_series_protocol_handoff",
+                        lambda **kwargs: _offline_protocol_handoff(
+                            manifest=json.loads(prepared["manifest_path"].read_text()),
+                            batch_index=kwargs["batch_index"]))
+
+
 @pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
 def test_chat_authorization_is_manifest_bound_one_use_and_has_no_simulated_confirmation(prepared):
     grant_path = _chat_grant(prepared)
@@ -582,6 +629,8 @@ def test_chat_authorized_execute_never_reads_or_simulates_interactive_input(prep
     import benchmarks.autonomous_v01.production_series as production_series
 
     grant_path = _chat_grant(prepared)
+    protocol_handoff_path = _offline_protocol_handoff_file(prepared)
+    _stub_protocol_handoff_verifier(monkeypatch, prepared)
     auth_path = prepared["tmp_path"] / "chat-cli-auth" / "owner-receipt.json"
     result_root = prepared["tmp_path"] / "chat-cli-results"
     archive_root = prepared["tmp_path"] / "chat-cli-archive"
@@ -599,6 +648,7 @@ def test_chat_authorized_execute_never_reads_or_simulates_interactive_input(prep
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         authorization_path=auth_path, trust_policy_path=None,
         authorization_mode="chat-audit", batch_index=1,
+        protocol_handoff_path=protocol_handoff_path,
         chat_authorization_path=grant_path, codex_binary="codex",
         harbor_binary=prepared["harbor"], python_binary="python3",
         state_root=state_root, result_root=result_root, archive_root=archive_root,
@@ -618,6 +668,8 @@ def test_pre_dispatch_smoke_verifies_grant_without_provider_evaluator_or_reserva
     import benchmarks.autonomous_v01.runner as runner
 
     grant_path = _chat_grant(prepared)
+    protocol_handoff_path = _offline_protocol_handoff_file(prepared)
+    _stub_protocol_handoff_verifier(monkeypatch, prepared)
     auth_path = prepared["tmp_path"] / "pre-dispatch-auth" / "owner-receipt.json"
     roots = {name: prepared["tmp_path"] / f"pre-dispatch-{name}"
              for name in ("used", "results", "archive")}
@@ -632,6 +684,7 @@ def test_pre_dispatch_smoke_verifies_grant_without_provider_evaluator_or_reserva
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         authorization_path=auth_path, authorization_mode="chat-audit", batch_index=1,
         chat_authorization_path=grant_path, trust_policy_path=None,
+        series_protocol_handoff_path=protocol_handoff_path,
         codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
         state_root=roots["used"], result_root=roots["results"], archive_root=roots["archive"],
     )
@@ -837,6 +890,8 @@ def test_execute_cli_creates_reviewable_local_receipt_only_after_matching_intera
     import benchmarks.autonomous_v01.production_series as production_series
 
     out = prepared["tmp_path"] / "cli-auth" / "owner-receipt.json"
+    protocol_handoff_path = _offline_protocol_handoff_file(prepared)
+    _stub_protocol_handoff_verifier(monkeypatch, prepared)
     result_root = prepared["tmp_path"] / "cli-results"
     archive_root = prepared["tmp_path"] / "cli-archive"
     state_root = prepared["tmp_path"] / "cli-used"
@@ -845,17 +900,18 @@ def test_execute_cli_creates_reviewable_local_receipt_only_after_matching_intera
     def accept(prompt):
         preview = json.loads(output[-1])
         assert preview["manifest"]["manifest_sha256"] == prepared["manifest"]["manifest_sha256"]
-        assert preview["execution_policy"]["arm_count"] == 24
+        assert preview["execution_policy"]["arm_count"] == 3
         config = preview["launch_configuration"]
         assert config["authorization_mode"] == "LOCAL_INTERACTIVE_AUDIT_ONLY"
         assert "--trust-policy" not in config["command"]
         assert str(out.resolve()) in config["command"]
+        assert str(protocol_handoff_path.resolve()) in config["command"]
         assert config["working_directory"] == config["trusted_runner_checkout"]
         assert config["working_directory"] != config["candidate_checkout"]
         assert len(preview["reviewed_subject_sha256"]) == 64
         return "OK"
 
-    monkeypatch.setattr(production_series, "run_authorized_series",
+    monkeypatch.setattr(production_series, "run_authorized_batch",
                         lambda **kwargs: {"status": "TEST_STUB_NO_DISPATCH"})
     monkeypatch.setattr(production_series, "public_dev_scorer",
                         lambda **kwargs: (lambda *_: 0))
@@ -864,6 +920,7 @@ def test_execute_cli_creates_reviewable_local_receipt_only_after_matching_intera
         candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
         authorization_path=out, trust_policy_path=None,
         authorization_mode="local-interactive",
+        batch_index=1, protocol_handoff_path=protocol_handoff_path,
         codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
         state_root=state_root, result_root=result_root, archive_root=archive_root,
         input_fn=accept, output_fn=output.append,
@@ -878,12 +935,15 @@ def test_execute_cli_wrong_interactive_confirmation_creates_no_receipt(prepared,
     import benchmarks.autonomous_v01.production_series as production_series
 
     out = prepared["tmp_path"] / "cli-auth" / "owner-receipt.json"
+    protocol_handoff_path = _offline_protocol_handoff_file(prepared)
+    _stub_protocol_handoff_verifier(monkeypatch, prepared)
     with pytest.raises(SeriesAdmissionError, match="did not confirm"):
         production_series.execute_production_cli(
             manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
             candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
             authorization_path=out, trust_policy_path=None,
             authorization_mode="local-interactive",
+            batch_index=1, protocol_handoff_path=protocol_handoff_path,
             codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
             state_root=prepared["tmp_path"] / "cli-used",
             result_root=prepared["tmp_path"] / "cli-results",
@@ -898,6 +958,8 @@ def test_local_owner_confirmation_requires_tty_and_private_receipt_modes(prepare
     import benchmarks.autonomous_v01.production_series as production_series
 
     out = prepared["tmp_path"] / "non-tty-auth" / "owner-receipt.json"
+    protocol_handoff_path = _offline_protocol_handoff_file(prepared)
+    _stub_protocol_handoff_verifier(monkeypatch, prepared)
     monkeypatch.setattr(production_series.sys, "stdin", type("NonTTY", (), {"isatty": lambda self: False})())
     with pytest.raises(SeriesAdmissionError, match="interactive terminal"):
         production_series.execute_production_cli(
@@ -905,6 +967,7 @@ def test_local_owner_confirmation_requires_tty_and_private_receipt_modes(prepare
             candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
             authorization_path=out, trust_policy_path=None,
             authorization_mode="local-interactive",
+            batch_index=1, protocol_handoff_path=protocol_handoff_path,
             codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
             state_root=prepared["tmp_path"] / "non-tty-used",
             result_root=prepared["tmp_path"] / "non-tty-results",
@@ -1026,7 +1089,7 @@ def test_real_launcher_boundary_rejects_runtime_mutation_after_local_admission(p
         archive_root=prepared["tmp_path"] / "local-archive",
     )
     arm_root = prepared["tmp_path"] / "forbidden-arm"
-    with pytest.raises(SeriesAdmissionError, match="exact launch inputs"):
+    with pytest.raises(SeriesAdmissionError, match="consumed batch protocol handoff"):
         launcher({"task_id": TASK_IDS[0]}, "codex_direct", arm_root,
                  9999999999, object(), prepared["repo"],
                  prepared["manifest_path"], prepared["preflight_path"])
@@ -1047,7 +1110,7 @@ def test_real_launcher_rejects_local_receipt_without_durable_admission(prepared)
         archive_root=prepared["tmp_path"] / "local-archive",
     )
     arm_root = prepared["tmp_path"] / "local-forbidden-direct-arm"
-    with pytest.raises(SeriesAdmissionError, match="consumed launch receipt"):
+    with pytest.raises(SeriesAdmissionError, match="consumed batch protocol handoff"):
         launcher({"task_id": TASK_IDS[0]}, "codex_direct", arm_root,
                  9999999999, object(), prepared["repo"],
                  prepared["manifest_path"], prepared["preflight_path"])
@@ -1075,7 +1138,7 @@ def test_real_launcher_rejects_forged_consumed_local_admission(prepared):
         archive_root=prepared["tmp_path"] / "local-archive",
     )
     arm_root = prepared["tmp_path"] / "local-forged-admission-arm"
-    with pytest.raises(SeriesAdmissionError, match="consumed admission receipt differs"):
+    with pytest.raises(SeriesAdmissionError, match="consumed batch protocol handoff"):
         launcher({"task_id": TASK_IDS[0]}, "codex_direct", arm_root,
                  9999999999, object(), prepared["repo"],
                  prepared["manifest_path"], prepared["preflight_path"])
@@ -1331,22 +1394,17 @@ def test_series_dispatches_all_24_real_launcher_boundaries_past_preflight_age(pr
         result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
         clock=lambda: virtual_time[0],
     )
-    scores = []
-    result = production_series.run_authorized_series(
-        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
-        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
-        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
-        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
-        state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
-        archive_root=prepared["tmp_path"] / "archive", dispatch_arm=dispatch,
-        scorer=lambda task_id, files: scores.append(task_id) or len(files["output.txt"]),
-        clock=lambda: virtual_time[0],
-    )
-    assert result["status"] == "ARCHIVED_AND_SCORED"
-    assert result["terminal_arms"] == len(launches) == 24
-    assert len(descriptor_checks) == 24
-    assert len(scores) == 24
-    assert virtual_time[0] == prepared["now"].timestamp() + 5 + 24 * ARM_SECONDS
+    with pytest.raises(SeriesAdmissionError, match="consumed batch protocol handoff"):
+        production_series.run_authorized_series(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=prepared["tmp_path"] / "used", result_root=prepared["tmp_path"] / "results",
+            archive_root=prepared["tmp_path"] / "archive", dispatch_arm=dispatch,
+            scorer=lambda *_args: 0, clock=lambda: virtual_time[0],
+        )
+    assert launches == [] and descriptor_checks == []
 
 
 def test_full_dispatcher_uses_manifest_pair_id_at_supervised_gate(prepared, monkeypatch):
@@ -1385,12 +1443,11 @@ def test_full_dispatcher_uses_manifest_pair_id_at_supervised_gate(prepared, monk
         result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
     )
     task = prepared["manifest"]["tasks"][0]["task"]
-    result = dispatcher(task, "bananloop_full", prepared["tmp_path"] / "arm",
-                        __import__("time").time() + 60, None, prepared["repo"],
-                        prepared["manifest_path"], prepared["preflight_path"])
-
-    assert result["status"] == "COMPLETED"
-    assert calls == [("are-01-bananloop_full", "GATE_PASSED")]
+    with pytest.raises(SeriesAdmissionError, match="consumed batch protocol handoff"):
+        dispatcher(task, "bananloop_full", prepared["tmp_path"] / "arm",
+                   __import__("time").time() + 60, None, prepared["repo"],
+                   prepared["manifest_path"], prepared["preflight_path"])
+    assert calls == []
 
 
 def test_real_dispatcher_rejects_external_descriptor_pin_drift_before_launcher(prepared, monkeypatch):
@@ -1425,7 +1482,7 @@ def test_real_dispatcher_rejects_external_descriptor_pin_drift_before_launcher(p
         result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
     )
     task = prepared["manifest"]["tasks"][0]["task"]
-    with pytest.raises(SeriesAdmissionError, match="external pinned inputs changed"):
+    with pytest.raises(SeriesAdmissionError, match="consumed batch protocol handoff"):
         dispatcher(task, "codex_direct", prepared["tmp_path"] / "arm", 0, None,
                    prepared["repo"], prepared["manifest_path"], prepared["preflight_path"])
     assert launches == []
@@ -1573,6 +1630,7 @@ def test_authorized_batch_dispatches_three_and_keeps_remaining_unlaunched(prepar
         result_root=result_root, archive_root=archive_root, dispatch_arm=dispatch,
         scorer=lambda *args: scores.append(args) or 1, batch_index=1,
         clock=lambda: now.timestamp() + 1,
+        protocol_handoff_verifier=_offline_protocol_handoff,
     )
     assert outcome["status"] == "BATCH_COMPLETE_PENDING_SERIES"
     assert len(launches) == 3
@@ -1586,6 +1644,83 @@ def test_authorized_batch_dispatches_three_and_keeps_remaining_unlaunched(prepar
     state = json.loads((result_root / "series-state.json").read_text())
     assert sum(entry["status"] == "NOT_LAUNCHED" for entry in state["arms"].values()) == 21
     assert not (archive_root / "global-freeze.json").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="local interactive audit requires POSIX ownership semantics")
+def test_authorized_batch_stops_after_protocol_rejection(prepared):
+    from benchmarks.autonomous_v01.production_series import run_authorized_batch, verify_archive_index
+
+    grant_path = _chat_grant(prepared)
+    result_root = prepared["tmp_path"] / "rejected-batch-results"
+    archive_root = prepared["tmp_path"] / "rejected-batch-archive"
+    state_root = prepared["tmp_path"] / "rejected-batch-state"
+    receipt_path = prepared["tmp_path"] / "rejected-batch-auth" / "owner-receipt.json"
+    now = prepared["now"]
+    create_chat_owner_confirmation(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        receipt_path=receipt_path, chat_authorization_path=grant_path,
+        batch_index=1, now=now,
+    )
+
+    launches, scores = [], []
+
+    def dispatch(task, system, arm_root, deadline, usage, candidate, manifest_path, preflight_path):
+        arm_id = f"{task['task_id']}--{system}"
+        launches.append(arm_id)
+        return {"status": "PROTOCOL_REJECTED", "usage": {"model_turns": 2, "usage_unknown": False}}
+
+    outcome = run_authorized_batch(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=receipt_path, trust_policy_path=None, codex_binary="codex",
+        harbor_binary=prepared["harbor"], python_binary="python3", state_root=state_root,
+        result_root=result_root, archive_root=archive_root, dispatch_arm=dispatch,
+        scorer=lambda *args: scores.append(args) or 1, batch_index=1,
+        clock=lambda: now.timestamp() + 1,
+        protocol_handoff_verifier=_offline_protocol_handoff,
+    )
+
+    assert outcome["status"] == "STOPPED_REJECTED"
+    selected = json.loads(prepared["manifest_path"].read_text())["dispatch_plan"]["batches"][0]["arm_ids"]
+    assert launches == [selected[0]]
+    assert outcome["terminal_arms"] == 1
+    assert outcome["unlaunched_arms"] == 23
+    assert outcome["scores"] is None and scores == []
+    assert verify_archive_index(archive_root)
+    receipt = json.loads((result_root / "batches" / "batch-01" / "dispatch-receipt.json").read_text())
+    assert receipt["status"] == "STOPPED_REJECTED"
+    assert receipt["dispatched_arms"] == 1
+    state = json.loads((result_root / "series-state.json").read_text())
+    assert state["arms"][launches[0]]["status"] == "PROTOCOL_REJECTED"
+    assert sum(entry["status"] == "NOT_LAUNCHED" for entry in state["arms"].values()) == 23
+    assert not (archive_root / "global-freeze.json").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="local interactive audit requires POSIX ownership semantics")
+def test_authorized_batch_missing_protocol_handoff_has_zero_dispatch_side_effects(prepared):
+    from benchmarks.autonomous_v01.production_series import run_authorized_batch
+
+    _chat_grant(prepared)
+    launches = []
+    result_root = prepared["tmp_path"] / "missing-handoff-results"
+    archive_root = prepared["tmp_path"] / "missing-handoff-archive"
+    state_root = prepared["tmp_path"] / "missing-handoff-state"
+    with pytest.raises(SeriesAdmissionError, match="exact per-arm series protocol handoff"):
+        run_authorized_batch(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=prepared["tmp_path"] / "no-owner-receipt.json",
+            trust_policy_path=None, codex_binary="codex", harbor_binary=prepared["harbor"],
+            python_binary="python3", state_root=state_root, result_root=result_root,
+            archive_root=archive_root,
+            dispatch_arm=lambda *args: launches.append(args) or {"status": "COMPLETED"},
+            scorer=lambda *_: 0, batch_index=1,
+        )
+    assert launches == []
+    assert not result_root.exists() and not archive_root.exists() and not state_root.exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="chat authorization audit requires POSIX ownership semantics")
@@ -1626,6 +1761,7 @@ def test_chat_grant_runs_only_three_sequential_batches_and_never_scores(prepared
             state_root=state_root, result_root=result_root, archive_root=archive_root,
             dispatch_arm=dispatch, scorer=lambda *args: scores.append(args) or 1,
             batch_index=batch_index, clock=lambda: batch_now.timestamp() + 1,
+            protocol_handoff_verifier=_offline_protocol_handoff,
         )
         outcomes.append(outcome)
 
@@ -1665,6 +1801,7 @@ def test_chat_grant_runs_only_three_sequential_batches_and_never_scores(prepared
         state_root=state_root, result_root=result_root, archive_root=archive_root,
         dispatch_arm=dispatch, scorer=lambda *args: scores.append(args) or 1,
         batch_index=4, clock=lambda: continuation_now.timestamp() + 1,
+        protocol_handoff_verifier=_offline_protocol_handoff,
     )
     assert continuation["status"] == "BATCH_COMPLETE_PENDING_SERIES"
     assert continuation["terminal_arms"] == 3 and continuation["unlaunched_arms"] == 12

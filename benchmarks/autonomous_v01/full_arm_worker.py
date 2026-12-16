@@ -70,6 +70,20 @@ def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
     backend_kwargs = dict(backend_kwargs)
     if "manifest_sha256" in backend_kwargs and backend_kwargs["manifest_sha256"] != digest:
         raise ValueError("backend manifest identity differs from the frozen manifest")
+    protocol_requirement = backend_kwargs.get("series_protocol_requirement")
+    if (not isinstance(protocol_requirement, dict)
+            or protocol_requirement.get("authority") != "DURABLE_VERIFIER_APPROVAL"
+            or protocol_requirement.get("task_id") != task.get("task_id")
+            or protocol_requirement.get("arm_id") != f"{task.get('task_id')}--bananloop_full"
+            or protocol_requirement.get("source_snapshot_id") != backend_kwargs.get("base_sha")
+            or not isinstance(protocol_requirement.get("protocol_id"), str)
+            or type(protocol_requirement.get("protocol_version")) is not int
+            or any(not isinstance(protocol_requirement.get(key), str)
+                   or len(protocol_requirement[key]) != 64
+                   or any(char not in "0123456789abcdef" for char in protocol_requirement[key])
+                   for key in ("protocol_digest", "approval_digest", "evaluator_bundle_sha256",
+                               "evaluator_fixture_sha256"))):
+        raise ValueError("Full worker requires an exact per-arm durable protocol authority")
     backend_kwargs["manifest_sha256"] = digest
     root = Path(arm_root).absolute()
     root.mkdir(parents=True, exist_ok=True)

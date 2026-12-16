@@ -179,13 +179,15 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                                authorization_path: Path | None = None,
                                batch_index: int | None = None,
                                authorization_mode: str | None = None,
-                               chat_authorization_path: Path | None = None) -> dict[str, Any]:
+                               chat_authorization_path: Path | None = None,
+                               series_protocol_handoff_path: Path | None = None) -> dict[str, Any]:
     """Return the non-secret, exact launch inputs to be approved and hashed."""
     raw_paths = (Path(manifest_path), Path(preflight_path), Path(candidate_checkout),
                  Path(runtime_root), Path(harbor_binary),
                  Path(trust_policy_path) if trust_policy_path is not None else None,
                  Path(state_root), Path(result_root), Path(archive_root),
-                 Path(chat_authorization_path) if chat_authorization_path is not None else None)
+                 Path(chat_authorization_path) if chat_authorization_path is not None else None,
+                 Path(series_protocol_handoff_path) if series_protocol_handoff_path is not None else None)
     if any(path is not None and path.is_symlink() for path in raw_paths):
         raise SeriesAdmissionError("launch inputs must not be symlinks")
     (manifest_path, preflight_path, candidate_checkout, runtime_root,
@@ -194,6 +196,8 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
     state_root, result_root, archive_root = (path.resolve(strict=False) for path in raw_paths[6:9])
     chat_authorization_path = (raw_paths[9].resolve(strict=True)
                                if raw_paths[9] is not None else None)
+    series_protocol_handoff_path = (raw_paths[10].resolve(strict=True)
+                                    if raw_paths[10] is not None else None)
     manifest = _read_object(manifest_path, "manifest")
     trusted_runner = trusted_runner_binding()
     if authorization_mode is None:
@@ -218,6 +222,8 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
                "--state-root", str(state_root), "--result-root", str(result_root),
                "--archive-root", str(archive_root), "--codex-binary", codex_binary,
                "--harbor-binary", str(harbor_binary)]
+    if series_protocol_handoff_path is not None:
+        command.extend(("--protocol-handoff", str(series_protocol_handoff_path)))
     if chat_authorization_path is not None:
         command.extend(("--chat-authorization", str(chat_authorization_path)))
     if batch_index is not None:
@@ -250,6 +256,10 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
         "chat_authorization_path": str(chat_authorization_path) if chat_authorization_path else None,
         "chat_authorization_sha256": (sha256_file(chat_authorization_path)
                                        if chat_authorization_path else None),
+        "series_protocol_handoff_path": (str(series_protocol_handoff_path)
+                                          if series_protocol_handoff_path else None),
+        "series_protocol_handoff_sha256": (sha256_file(series_protocol_handoff_path)
+                                            if series_protocol_handoff_path else None),
         "model": manifest.get("model"),
         "reasoning": manifest.get("reasoning"),
         "arm_count": EXPECTED_TASK_COUNT * 2,
@@ -271,7 +281,8 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
                                python_binary: str, launch_id: str,
                                state_root: Path, result_root: Path, archive_root: Path,
                                trust_policy_path: Path | None,
-                               expires_at: str) -> dict[str, Any]:
+                               expires_at: str,
+                               series_protocol_handoff_path: Path | None = None) -> dict[str, Any]:
     """Create the exact approval request; it is not an authorization receipt."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}", launch_id):
         raise SeriesAdmissionError("launch_id must be a unique 8-128 character identifier")
@@ -282,6 +293,7 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
         codex_binary=codex_binary, harbor_binary=harbor_binary,
         python_binary=python_binary, trust_policy_path=trust_policy_path,
         state_root=state_root, result_root=result_root, archive_root=archive_root,
+        series_protocol_handoff_path=series_protocol_handoff_path,
     )
     if Path(result_root).exists() or Path(archive_root).exists():
         raise SeriesAdmissionError("approved result/archive roots must be new")
@@ -379,7 +391,8 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
                                     confirmation: str,
                                     reviewed_subject_sha256: str,
                                     now: datetime | None = None,
-                                    batch_index: int | None = None) -> dict[str, Any]:
+                                    batch_index: int | None = None,
+                                    series_protocol_handoff_path: Path | None = None) -> dict[str, Any]:
     """Record an explicit local interactive approval; this is not an identity signature."""
     _require_local_confirmation_platform()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{7,127}", launch_id):
@@ -428,6 +441,7 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
         codex_binary=codex_binary, harbor_binary=harbor_binary,
         python_binary=python_binary, trust_policy_path=None,
         state_root=state_root, result_root=result_root, archive_root=archive_root,
+        series_protocol_handoff_path=series_protocol_handoff_path,
         authorization_path=receipt_path,
         batch_index=batch_index,
     )
@@ -558,7 +572,8 @@ def create_chat_owner_confirmation(*, manifest_path: Path, preflight_path: Path,
                                    result_root: Path, archive_root: Path,
                                    receipt_path: Path, chat_authorization_path: Path,
                                    batch_index: int,
-                                   now: datetime | None = None) -> dict[str, Any]:
+                                   now: datetime | None = None,
+                                   series_protocol_handoff_path: Path | None = None) -> dict[str, Any]:
     """Record a bounded grant already given in chat; no physical input is simulated."""
     _require_local_confirmation_platform()
     if type(batch_index) is not int or batch_index not in {1, 2, 3, 4}:
@@ -603,7 +618,8 @@ def create_chat_owner_confirmation(*, manifest_path: Path, preflight_path: Path,
         python_binary=python_binary, trust_policy_path=None,
         state_root=state_root, result_root=result_root, archive_root=archive_root,
         authorization_path=target, batch_index=batch_index,
-        authorization_mode="chat-audit", chat_authorization_path=chat_path)
+        authorization_mode="chat-audit", chat_authorization_path=chat_path,
+        series_protocol_handoff_path=series_protocol_handoff_path)
     policy = batch_execution_policy(manifest, batch_index)
     chat_digest = sha256_file(chat_path)
     subject = {"manifest_sha256": manifest["manifest_sha256"],
@@ -670,7 +686,8 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
                                     authorization_path: Path,
                                     now: datetime | None = None,
                                     after_admission: bool = False,
-                                    batch_index: int | None = None) -> dict[str, Any]:
+                                    batch_index: int | None = None,
+                                    series_protocol_handoff_path: Path | None = None) -> dict[str, Any]:
     """Verify exact local approval bindings; the local audit is forgeable by local code/users."""
     _require_local_confirmation_platform()
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -730,6 +747,7 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
         batch_index=batch_index,
         authorization_mode=("chat-audit" if chat_authorization_path else "local-interactive"),
         chat_authorization_path=chat_authorization_path,
+        series_protocol_handoff_path=series_protocol_handoff_path,
     )
     policy = batch_execution_policy(manifest, batch_index)
     subject = receipt.get("subject")
@@ -1000,6 +1018,7 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
                                result_root: Path, archive_root: Path,
                                now: datetime | None = None,
                                batch_index: int | None = None,
+                               series_protocol_handoff_path: Path | None = None,
                                _after_admission: bool = False) -> dict[str, Any]:
     """Verify signature and bindings; only initial admission needs fresh preflight.
 
@@ -1017,6 +1036,9 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
     except (UnicodeDecodeError, json.JSONDecodeError):
         untrusted_receipt = None
     if isinstance(untrusted_receipt, dict) and untrusted_receipt.get("schema") == LOCAL_CONFIRMATION_SCHEMA:
+        launch_configuration = untrusted_receipt.get("launch_configuration")
+        recorded_handoff = (launch_configuration.get("series_protocol_handoff_path")
+                            if isinstance(launch_configuration, dict) else None)
         if trust_policy_path is not None:
             raise SeriesAdmissionError("local confirmation cannot satisfy signed authorization mode")
         canonical_local = (json.dumps(untrusted_receipt, sort_keys=True, separators=(",", ":"),
@@ -1031,6 +1053,8 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
             request_path=Path(authorization_path).with_name("authorization-request.json"),
             authorization_path=Path(authorization_path),
             now=now, after_admission=_after_admission, batch_index=batch_index,
+            series_protocol_handoff_path=(series_protocol_handoff_path or
+                                          (Path(recorded_handoff) if recorded_handoff else None)),
         )
     if batch_index is not None:
         raise SeriesAdmissionError("batch-specific production currently requires its own local interactive receipt")
@@ -1061,6 +1085,7 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
         codex_binary=codex_binary, harbor_binary=harbor_binary,
         python_binary=python_binary, trust_policy_path=trust_policy_path,
         state_root=state_root, result_root=result_root, archive_root=archive_root,
+        series_protocol_handoff_path=series_protocol_handoff_path,
     )
     request = _read_object(Path(authorization_path).with_name("authorization-request.json"),
                            "authorization request")
@@ -1130,7 +1155,8 @@ def revalidate_consumed_owner_authorization(*, manifest_path: Path, preflight_pa
                                             trust_policy_path: Path | None, state_root: Path,
                                             result_root: Path, archive_root: Path,
                                             now: datetime | None = None,
-                                            batch_index: int | None = None) -> dict[str, Any]:
+                                            batch_index: int | None = None,
+                                            series_protocol_handoff_path: Path | None = None) -> dict[str, Any]:
     """Recheck a consumed launch without restarting the preflight freshness window."""
     return verify_owner_authorization(
         manifest_path=manifest_path, preflight_path=preflight_path,
@@ -1139,7 +1165,8 @@ def revalidate_consumed_owner_authorization(*, manifest_path: Path, preflight_pa
         python_binary=python_binary, authorization_path=authorization_path,
         trust_policy_path=trust_policy_path, state_root=state_root,
         result_root=result_root, archive_root=archive_root, now=now,
-        batch_index=batch_index, _after_admission=True,
+        batch_index=batch_index, series_protocol_handoff_path=series_protocol_handoff_path,
+        _after_admission=True,
     )
 
 
