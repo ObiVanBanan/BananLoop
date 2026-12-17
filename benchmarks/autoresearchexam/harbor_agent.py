@@ -60,6 +60,7 @@ from .public_covtype_dev import (
     PublicCovTypeDevError, run_public_covtype_dev, verify_proxy_panel,
 )
 from .public_mcp_contract import validate_public_mcp_contract
+from .prepare_autonomous_task_job import optimizer_instruction_path
 from .public_grader import PublicAREGrader
 from .public_devkit import run_public_devkit
 from .campaign_binding import require_frozen_optimization_child
@@ -408,10 +409,20 @@ class AREBananLoopOptimizationAgent(BaseAgent):
             raise RuntimeError("status-only probe must have a zero model-call limit")
         if any(not isinstance(path, str) for path in (*raw["visible_path"], *raw["write_path"])):
             raise RuntimeError("visible_path and write_path entries must be strings")
-        expected_visible = (
-            [".benchmark-task-instruction.md", expected_candidate]
-            if benchmark_time_only else [expected_candidate]
-        )
+        try:
+            approved_instruction_path = optimizer_instruction_path(
+                repo=repo, task_id=raw["task_id"],
+                instruction_sha256=raw["task_instruction_sha256"],
+                benchmark_time_only=benchmark_time_only,
+                single_full_claim_path=raw.get("single_full_claim_path"),
+                single_full_claim_token=raw.get("single_full_claim_token"),
+            )
+        except ValueError as exc:
+            raise RuntimeError(
+                "optimizer-visible instruction path differs from the frozen task pin",
+            ) from exc
+        expected_visible = ([approved_instruction_path, expected_candidate]
+                            if approved_instruction_path is not None else [expected_candidate])
         if (raw.get("candidate_path", expected_candidate) != expected_candidate
                 or raw.get("public_output_path", expected_output) != expected_output
                 or raw["visible_path"] != expected_visible

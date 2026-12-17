@@ -33,6 +33,60 @@ def optimizer_visible_paths(candidate_path: str,
     return [instruction_path, candidate_path]
 
 
+def verify_optimizer_instruction_path(repo: Path, relative: str,
+                                      expected_sha256: str) -> str:
+    """Verify an explicitly selected in-repo instruction against the task pin."""
+    relative_path = Path(relative)
+    if (not relative or relative_path.is_absolute() or ".." in relative_path.parts
+            or relative_path.as_posix() != relative):
+        raise PreparationError("optimizer-visible instruction path is unsafe")
+    path = repo / relative
+    if (path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != repo)
+            or not path.is_file()
+            or hashlib.sha256(path.read_bytes()).hexdigest() != expected_sha256):
+        raise PreparationError(
+            "optimizer-visible task instruction is missing or differs from its frozen pin",
+        )
+    return relative
+
+
+def optimizer_instruction_path(*, repo: Path, task_id: str,
+                               instruction_sha256: str,
+                               benchmark_time_only: bool,
+                               single_full_claim_path: Any,
+                               single_full_claim_token: Any) -> str | None:
+    """Select only the instruction materialization authorized for this arm."""
+    has_claim_path = single_full_claim_path is not None
+    has_claim_token = single_full_claim_token is not None
+    if has_claim_path != has_claim_token:
+        raise PreparationError("single Full claim path and token must be supplied together")
+    if has_claim_path and not benchmark_time_only:
+        raise PreparationError("single Full claim cannot be used outside a time-only benchmark")
+    if not benchmark_time_only:
+        return None
+    if has_claim_path:
+        relative = (
+            "benchmarks/autoresearchexam/public-task-material/selected/"
+            f"{task_id}/instruction.md"
+        )
+    else:
+        relative = ".benchmark-task-instruction.md"
+    try:
+        verify_optimizer_instruction_path(repo, relative, instruction_sha256)
+    except PreparationError as exc:
+        raise PreparationError(
+            "optimizer-visible instruction path differs from the frozen task pin",
+        ) from exc
+    if has_claim_path:
+        claim_path = Path(single_full_claim_path)
+        if (not claim_path.is_absolute() or claim_path.is_symlink() or not claim_path.is_file()
+                or not isinstance(single_full_claim_token, str)
+                or len(single_full_claim_token) != 64
+                or any(char not in "0123456789abcdef" for char in single_full_claim_token)):
+            raise PreparationError("single Full claim path or token is malformed")
+    return relative
+
+
 def _optimizer_visible_instruction(repo: Path, task_id: str,
                                    expected_sha256: str) -> str:
     """Resolve the task instruction from the runner's pinned materialization mode."""
@@ -46,12 +100,10 @@ def _optimizer_visible_instruction(repo: Path, task_id: str,
             f"benchmarks/autoresearchexam/public-task-material/selected/{task_id}/instruction.md",
         ]
     for relative in candidates:
-        path = repo / relative
-        if (path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != repo)
-                or not path.is_file()):
-            continue
-        if hashlib.sha256(path.read_bytes()).hexdigest() == expected_sha256:
-            return relative
+        try:
+            return verify_optimizer_instruction_path(repo, relative, expected_sha256)
+        except PreparationError:
+            pass
     raise PreparationError(
         "optimizer-visible task instruction is missing or differs from its frozen pin",
     )
