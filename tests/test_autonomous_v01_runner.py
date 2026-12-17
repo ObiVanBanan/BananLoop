@@ -1113,6 +1113,31 @@ def test_full_backend_subprocess_can_import_repository_packages_outside_repo(tmp
     assert (status, code) == ("COMPLETED", 0), stderr.read_text(encoding="utf-8")
 
 
+def test_full_backend_harbor_interpreter_imports_pinned_agent_and_src_package(tmp_path, monkeypatch):
+    harbor_python = autonomous_runner.HARBOR_BINARY.parent / "python"
+    if not harbor_python.is_file():
+        pytest.skip("the isolated Harbor Python environment is not installed")
+
+    backend = object.__new__(BananLoopFullBackend)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "inherited-pythonpath"))
+    stdout, stderr = tmp_path / "harbor-import.out", tmp_path / "harbor-import.err"
+    source_root = autonomous_runner.ROOT / "src"
+    status, code = backend._run_until_deadline(
+        [str(harbor_python), "-c", (
+            "import os; from pathlib import Path; import bananloop; "
+            "from benchmarks.autoresearchexam.harbor_agent import AREBananLoopOptimizationAgent; "
+            f"assert Path(bananloop.__file__).resolve().is_relative_to(Path({str(source_root)!r})); "
+            "assert AREBananLoopOptimizationAgent.__module__ == "
+            "'benchmarks.autoresearchexam.harbor_agent'; "
+            f"assert os.environ['PYTHONPATH'].split(os.pathsep)[:2] == "
+            f"[{str(autonomous_runner.ROOT)!r}, {str(source_root)!r}]"
+        )],
+        cwd=tmp_path, deadline_epoch=time.time() + 30,
+        stdout_path=stdout, stderr_path=stderr,
+    )
+    assert (status, code) == ("COMPLETED", 0), stderr.read_text(encoding="utf-8")
+
+
 def test_docker_image_inspection_fails_closed_on_socket_permission_denial(monkeypatch):
     from types import SimpleNamespace
 
