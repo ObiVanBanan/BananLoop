@@ -693,3 +693,17 @@ def test_full_approval_reads_real_sqlite_receipt_child_and_registry_snapshots(tm
             source_sha=source_sha, manifest_sha256=manifest_sha,
             runtime_descriptor=descriptor,
         )
+    with sqlite3.connect(setup["state_root"] / "campaign-registry.sqlite3") as registry_db:
+        registry_db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    changed_registry = setup["state_root"] / "campaign-registry.sqlite3"
+    changed_registry_binding = dict(
+        approval_binding,
+        campaign_registry_sha256=hashlib.sha256(changed_registry.read_bytes()).hexdigest(),
+    )
+    with pytest.raises(series_protocol_admission.SeriesAdmissionError,
+                       match="exact automatic Optimization child handoff is invalid|durable approval records"):
+        series_protocol_admission._verify_full_approval(
+            changed_registry_binding, arm_id="public-task--bananloop_full", task=task,
+            source_sha=source_sha, manifest_sha256=manifest_sha,
+            runtime_descriptor=descriptor,
+        )
