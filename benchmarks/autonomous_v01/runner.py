@@ -1798,10 +1798,16 @@ class BananLoopFullBackend:
         if remaining <= 0:
             return "TIMED_OUT_BEFORE_START", None
         env = os.environ.copy()
-        package_root = str(ROOT)
+        # Harbor's CLI runs custom agents with its own interpreter.  The
+        # ``benchmarks`` namespace lives at the repository root, while the
+        # application package uses a src layout.  Both roots must be visible
+        # in that subprocess or harbor_agent imports successfully and then
+        # fails on its ``bananloop`` dependency.
+        package_roots = (str(ROOT), str(ROOT / "src"))
         existing_pythonpath = env.get("PYTHONPATH")
-        env["PYTHONPATH"] = (package_root if not existing_pythonpath else
-                             package_root + os.pathsep + existing_pythonpath)
+        env["PYTHONPATH"] = os.pathsep.join(package_roots + (
+            (existing_pythonpath,) if existing_pythonpath else ()
+        ))
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             try:
                 process = subprocess.Popen(command, cwd=cwd, stdout=stdout, stderr=stderr,

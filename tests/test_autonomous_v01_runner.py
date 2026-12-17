@@ -1094,15 +1094,18 @@ def test_full_backend_subprocess_can_import_repository_packages_outside_repo(tmp
     inherited_pythonpath = str(tmp_path / "existing-pythonpath")
     monkeypatch.setenv("PYTHONPATH", inherited_pythonpath)
     stdout, stderr = tmp_path / "import.out", tmp_path / "import.err"
+    package_root = autonomous_runner.ROOT
+    source_root = package_root / "src"
     expected_module = (autonomous_runner.ROOT / "benchmarks" / "autoresearchexam"
                        / "harbor_agent.py").resolve()
     status, code = backend._run_until_deadline(
         [sys.executable, "-c", (
-            "import importlib.util, os; from pathlib import Path; "
+            "import importlib.util, os; from pathlib import Path; import bananloop; "
             "spec=importlib.util.find_spec('benchmarks.autoresearchexam.harbor_agent'); "
             f"assert Path(spec.origin).resolve() == Path({str(expected_module)!r}); "
-            f"assert os.environ['PYTHONPATH'].split(os.pathsep)[:2] == "
-            f"[{str(autonomous_runner.ROOT)!r}, {inherited_pythonpath!r}]"
+            f"assert Path(bananloop.__file__).resolve().is_relative_to(Path({str(source_root)!r})); "
+            f"assert os.environ['PYTHONPATH'].split(os.pathsep)[:3] == "
+            f"[{str(package_root)!r}, {str(source_root)!r}, {inherited_pythonpath!r}]"
         )],
         cwd=tmp_path, deadline_epoch=time.time() + 10,
         stdout_path=stdout, stderr_path=stderr,
