@@ -358,6 +358,50 @@ def _task_request_timeout(deadline_epoch: float | None, ceiling: int,
     return min(ceiling, remaining)
 
 
+def _consume_single_full_child_claim(*, state_root: Path, campaign_id: str,
+                                     claim_path: str | None,
+                                     claim_token: str | None) -> None:
+    """Fence all resume entrypoints once a single Full child is claimed."""
+    key = hashlib.sha256(campaign_id.encode("utf-8")).hexdigest()
+    expected = Path(state_root) / "single-full-consumption" / f"{key}.json"
+    if (Path(state_root).is_symlink() or expected.parent.is_symlink()
+            or expected.is_symlink()):
+        raise V2OptimizationCLIError("single Full child claim path is unsafe")
+    if not expected.exists():
+        if claim_path is not None or claim_token is not None:
+            raise V2OptimizationCLIError("single Full child claim was supplied but is not registered")
+        return
+    if (claim_path is None or claim_token is None or len(claim_token) != 64
+            or any(char not in "0123456789abcdef" for char in claim_token)):
+        raise V2OptimizationCLIError("approved Full child is already claimed and cannot be resumed independently")
+    if Path(claim_path).absolute() != expected.absolute():
+        raise V2OptimizationCLIError("single Full claim path differs from the canonical child ledger")
+    try:
+        payload = json.loads(expected.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise V2OptimizationCLIError("single Full child claim is unreadable; replay denied") from exc
+    if (not isinstance(payload, dict) or payload.get("child_campaign_id") != campaign_id
+            or payload.get("authorization_sha256") != claim_token):
+        raise V2OptimizationCLIError("single Full child claim identity differs; replay denied")
+    started = expected.with_name(expected.name + ".started")
+    raw = json.dumps({"campaign_id": campaign_id, "claim_sha256": claim_token,
+                      "state": "CONSUMED_BEFORE_MODEL_OR_EVALUATOR_DISPATCH"},
+                     sort_keys=True, allow_nan=False).encode() + b"\n"
+    try:
+        fd = os.open(started, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o400)
+    except FileExistsError as exc:
+        raise V2OptimizationCLIError("single Full child execution was already consumed; replay denied") from exc
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    directory_fd = os.open(expected.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
 def _record_provider_call(database: Path, receipt: dict[str, Any]) -> None:
     conn = sqlite3.connect(database, timeout=30)
     try:
@@ -1044,6 +1088,11 @@ def run_v2_optimize(args: Namespace, *,
     database = state_root / "campaign.sqlite3"
     if not database.is_file() or database.is_symlink():
         raise V2OptimizationCLIError("campaign has no safe initialized v2 database")
+    _consume_single_full_child_claim(
+        state_root=state_root.parent.parent, campaign_id=args.campaign_id,
+        claim_path=getattr(args, "single_full_claim_path", None),
+        claim_token=getattr(args, "single_full_claim_token", None),
+    )
 
     graph = GraphRepository.open(str(database), campaign_id=args.campaign_id)
     queue = None

@@ -35,9 +35,51 @@ from benchmarks.autonomous_v01.runner import (
     shortest_ci_timeout_guidance,
     sketched_newton_timeout_guidance,
     sketched_newton_hypothesis_guidance,
+    _read_pinned_tracked_instruction,
 )
 from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
+
+
+def test_tracked_continuation_instruction_matches_exact_base_git_blob(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    relative = "public/instruction.md"
+    path = repo / relative
+    path.parent.mkdir()
+    instruction = b"Pinned public DEV instruction\n"
+    path.write_bytes(instruction)
+    subprocess.run(["git", "-C", str(repo), "add", relative], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "pin instruction"], check=True)
+    base = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    digest = hashlib.sha256(instruction).hexdigest()
+    assert _read_pinned_tracked_instruction(
+        repo, base, relative, digest, timeout_seconds=5,
+    ) == instruction
+    with pytest.raises(ValueError, match="Git blob"):
+        _read_pinned_tracked_instruction(repo, base, relative, "0" * 64, timeout_seconds=5)
+
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Git blob"):
+        _read_pinned_tracked_instruction(repo, base, relative, digest, timeout_seconds=5)
+
+
+def test_tracked_continuation_instruction_rejects_symlink_and_path_traversal(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"secret")
+    (repo / "linked.md").symlink_to(outside)
+    with pytest.raises(ValueError, match="unsafe"):
+        _read_pinned_tracked_instruction(repo, "a" * 40, "linked.md", "0" * 64,
+                                         timeout_seconds=5)
+    with pytest.raises(ValueError, match="safe relative"):
+        _read_pinned_tracked_instruction(repo, "a" * 40, "../outside", "0" * 64,
+                                         timeout_seconds=5)
 
 
 def test_approved_full_child_deadline_is_clamped_to_original_grant():

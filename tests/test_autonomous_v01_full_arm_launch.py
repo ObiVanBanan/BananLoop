@@ -242,6 +242,7 @@ def test_expired_after_admission_full_worker_writes_rejection_receipt_and_skips_
     source_db.write_bytes(b"parent campaign")
     child_db.write_bytes(b"approved child campaign")
     (state / "campaign-registry.sqlite3").write_bytes(b"campaign registry")
+    registry_db = state / "campaign-registry.sqlite3"
     role_registry = state / "roles.json"
     role_registry.write_text("{}\n", encoding="utf-8")
     approval_digest = "d" * 64
@@ -253,8 +254,10 @@ def test_expired_after_admission_full_worker_writes_rejection_receipt_and_skips_
         "state_root": str(state), "repo_path": str(checkout),
         "role_registry_path": str(role_registry),
         "source_campaign_db": str(source_db), "child_campaign_db": str(child_db),
+        "campaign_registry_db": str(registry_db),
         "source_campaign_db_sha256": hashlib.sha256(source_db.read_bytes()).hexdigest(),
         "child_campaign_db_sha256": hashlib.sha256(child_db.read_bytes()).hexdigest(),
+        "campaign_registry_sha256": hashlib.sha256(registry_db.read_bytes()).hexdigest(),
         "role_registry_sha256": hashlib.sha256(role_registry.read_bytes()).hexdigest(),
         "benchmark_binding": {"manifest_sha256": manifest["manifest_sha256"],
                               "candidate_path": "solution.py"},

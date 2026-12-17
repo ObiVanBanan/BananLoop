@@ -25,6 +25,14 @@ from benchmarks.autonomous_v01.series_authorization import SeriesAdmissionError,
 HANDOFF_SCHEMA = "bananloop-autonomous-v01-series-protocol-handoff-v1"
 
 
+def _campaign_state_root(db_path: Path) -> Path:
+    """Resolve <state> from the canonical <state>/campaigns/<id>/campaign.sqlite3."""
+    db_path = Path(db_path)
+    if db_path.name != "campaign.sqlite3" or db_path.parent.parent.name != "campaigns":
+        raise SeriesAdmissionError("campaign DB is outside the canonical registry layout")
+    return db_path.parent.parent.parent
+
+
 def _read(path: Path, label: str) -> dict[str, Any]:
     if path.is_symlink() or not path.is_file():
         raise SeriesAdmissionError(f"{label} is missing or unsafe")
@@ -71,30 +79,39 @@ def validate_approved_child_continuation(continuation: dict[str, Any], *,
     role_path = Path(str(continuation.get("role_registry_path", "")))
     source_db = Path(str(continuation.get("source_campaign_db", "")))
     child_db = Path(str(continuation.get("child_campaign_db", "")))
+    registry_db = Path(str(continuation.get("campaign_registry_db", "")))
     if (not state_root.is_absolute() or not repo.is_absolute() or not role_path.is_absolute()
-            or not source_db.is_absolute() or not child_db.is_absolute()
+            or not source_db.is_absolute() or not child_db.is_absolute() or not registry_db.is_absolute()
             or state_root.is_symlink() or repo.is_symlink() or role_path.is_symlink()
-            or source_db.is_symlink() or child_db.is_symlink()):
+            or source_db.is_symlink() or child_db.is_symlink() or registry_db.is_symlink()):
         raise SeriesAdmissionError("Full exact-approved child continuation paths are unsafe")
     if verify_files:
         expected_source_db = state_root / "campaigns" / str(continuation.get("campaign_id")) / "campaign.sqlite3"
         expected_child_db = state_root / "campaigns" / child_campaign_id / "campaign.sqlite3"
+        expected_registry_db = state_root / "campaign-registry.sqlite3"
         if (source_db.resolve() != expected_source_db.resolve()
                 or child_db.resolve() != expected_child_db.resolve()
-                or not (state_root / "campaign-registry.sqlite3").is_file()):
+                or registry_db.resolve() != expected_registry_db.resolve()
+                or not registry_db.is_file()):
             raise SeriesAdmissionError("Full exact-approved child continuation campaign paths changed")
+        for path in (source_db, child_db, registry_db):
+            for suffix in ("-wal", "-journal"):
+                sidecar = Path(f"{path}{suffix}")
+                if sidecar.exists() and (sidecar.is_symlink() or sidecar.stat().st_size):
+                    raise SeriesAdmissionError("Full exact-approved child continuation has an active SQLite sidecar")
         for path, key in ((source_db, "source_campaign_db_sha256"),
                           (child_db, "child_campaign_db_sha256"),
+                          (registry_db, "campaign_registry_sha256"),
                           (role_path, "role_registry_sha256")):
             if _hash_file(path) != continuation.get(key):
                 raise SeriesAdmissionError(f"Full exact-approved child continuation pin changed: {key}")
         try:
             head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
-                                  check=True, capture_output=True, text=True).stdout.strip()
+                                  check=True, capture_output=True, text=True, timeout=10).stdout.strip()
             dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain",
                                     "--untracked-files=all"], check=True, capture_output=True,
-                                   text=True).stdout.strip()
-        except (OSError, subprocess.CalledProcessError) as exc:
+                                   text=True, timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError) as exc:
             raise SeriesAdmissionError("Full exact-approved child continuation source is unavailable") from exc
         if head != source_sha or dirty:
             raise SeriesAdmissionError("Full exact-approved child continuation source pin changed")
@@ -154,6 +171,19 @@ def _selected_arms(manifest: dict[str, Any], batch_index: int) -> list[tuple[str
 def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[str, Any],
                           source_sha: str, manifest_sha256: str,
                           runtime_descriptor: dict[str, Any]) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="are-full-admission-") as temporary:
+        return _verify_full_approval_snapshot(
+            binding, arm_id=arm_id, task=task, source_sha=source_sha,
+            manifest_sha256=manifest_sha256, runtime_descriptor=runtime_descriptor,
+            evidence_root=Path(temporary),
+        )
+
+
+def _verify_full_approval_snapshot(binding: dict[str, Any], *, arm_id: str,
+                                   task: dict[str, Any], source_sha: str,
+                                   manifest_sha256: str,
+                                   runtime_descriptor: dict[str, Any],
+                                   evidence_root: Path) -> dict[str, Any]:
     from bananloop.evaluator_verification import (
         MetricDiscoveryProposalV1, VerifierReceiptV1, _REQUIRED_VERIFIER_CHECKS,
     )
@@ -163,6 +193,8 @@ def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[st
 
     db_path = Path(binding.get("source_campaign_db", ""))
     child_db_path = Path(binding.get("approved_child_db", ""))
+    state_root = _campaign_state_root(db_path)
+    registry_path = state_root / "campaign-registry.sqlite3"
     database_inputs = (
             (db_path, binding.get("source_campaign_db_sha256"), "source approval"),
             (child_db_path, binding.get("approved_child_db_sha256"), "approved child handoff"))
@@ -170,65 +202,97 @@ def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[st
         if (not path.is_absolute() or path.is_symlink() or not path.is_file()
                 or any(parent.is_symlink() for parent in path.parents)):
             raise SeriesAdmissionError(f"{arm_id}: {label} database is missing or unsafe")
+    for path in (db_path, child_db_path, registry_path):
+        for suffix in ("-wal", "-journal"):
+            sidecar = Path(f"{path}{suffix}")
+            if sidecar.exists() and (sidecar.is_symlink() or sidecar.stat().st_size):
+                raise SeriesAdmissionError(f"{arm_id}: active SQLite sidecar blocks pinned admission")
     try:
-        # Read and hash one exact byte snapshot, then query a private immutable
-        # copy. This makes SQLite WAL state and a path swap between hash/open
-        # unable to change the database records after the pin was checked.
-        with tempfile.TemporaryDirectory(prefix="are-protocol-db-") as temporary:
-            snapshots = []
-            for index, (path, expected_digest, label) in enumerate(database_inputs):
-                raw = path.read_bytes()
-                if hashlib.sha256(raw).hexdigest() != expected_digest:
-                    raise SeriesAdmissionError(f"{arm_id}: {label} database hash changed")
-                snapshot = Path(temporary) / f"evidence-{index}.sqlite3"
-                snapshot.write_bytes(raw)
-                snapshots.append(snapshot)
-            source_snapshot, child_snapshot = snapshots
-            uri = source_snapshot.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
-            with sqlite3.connect(uri, uri=True, timeout=5) as db:
-                db.row_factory = sqlite3.Row
-                if int(db.execute("PRAGMA user_version").fetchone()[0]) != 5:
-                    raise SeriesAdmissionError(f"{arm_id}: approval database schema is not v5")
-                row = db.execute(
-                    "SELECT receipt_json FROM evaluator_verifier_receipts "
-                    "WHERE approval_digest=? AND decision='APPROVE'",
-                    (binding.get("approval_digest"),),
-                ).fetchone()
-                if row is None:
-                    raise SeriesAdmissionError(f"{arm_id}: durable APPROVE receipt is absent")
-                receipt = VerifierReceiptV1.model_validate_json(row["receipt_json"])
-                proposal_row = db.execute(
-                    "SELECT proposal_json FROM evaluator_protocol_proposals WHERE proposal_digest=?",
-                    (receipt.proposal_digest,),
-                ).fetchone()
-                if proposal_row is None:
-                    raise SeriesAdmissionError(f"{arm_id}: durable proposal is absent")
-                proposal = MetricDiscoveryProposalV1.model_validate_json(proposal_row["proposal_json"])
-                campaign_row = db.execute(
-                    # v2 campaign databases intentionally use a singleton row with
-                    # integer id=1; campaign_id is carried by durable evaluator
-                    # receipts, not by this table.
-                    "SELECT spec_json,spec_hash FROM campaigns WHERE id=1",
-                ).fetchone()
-            child_uri = child_snapshot.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
-            with sqlite3.connect(child_uri, uri=True, timeout=5) as child_db:
-                child_db.row_factory = sqlite3.Row
-                if int(child_db.execute("PRAGMA user_version").fetchone()[0]) != 5:
-                    raise SeriesAdmissionError(f"{arm_id}: approved child database schema is not v5")
-                child_row = child_db.execute(
-                    "SELECT spec_json,spec_hash FROM campaigns WHERE id=1",
-                ).fetchone()
-                if child_row is None:
-                    raise SeriesAdmissionError(f"{arm_id}: approved child campaign is absent")
-                from bananloop.evaluator_verification import EvaluatorProtocolAuthority
-                authority = object.__new__(EvaluatorProtocolAuthority)
-                authority.conn = child_db
-                authority.require_frozen_reference(
-                    binding.get("protocol_id"), binding.get("protocol_version"),
-                    binding.get("protocol_digest"), binding.get("approval_digest"),
-                    campaign_id=binding.get("child_campaign_id"),
-                    spec_hash=binding.get("child_spec_hash"),
-                )
+        # Pin source, child and registry once, then use only those snapshots
+        # for the receipt, child, saga, allocation and active-owner checks.
+        if (registry_path.is_symlink() or not registry_path.is_file()
+                or any(parent.is_symlink() for parent in registry_path.parents)):
+            raise SeriesAdmissionError(f"{arm_id}: campaign registry is missing or unsafe")
+        snapshots = []
+        digests = []
+        for index, (path, expected_digest, label) in enumerate(database_inputs):
+            raw = path.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest != expected_digest:
+                raise SeriesAdmissionError(f"{arm_id}: {label} database hash changed")
+            snapshot = evidence_root / f"evidence-{index}.sqlite3"
+            snapshot.write_bytes(raw)
+            snapshot.chmod(0o400)
+            snapshots.append(snapshot)
+            digests.append(digest)
+        registry_raw = registry_path.read_bytes()
+        registry_db_sha256 = hashlib.sha256(registry_raw).hexdigest()
+        registry_snapshot = evidence_root / "evidence-registry.sqlite3"
+        registry_snapshot.write_bytes(registry_raw)
+        registry_snapshot.chmod(0o400)
+        source_db_sha256, child_db_sha256 = digests
+        source_snapshot, child_snapshot = snapshots
+        uri = source_snapshot.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
+        with sqlite3.connect(uri, uri=True, timeout=5) as db:
+            db.row_factory = sqlite3.Row
+            if int(db.execute("PRAGMA user_version").fetchone()[0]) != 5:
+                raise SeriesAdmissionError(f"{arm_id}: approval database schema is not v5")
+            row = db.execute(
+                "SELECT receipt_json FROM evaluator_verifier_receipts "
+                "WHERE approval_digest=? AND decision='APPROVE'",
+                (binding.get("approval_digest"),),
+            ).fetchone()
+            if row is None:
+                raise SeriesAdmissionError(f"{arm_id}: durable APPROVE receipt is absent")
+            receipt = VerifierReceiptV1.model_validate_json(row["receipt_json"])
+            proposal_row = db.execute(
+                "SELECT proposal_json FROM evaluator_protocol_proposals WHERE proposal_digest=?",
+                (receipt.proposal_digest,),
+            ).fetchone()
+            if proposal_row is None:
+                raise SeriesAdmissionError(f"{arm_id}: durable proposal is absent")
+            proposal = MetricDiscoveryProposalV1.model_validate_json(proposal_row["proposal_json"])
+            campaign_row = db.execute(
+                # v2 campaign databases intentionally use a singleton row with
+                # integer id=1; campaign_id is carried by durable evaluator
+                # receipts, not by this table.
+                "SELECT spec_json,spec_hash FROM campaigns WHERE id=1",
+            ).fetchone()
+        child_uri = child_snapshot.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
+        with sqlite3.connect(child_uri, uri=True, timeout=5) as child_db:
+            child_db.row_factory = sqlite3.Row
+            if int(child_db.execute("PRAGMA user_version").fetchone()[0]) != 5:
+                raise SeriesAdmissionError(f"{arm_id}: approved child database schema is not v5")
+            child_row = child_db.execute(
+                "SELECT spec_json,spec_hash FROM campaigns WHERE id=1",
+            ).fetchone()
+            if child_row is None:
+                raise SeriesAdmissionError(f"{arm_id}: approved child campaign is absent")
+            from bananloop.evaluator_verification import EvaluatorProtocolAuthority
+            authority = object.__new__(EvaluatorProtocolAuthority)
+            authority.conn = child_db
+            authority.require_frozen_reference(
+                binding.get("protocol_id"), binding.get("protocol_version"),
+                binding.get("protocol_digest"), binding.get("approval_digest"),
+                campaign_id=binding.get("child_campaign_id"),
+                spec_hash=binding.get("child_spec_hash"),
+            )
+        from bananloop.v2_pivot_handoff import verified_pivot_handoff
+        child_for_handoff = parse_campaign_spec_document(child_row["spec_json"])
+        if child_for_handoff.parent is None:
+            raise SeriesAdmissionError(f"{arm_id}: approved child has no immutable pivot parent")
+        grant = verified_pivot_handoff(
+            source_snapshot, registry_snapshot, campaign_id=receipt.campaign_id,
+            spec_hash=receipt.spec_hash,
+            proposal_id=child_for_handoff.parent.pivot_proposal_id,
+            proposal_digest=child_for_handoff.parent.pivot_proposal_digest,
+            child_id=binding["child_campaign_id"],
+            child_spec_hash=binding["child_spec_hash"],
+            allocation_id=child_for_handoff.parent.allocation_id,
+            approval_digest=receipt.approval_digest,
+        )
+        if grant is None or grant.deadline_epoch <= datetime.now(timezone.utc).timestamp():
+            raise SeriesAdmissionError(f"{arm_id}: original Full Optimization child grant is expired or absent")
     except SeriesAdmissionError:
         raise
     except Exception as exc:
@@ -286,7 +350,6 @@ def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[st
     # Pin a real, resumable child campaign and its repository/role context into
     # the ARE handoff.  The Full worker consumes this child directly; it must
     # never start a second Exploration that could mint a different proposal.
-    state_root = db_path.parent.parent
     expected_source_db = state_root / "campaigns" / receipt.campaign_id / "campaign.sqlite3"
     expected_child_db = state_root / "campaigns" / binding.get("child_campaign_id", "") / "campaign.sqlite3"
     if (db_path.resolve() != expected_source_db.resolve()
@@ -316,23 +379,7 @@ def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[st
         raise SeriesAdmissionError(f"{arm_id}: approved Full continuation repository cannot be verified") from exc
     if repo_head != source_sha or repo_dirty:
         raise SeriesAdmissionError(f"{arm_id}: approved Full continuation repository is not clean at source pin")
-    from bananloop.v2_pivot_handoff import verified_pivot_handoff
-    if child_spec.parent is None:
-        raise SeriesAdmissionError(f"{arm_id}: approved child has no immutable pivot parent")
-    try:
-        grant = verified_pivot_handoff(
-            db_path, state_root / "campaign-registry.sqlite3", campaign_id=receipt.campaign_id,
-            spec_hash=receipt.spec_hash, proposal_id=child_spec.parent.pivot_proposal_id,
-            proposal_digest=child_spec.parent.pivot_proposal_digest,
-            child_id=binding["child_campaign_id"], child_spec_hash=binding["child_spec_hash"],
-            allocation_id=child_spec.parent.allocation_id,
-            approval_digest=receipt.approval_digest,
-        )
-    except Exception as exc:
-        raise SeriesAdmissionError(f"{arm_id}: exact automatic Optimization child handoff is invalid") from exc
-    if grant is None or grant.deadline_epoch <= datetime.now(timezone.utc).timestamp():
-        raise SeriesAdmissionError(f"{arm_id}: original Full Optimization child grant is expired or absent")
-    from .v2_campaign_cli import _read_benchmark_binding
+    from bananloop.v2_campaign_cli import _read_benchmark_binding
     benchmark_binding = _read_benchmark_binding(source_spec.goal)
     if (benchmark_binding.get("task_id") != task.get("task_id")
             or benchmark_binding.get("manifest_sha256") != manifest_sha256
@@ -356,9 +403,11 @@ def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[st
         "state_root": str(state_root.resolve()),
         "repo_path": str(continuation_repo.resolve()),
         "source_campaign_db": str(db_path.resolve()),
-        "source_campaign_db_sha256": _hash_file(db_path),
+        "source_campaign_db_sha256": source_db_sha256,
         "child_campaign_db": str(child_db_path.resolve()),
-        "child_campaign_db_sha256": _hash_file(child_db_path),
+        "child_campaign_db_sha256": child_db_sha256,
+        "campaign_registry_db": str(registry_path.resolve()),
+        "campaign_registry_sha256": registry_db_sha256,
         "role_registry_path": str(role_registry_path.resolve()),
         "role_registry_sha256": _hash_file(role_registry_path),
         "benchmark_binding": benchmark_binding,

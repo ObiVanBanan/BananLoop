@@ -5,6 +5,7 @@ This verifies supplied evidence only. A passing gate is not launch authorization
 from __future__ import annotations
 
 import json
+import hashlib
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,9 @@ from .runner import canonical_sha
 
 class GateError(ValueError):
     """Evidence did not satisfy the single-arm launch preconditions."""
+
+
+SINGLE_FULL_DEADLINE_SECONDS = 600
 
 
 def _read_object(path: Path, label: str) -> dict[str, Any]:
@@ -56,14 +60,16 @@ def validate_single_arm_gate(
     digest = canonical_sha({key: value for key, value in manifest.items() if key != "manifest_sha256"})
     if manifest.get("manifest_sha256") != digest or digest != expected_manifest_sha256:
         raise GateError("manifest canonical SHA does not match the pinned SHA")
-    if manifest.get("kind") != "ARE_PREPARATION_ONLY":
-        raise GateError("manifest is not preparation-only")
+    single_full = manifest.get("kind") == "SINGLE_FULL_DEV"
+    if not single_full and manifest.get("kind") != "ARE_PREPARATION_ONLY":
+        raise GateError("manifest is neither preparation-only nor single Full DEV")
     entries = manifest.get("tasks")
-    if not isinstance(entries, list) or len(entries) != 12:
-        raise GateError("manifest must contain exactly 12 tasks")
+    expected_count = 1 if single_full else 12
+    if not isinstance(entries, list) or len(entries) != expected_count:
+        raise GateError(f"manifest must contain exactly {expected_count} tasks")
     ids = [entry.get("task", {}).get("task_id") for entry in entries
            if isinstance(entry, dict) and isinstance(entry.get("task"), dict)]
-    if len(ids) != 12 or len(set(ids)) != 12:
+    if len(ids) != expected_count or len(set(ids)) != expected_count:
         raise GateError("manifest task identities are malformed or duplicated")
     matches = [entry for entry in entries if entry.get("task", {}).get("task_id") == task_id]
     if len(matches) != 1:
@@ -73,6 +79,13 @@ def validate_single_arm_gate(
     expected_arm_id = f"{pair.get('pair_id')}-bananloop_full"
     if len(full_arms) != 1 or arm_id != expected_arm_id:
         raise GateError("selected arm is not the manifest Full arm")
+    if single_full:
+        arms = pair.get("arms")
+        if (not isinstance(arms, list) or len(arms) != 1 or arms[0] != full_arms[0]
+                or arms[0].get("deadline_seconds") != SINGLE_FULL_DEADLINE_SECONDS):
+            raise GateError("single Full DEV manifest must contain only one 600-second Full arm")
+        if not isinstance(manifest.get("model"), str) or not manifest["model"]:
+            raise GateError("single Full DEV manifest model is missing")
     if manifest.get("candidate_source_sha") != candidate_source_sha:
         raise GateError("candidate source SHA differs from manifest")
     checkout = Path(candidate_checkout).resolve()
@@ -85,13 +98,26 @@ def validate_single_arm_gate(
     preflight = _read_object(Path(preflight_path), "preflight")
     if preflight.get("schema") != "bananloop-autonomous-v01-preflight-v1":
         raise GateError("unsupported preflight schema")
-    if (preflight.get("status") != "READY_NON_RPDI_DIAGNOSTIC"
-            or preflight.get("blockers") != []):
-        raise GateError("preflight is not READY_NON_RPDI_DIAGNOSTIC with no blockers")
+    expected_status = "READY_SINGLE_FULL_DEV" if single_full else "READY_NON_RPDI_DIAGNOSTIC"
+    if preflight.get("status") != expected_status or preflight.get("blockers") != []:
+        raise GateError(f"preflight is not {expected_status} with no blockers")
     if preflight.get("manifest_sha256") != digest:
         raise GateError("preflight is not bound to this manifest")
     if preflight.get("candidate_source_sha") != candidate_source_sha:
         raise GateError("preflight is not bound to this candidate source SHA")
+    if single_full:
+        descriptor = Path(preflight.get("runtime_descriptor_path", ""))
+        task = pair["task"]
+        if (preflight.get("scope") != "PUBLIC_DEV_ONLY_SINGLE_FULL"
+                or preflight.get("task_id") != task_id
+                or preflight.get("public_dev_image_id") != task.get("public_dev_image_id")
+                or not descriptor.is_absolute() or descriptor.is_symlink() or not descriptor.is_file()
+                or hashlib.sha256(descriptor.read_bytes()).hexdigest()
+                != preflight.get("runtime_descriptor_sha256")
+                or preflight.get("sandbox_smoke") != "PASS"
+                or preflight.get("model_calls_started") is not False
+                or preflight.get("evaluator_calls_started") is not False):
+            raise GateError("single Full DEV preflight task/runtime/sandbox pins are invalid")
     stamp = preflight.get("generated_at")
     if not isinstance(stamp, str):
         raise GateError("preflight timestamp is missing")
@@ -111,6 +137,6 @@ def validate_single_arm_gate(
         "task_id": task_id,
         "arm_id": arm_id,
         "candidate_source_sha": candidate_source_sha,
-        "preflight_status": "READY_NON_RPDI_DIAGNOSTIC",
+        "preflight_status": expected_status,
         "authorization": "NOT_ESTABLISHED",
     }

@@ -1663,6 +1663,36 @@ def _copy_arm_scoped_harbor_task(overlay: Path, arm_root: Path, arm_id: str,
     return destination
 
 
+def _read_pinned_tracked_instruction(repo: Path, base_sha: str,
+                                     relative_path: str, expected_sha256: str,
+                                     *, timeout_seconds: float) -> bytes:
+    """Verify the worker-visible instruction against a tracked Git blob."""
+    rel = Path(relative_path)
+    if (not isinstance(relative_path, str) or not relative_path or rel.is_absolute()
+            or any(part in {"", ".", ".."} for part in rel.parts)):
+        raise ValueError("approved instruction path is not a safe relative path")
+    repo = Path(repo)
+    if repo.is_symlink() or not repo.is_dir():
+        raise ValueError("approved instruction repository is unsafe")
+    path = repo / rel
+    intermediate = [repo.joinpath(*rel.parts[:index]) for index in range(1, len(rel.parts))]
+    if any(item.is_symlink() for item in intermediate) or path.is_symlink() or not path.is_file():
+        raise ValueError("approved instruction path is missing or unsafe")
+    tracked = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--error-unmatch", "--", relative_path],
+        check=True, capture_output=True, text=True, timeout=timeout_seconds,
+    ).stdout.strip()
+    blob = subprocess.check_output(
+        ["git", "-C", str(repo), "cat-file", "blob", f"{base_sha}:{relative_path}"],
+        stderr=subprocess.PIPE, timeout=timeout_seconds,
+    )
+    working = path.read_bytes()
+    if (tracked != relative_path or working != blob
+            or hashlib.sha256(blob).hexdigest() != expected_sha256):
+        raise ValueError("approved instruction bytes do not match the pinned Git blob")
+    return blob
+
+
 class BananLoopFullBackend:
     """Run the native v2 Exploration -> auto-pivot -> Harbor Optimization path.
 
@@ -1679,7 +1709,9 @@ class BananLoopFullBackend:
                  approve_up_to_calls: int = 0,
                  t2_transport_interruption: bool = False,
                  series_protocol_requirement: dict[str, Any] | None = None,
-                 series_protocol_continuation: dict[str, Any] | None = None):
+                 series_protocol_continuation: dict[str, Any] | None = None,
+                 continuation_instruction_mode: str | None = None,
+                 single_full_claim: dict[str, str] | None = None):
         self.initial_repo = initial_repo.expanduser().resolve(strict=True)
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True)
@@ -1703,6 +1735,14 @@ class BananLoopFullBackend:
         self.t2_transport_interruption = t2_transport_interruption
         self.series_protocol_requirement = dict(series_protocol_requirement or {})
         self.series_protocol_continuation = dict(series_protocol_continuation or {})
+        if continuation_instruction_mode not in {None, "TRACKED_COMMIT"}:
+            raise ValueError("unsupported approved continuation instruction mode")
+        self.continuation_instruction_mode = continuation_instruction_mode
+        self.single_full_claim = dict(single_full_claim or {})
+        if self.single_full_claim and (
+                not isinstance(self.single_full_claim.get("path"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", str(self.single_full_claim.get("token", "")))):
+            raise ValueError("single Full consumption claim is malformed")
         if self.series_protocol_requirement and (
                 self.series_protocol_requirement.get("authority") != "DURABLE_VERIFIER_APPROVAL"
                 or not re.fullmatch(r"[0-9a-f]{64}", str(
@@ -1901,7 +1941,7 @@ class BananLoopFullBackend:
         observed_calls = 0
         optimization_calls = 0
         usage_unknown = False
-        source_overlay: dict[str, str] | None = None
+        source_overlay: dict[str, Any] | None = None
         evaluator_scope: dict[str, Any] | None = None
         def terminal(status: str, **extra: Any) -> dict[str, Any]:
             artifact = CodexDirectBackend.snapshot_final_artifacts(
@@ -1952,8 +1992,13 @@ class BananLoopFullBackend:
 
         instruction_path = source_task / "instruction.md"
         task_toml = source_task / "task.toml"
-        if (instruction_path.is_symlink() or not instruction_path.is_file()
-                or hashlib.sha256(instruction_path.read_bytes()).hexdigest() != task["instruction_sha256"]
+        if instruction_path.is_symlink() or not instruction_path.is_file():
+            return terminal("FAILED_TASK_SOURCE_PIN")
+        try:
+            instruction_bytes = instruction_path.read_bytes()
+        except OSError:
+            return terminal("FAILED_TASK_SOURCE_PIN")
+        if (hashlib.sha256(instruction_bytes).hexdigest() != task["instruction_sha256"]
                 or task_toml.is_symlink() or not task_toml.is_file()
                 or hashlib.sha256(task_toml.read_bytes()).hexdigest() != task["task_sha256"]):
             return terminal("FAILED_TASK_SOURCE_PIN")
@@ -1988,10 +2033,41 @@ class BananLoopFullBackend:
         if attestation is not None:
             overlay_files.append(local_attestation)
         if continuation:
+            approved_binding = continuation.get("benchmark_binding")
+            approved_instruction = (approved_binding.get("instruction_path")
+                                    if isinstance(approved_binding, dict) else None)
+            if (not isinstance(approved_instruction, str) or not approved_instruction
+                    or Path(approved_instruction).is_absolute()
+                    or ".." in Path(approved_instruction).parts):
+                return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+            local_instruction = approved_instruction
+            instruction_in_repo = repo / local_instruction
+            tracked_instruction = self.continuation_instruction_mode == "TRACKED_COMMIT"
+            if tracked_instruction:
+                if local_instruction == ".benchmark-task-instruction.md":
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                try:
+                    committed_bytes = _read_pinned_tracked_instruction(
+                        repo, self.base_sha, local_instruction, task["instruction_sha256"],
+                        timeout_seconds=stage_timeout(10),
+                    )
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                if committed_bytes != instruction_bytes:
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                overlay_files = [name for name in overlay_files if name != ".benchmark-task-instruction.md"]
+            else:
+                if local_instruction != ".benchmark-task-instruction.md":
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                if (instruction_in_repo.is_symlink() or not instruction_in_repo.is_file()
+                        or instruction_in_repo.read_bytes() != instruction_bytes):
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
             for name in overlay_files:
+                expected = instruction_bytes if name == local_instruction else attestation
+                if expected is None:
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
                 path = repo / name
-                expected = instruction_path.read_bytes() if name == local_instruction else attestation
-                if path.is_symlink() or not path.is_file() or expected is None or path.read_bytes() != expected:
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != expected:
                     return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
         elif any((repo / name).exists() or (repo / name).is_symlink() for name in overlay_files):
             return terminal("FAILED_INSTRUCTION_PATH_COLLISION")
@@ -2002,9 +2078,17 @@ class BananLoopFullBackend:
         if continuation:
             source_overlay = {
                 "base_commit": self.base_sha,
-                "overlay_commit": self.base_sha,
+                "overlay_commit": None if tracked_instruction else self.base_sha,
                 "instruction_path": local_instruction,
-                "instruction_sha256": hashlib.sha256(instruction_path.read_bytes()).hexdigest(),
+                "instruction_sha256": hashlib.sha256(instruction_bytes).hexdigest(),
+                "instruction_materialization": (
+                    "TRACKED_IN_PINNED_BASE_COMMIT" if tracked_instruction
+                    else "APPROVED_TASK_OVERLAY"
+                ),
+                "instruction_materialization": (
+                    "TRACKED_IN_PINNED_BASE_COMMIT" if tracked_instruction
+                    else "APPROVED_TASK_OVERLAY"
+                ),
                 "candidate_path": candidate_path,
                 "candidate_sha256": hashlib.sha256(candidate_file.read_bytes()).hexdigest(),
             }
@@ -2347,6 +2431,9 @@ class BananLoopFullBackend:
             bl_config["time_limit_seconds"] = max(1, min(3600, int(remaining)))
             bl_config["repo"] = str(repo)
             bl_config["state_dir"] = str(state_dir)
+            if self.single_full_claim:
+                bl_config["single_full_claim_path"] = self.single_full_claim["path"]
+                bl_config["single_full_claim_token"] = self.single_full_claim["token"]
             child_remaining = child_deadline_epoch - time.time()
             if child_remaining <= 0:
                 return terminal("PROTOCOL_REJECTED", failure_reason="approved Optimization child grant expired during preparation")

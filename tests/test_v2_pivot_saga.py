@@ -238,17 +238,20 @@ def _record_known_token_budget_breach(setup, *, add_marker=True):
     return receipt
 
 
-def _seed_parent_protocol_approval(setup):
+def _seed_parent_protocol_approval(setup, *, bundle_bytes=None):
     parent_spec = setup["parent_spec"]
     published = (
         setup["registry"].resolve(setup["parent_id"], activate=False)[0]
         / "rpdi05" / "published"
     )
     published.mkdir(parents=True, exist_ok=True)
-    bundle_io = io.BytesIO()
-    with zipfile.ZipFile(bundle_io, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("evaluate.py", "# approved fixture\n")
-    bundle = bundle_io.getvalue()
+    if bundle_bytes is None:
+        bundle_io = io.BytesIO()
+        with zipfile.ZipFile(bundle_io, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("evaluate.py", "# approved fixture\n")
+        bundle = bundle_io.getvalue()
+    else:
+        bundle = bundle_bytes
     bundle_digest = hashlib.sha256(bundle).hexdigest()
     (published / bundle_digest).write_bytes(bundle)
     input_bytes = [b"case input one", b"case input two"]

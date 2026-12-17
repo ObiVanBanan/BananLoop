@@ -1213,6 +1213,10 @@ def parser() -> argparse.ArgumentParser:
                              help="approve calls for this invocation; a Full Auto resume defaults to its saved remainder")
     v2_optimize.add_argument("--resume", action="store_true",
                              help="resume a durably paused Optimization campaign after this invocation is approved")
+    v2_optimize.add_argument("--single-full-claim-path",
+                             help=argparse.SUPPRESS)
+    v2_optimize.add_argument("--single-full-claim-token",
+                             help=argparse.SUPPRESS)
     v2_optimize.add_argument("--timeout-seconds", type=int, default=120)
     v2_optimize.set_defaults(func=cmd_v2_optimize)
 

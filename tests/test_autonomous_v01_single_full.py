@@ -1,0 +1,441 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from benchmarks.autonomous_v01 import runner
+from benchmarks.autonomous_v01 import series_protocol_admission
+from benchmarks.autonomous_v01 import single_full
+from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline
+
+
+def _checkout(tmp_path: Path) -> tuple[Path, str]:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run(["git", "-C", str(checkout), "config", "user.name", "test"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "config", "user.email", "test@example.invalid"], check=True)
+    (checkout / "solution.py").write_text("pass\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(checkout), "add", "solution.py"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "commit", "-q", "-m", "base"], check=True)
+    sha = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    return checkout, sha
+
+
+def _manifest(task: dict, sha: str) -> dict:
+    return single_full.build_single_full_manifest(
+        task=task, source_sha=sha, model="gpt-6-luna", reasoning="medium",
+        codex_version="codex-cli 0.178.0",
+    )
+
+
+def _files(tmp_path: Path):
+    checkout, sha = _checkout(tmp_path)
+    task = {"task_id": "public-task", "task_sha256": "a" * 64,
+            "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
+            "adapter": {"adapter_id": "public-v1", "candidate_path": "solution.py"}}
+    manifest = _manifest(task, sha)
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    preflight_path = tmp_path / "preflight.json"
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    descriptor_path = runtime_root / "public-task.json"
+    descriptor_path.write_text("{}\n", encoding="utf-8")
+    preflight_path.write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-preflight-v1",
+        "status": "READY_SINGLE_FULL_DEV", "scope": "PUBLIC_DEV_ONLY_SINGLE_FULL",
+        "blockers": [], "manifest_sha256": manifest["manifest_sha256"],
+        "candidate_source_sha": sha, "generated_at": now.isoformat(),
+        "task_id": "public-task", "public_dev_image_id": task["public_dev_image_id"],
+        "runtime_descriptor_path": str(descriptor_path),
+        "runtime_descriptor_sha256": hashlib.sha256(descriptor_path.read_bytes()).hexdigest(),
+        "sandbox_smoke": "PASS", "model_calls_started": False,
+        "evaluator_calls_started": False,
+    }), encoding="utf-8")
+    return checkout, sha, task, manifest, manifest_path, preflight_path, runtime_root, now
+
+
+def test_manifest_freezes_one_full_dev_task_and_never_direct_or_holdout():
+    task = {"task_id": "public-task", "task_sha256": "a" * 64,
+            "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
+            "adapter": {"adapter_id": "public-v1", "candidate_path": "solution.py"}}
+    manifest = _manifest(task, "d" * 40)
+    assert manifest["kind"] == "SINGLE_FULL_DEV"
+    assert manifest["scope"] == "PUBLIC_DEV_ONLY"
+    assert len(manifest["tasks"]) == 1
+    assert manifest["tasks"][0]["arms"] == [{
+        "system": "bananloop_full", "deadline_seconds": 600, "usage_policy": "OBSERVE_ONLY",
+    }]
+    assert manifest["manifest_sha256"] == runner.canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    )
+
+
+def test_authorized_single_full_claim_is_consumed_once(tmp_path, monkeypatch):
+    (checkout, sha, task, manifest, manifest_path, preflight_path,
+     runtime_root, now) = _files(tmp_path)
+    state_root = tmp_path / "state"
+    repo_path = str(checkout.resolve())
+    state_path = str(state_root.resolve())
+    continuation = {
+        "repo_path": repo_path, "state_root": state_path,
+        "original_deadline_epoch": time.time() + 300,
+        "approval_digest": "d" * 64, "child_campaign_id": "child",
+        "child_spec_hash": "e" * 64,
+    }
+    continuation["continuation_sha256"] = runner.canonical_sha(continuation)
+    proof = {
+        "authority": "DURABLE_VERIFIER_APPROVAL", "campaign_id": "parent",
+        "spec_hash": "1" * 64, "proposal_digest": "2" * 64,
+        "receipt_digest": "3" * 64, "approval_digest": "d" * 64,
+        "child_campaign_id": "child", "child_spec_hash": "e" * 64,
+        "protocol_id": "public-task-protocol", "protocol_version": 1,
+        "protocol_digest": "4" * 64, "evaluator_bundle_sha256": "5" * 64,
+        "evaluator_fixture_sha256": "6" * 64, "source_snapshot_id": sha,
+        "continuation": continuation,
+    }
+    monkeypatch.setattr(series_protocol_admission, "_verify_full_approval",
+                        lambda *args, **kwargs: proof)
+    binding = {"evaluator_bundle_sha256": "5" * 64,
+               "evaluator_fixture_sha256": "6" * 64}
+    deadline = ArmDeadline.start(120)
+    authorization_path = tmp_path / "authorization.json"
+    authorization = single_full.authorize_single_full(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=checkout, runtime_root=runtime_root,
+        expected_manifest_sha256=manifest["manifest_sha256"], task_id=task["task_id"],
+        candidate_source_sha=sha, launcher_arm_id="single-public-task-bananloop_full",
+        approval_binding=binding, deadline_epoch=deadline.epoch,
+        output_path=authorization_path, now=now,
+    )
+    assert authorization["protocol_authority"]["receipt_digest"] == "3" * 64
+    assert authorization["approved_child_continuation"] == continuation
+
+    dispatches = []
+    def fake_launch(**kwargs):
+        dispatches.append(kwargs)
+        return {"status": "COMPLETED", "cleanup_status": "CLEANED"}
+    monkeypatch.setattr("benchmarks.autonomous_v01.full_arm_launch.launch_full_arm", fake_launch)
+    harbor = tmp_path / "harbor"
+    harbor.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    harbor.chmod(0o755)
+    call = dict(
+        authorization_path=authorization_path, manifest_path=manifest_path,
+        preflight_path=preflight_path, candidate_checkout=checkout,
+        runtime_root=runtime_root, expected_manifest_sha256=manifest["manifest_sha256"],
+        task_id=task["task_id"], candidate_source_sha=sha,
+        launcher_arm_id="single-public-task-bananloop_full", model="gpt-6-luna",
+        harbor_binary=harbor, python_binary="python",
+        state_root=state_root, arm_root=tmp_path / "arm",
+        deadline=deadline, candidate_path=checkout / "solution.py",
+    )
+    reset_deadline = ArmDeadline.start(120)
+    assert reset_deadline.epoch > deadline.epoch
+    call["deadline"] = reset_deadline
+    with pytest.raises(single_full.SingleFullAdmissionError, match="deadline/repository"):
+        single_full.launch_authorized_single_full(**call)
+    assert not list((state_root / "single-full-consumption").glob("*.json"))
+    call["deadline"] = deadline
+    receipt = single_full.launch_authorized_single_full(**call)
+    assert receipt["cleanup_status"] == "CLEANED"
+    assert len(dispatches) == 1
+    passed_claim = dispatches[0]["backend_config"]["backend_kwargs"]["single_full_claim"]
+    assert Path(passed_claim["path"]).is_file()
+    assert passed_claim["token"] == authorization["authorization_sha256"]
+    call["arm_root"] = tmp_path / "different-result-root" / "arm"
+    with pytest.raises(single_full.SingleFullAdmissionError, match="already consumed|already consumed|replay denied"):
+        single_full.launch_authorized_single_full(**call)
+    assert len(dispatches) == 1
+
+
+def test_single_full_authorization_denies_modified_manifest(tmp_path):
+    (checkout, sha, task, manifest, manifest_path, preflight_path,
+     runtime_root, now) = _files(tmp_path)
+    manifest_path.write_text(json.dumps({**manifest, "model": "tampered"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="manifest canonical SHA"):
+        single_full.authorize_single_full(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            candidate_checkout=checkout, runtime_root=runtime_root,
+            expected_manifest_sha256=manifest["manifest_sha256"], task_id=task["task_id"],
+            candidate_source_sha=sha, launcher_arm_id="single-public-task-bananloop_full",
+            approval_binding={}, deadline_epoch=time.time() + 120,
+            output_path=tmp_path / "authorization.json", now=now,
+        )
+
+
+def test_durable_evidence_writer_never_overwrites_a_claim(tmp_path):
+    path = tmp_path / "claim.json"
+    single_full._write_json(path, {"state": "CONSUMED"}, create_new=True)
+    with pytest.raises(FileExistsError):
+        single_full._write_json(path, {"state": "RETRY"}, create_new=True)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"state": "CONSUMED"}
+
+
+def test_protocol_child_consumption_survives_new_authorization_and_result_root(tmp_path):
+    state_root = tmp_path / "state"
+    child_id = "approved-child-1"
+    key = hashlib.sha256(child_id.encode()).hexdigest()
+    claim = state_root / "single-full-consumption" / f"{key}.json"
+    single_full._consume_once(claim, {"authorization_sha256": "a" * 64})
+    with pytest.raises(single_full.SingleFullAdmissionError, match="already consumed"):
+        single_full._consume_once(claim, {"authorization_sha256": "b" * 64})
+    assert json.loads(claim.read_text(encoding="utf-8"))["authorization_sha256"] == "a" * 64
+
+
+def test_v2_optimize_blocks_cross_entrypoint_replay_after_single_full_claim(tmp_path):
+    from bananloop.v2_optimization_cli import (
+        V2OptimizationCLIError, _consume_single_full_child_claim,
+    )
+
+    child_id = "approved-child-2"
+    state_root = tmp_path / "state"
+    claim_dir = state_root / "single-full-consumption"
+    claim_dir.mkdir(parents=True)
+    key = hashlib.sha256(child_id.encode()).hexdigest()
+    claim = claim_dir / f"{key}.json"
+    token = "c" * 64
+    claim.write_text(json.dumps({
+        "child_campaign_id": child_id, "authorization_sha256": token,
+    }), encoding="utf-8")
+    with pytest.raises(V2OptimizationCLIError, match="already claimed"):
+        _consume_single_full_child_claim(
+            state_root=state_root, campaign_id=child_id, claim_path=None, claim_token=None,
+        )
+    _consume_single_full_child_claim(
+        state_root=state_root, campaign_id=child_id,
+        claim_path=str(claim), claim_token=token,
+    )
+    with pytest.raises(V2OptimizationCLIError, match="already consumed"):
+        _consume_single_full_child_claim(
+            state_root=state_root, campaign_id=child_id,
+            claim_path=str(claim), claim_token=token,
+        )
+
+
+def test_v2_optimize_same_claim_token_is_exclusive_under_concurrency(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from bananloop.v2_optimization_cli import (
+        V2OptimizationCLIError, _consume_single_full_child_claim,
+    )
+
+    child_id = "approved-child-concurrent"
+    state_root = tmp_path / "state"
+    claim_dir = state_root / "single-full-consumption"
+    claim_dir.mkdir(parents=True)
+    token = "d" * 64
+    claim = claim_dir / f"{hashlib.sha256(child_id.encode()).hexdigest()}.json"
+    claim.write_text(json.dumps({
+        "child_campaign_id": child_id, "authorization_sha256": token,
+    }), encoding="utf-8")
+    barrier = Barrier(2)
+
+    def consume():
+        barrier.wait()
+        try:
+            _consume_single_full_child_claim(
+                state_root=state_root, campaign_id=child_id,
+                claim_path=str(claim), claim_token=token,
+            )
+            return "started"
+        except V2OptimizationCLIError:
+            return "denied"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _index: consume(), range(2)))
+    assert sorted(outcomes) == ["denied", "started"]
+    assert claim.with_name(claim.name + ".started").is_file()
+
+
+def test_protocol_admission_resolves_campaign_registry_root(tmp_path):
+    database = tmp_path / "state" / "campaigns" / "parent" / "campaign.sqlite3"
+    database.parent.mkdir(parents=True)
+    database.touch()
+    assert series_protocol_admission._campaign_state_root(database) == tmp_path / "state"
+    with pytest.raises(series_protocol_admission.SeriesAdmissionError):
+        series_protocol_admission._campaign_state_root(tmp_path / "state" / "campaign.sqlite3")
+
+
+def test_full_approval_reads_real_sqlite_receipt_child_and_registry_snapshots(tmp_path):
+    import base64
+    import hashlib
+    import io
+    import sqlite3
+    import zipfile
+
+    from bananloop.contracts import CapabilityPolicyV2
+    from bananloop.evaluator_fixture import (
+        EvaluatorFixtureCaseV1, EvaluatorFixtureTierV1, EvaluatorFixtureV1,
+    )
+    from bananloop.roles import RoleDefinitionV1, RoleRegistryV1
+    from bananloop.v2_campaign_cli import _record_current_run_pivot_handoffs
+    from test_v2_pivot_saga import _proposal_for_child, _saga, _seed_parent_protocol_approval, _setup
+    from bananloop.v2_campaign_cli import _auto_child_pivot_status
+
+    setup = _setup(tmp_path, isolated_state=True)
+    repo = setup["repo"]
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "answer.py").write_text("answer = 42\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "src/answer.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.invalid", "commit", "-qm", "pinned"], check=True)
+    source_sha = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True,
+    ).strip()
+    bundle_io = io.BytesIO()
+    with zipfile.ZipFile(bundle_io, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("evaluate.py", "# public DEV evaluator\n")
+    bundle = bundle_io.getvalue()
+    fixture = EvaluatorFixtureV1(
+        evaluator_bundle_base64=base64.b64encode(bundle).decode("ascii"),
+        execution_backend_id="public-evaluator",
+        entrypoint=("python", "{evaluator}/evaluate.py"),
+        tiers=(
+            EvaluatorFixtureTierV1(tier="dev", cases=(EvaluatorFixtureCaseV1(
+                case_id="dev-1", input_base64=base64.b64encode(b"public input").decode("ascii"),
+            ),)),
+            EvaluatorFixtureTierV1(tier="validation", cases=(EvaluatorFixtureCaseV1(
+                case_id="validation-1", input_base64=base64.b64encode(b"validation input").decode("ascii"),
+            ),)),
+        ),
+    )
+    fixture_path = tmp_path / "runtime" / "fixture.json"
+    fixture_path.parent.mkdir()
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    effective_fixture_digest = fixture.model_copy(update={"tiers": (fixture.tiers[0],)}).content_digest()
+    role = RoleDefinitionV1(
+        role_id="researcher", adapter="codex", provider="openai", model="test-model",
+        model_version="offline-v1", prompt_digest="1" * 64,
+        capability_policy=CapabilityPolicyV2(
+            tools=(), read_paths=(), write_paths=(), backend="ISOLATED", network_access=False,
+        ), context_fields=("campaign_goal",), min_instances=0, max_instances=1,
+        calls_per_instance=1, tokens_per_instance=1,
+    )
+    role_registry = RoleRegistryV1(registry_id="admission-test", roles=(role,))
+    role_path = tmp_path / "runtime" / "roles.json"
+    role_path.write_text(role_registry.model_dump_json(), encoding="utf-8")
+
+    task = {
+        "task_id": "public-task",
+        "task_sha256": "a" * 64,
+        "instruction_sha256": "b" * 64,
+        "adapter": {"adapter_id": "public-adapter-v1", "candidate_path": "src/answer.py",
+                    "public_output_path": "result.json", "metric_id": "quality",
+                    "metric_field": "score", "direction": "MAXIMIZE", "aggregation": "MEAN"},
+        "public_dev_image_id": "sha256:" + "c" * 64,
+    }
+    manifest_sha = "d" * 64
+    bundle_sha = hashlib.sha256(bundle).hexdigest()
+    instruction_path = "benchmarks/autoresearchexam/public-task-material/selected/public-task/instruction.md"
+    binding_goal = {
+        "schema": "bananloop-autonomous-v01-pivot-binding-v1",
+        "manifest_sha256": manifest_sha, "task_id": task["task_id"],
+        "task_sha256": task["task_sha256"], "instruction_sha256": task["instruction_sha256"],
+        "adapter_id": task["adapter"]["adapter_id"], "execution_backend_id": "public-evaluator",
+        "evaluator_fixture_sha256": effective_fixture_digest,
+        "evaluator_bundle_sha256": bundle_sha, "candidate_path": task["adapter"]["candidate_path"],
+        "instruction_path": instruction_path, "public_output_path": "result.json",
+        "public_dev_image_id": task["public_dev_image_id"], "metric_field": "score",
+        "metric_direction": "MAXIMIZE", "model": "gpt-6-luna",
+        "permissions": {"read": sorted([task["adapter"]["candidate_path"], instruction_path]),
+                        "write": [task["adapter"]["candidate_path"]], "network_access": False},
+        "deadline_seconds": 600,
+    }
+    goal = "BANANLOOP_BENCHMARK_BINDING_V1:" + json.dumps(binding_goal, sort_keys=True, separators=(",", ":")) + "\nImprove public DEV."
+    parent_spec = setup["parent_spec"].model_copy(update={
+        "goal": goal, "base_commit": source_sha,
+        "evaluator_fixture_digest": effective_fixture_digest,
+        "role_registry_digest": role_registry.digest(),
+    })
+    setup["parent_spec"] = parent_spec
+    with sqlite3.connect(setup["parent_db"]) as db:
+        db.execute("UPDATE campaigns SET spec_json=?,spec_hash=? WHERE id=1", (
+            json.dumps(parent_spec.model_dump(mode="json"), sort_keys=True, separators=(",", ":")),
+            parent_spec.approved_hash(),
+        ))
+    protocol, proposal_seed, receipt = _seed_parent_protocol_approval(setup, bundle_bytes=bundle)
+
+    child_payload = dict(setup["child_spec"])
+    child_payload["mode"] = "OPTIMIZATION"
+    child_payload["base_commit"] = source_sha
+    child_payload["role_registry_digest"] = role_registry.digest()
+    child_payload["evaluator_fixture_digest"] = effective_fixture_digest
+    child_payload["evaluation"] = {
+        "protocol_id": protocol.protocol_id, "version": protocol.version,
+        "approval_digest": receipt.approval_digest,
+        "content_sha256": protocol.content_digest(),
+    }
+    proposal = _proposal_for_child(setup, child_payload)
+    _saga(setup).record_pivot_proposal(proposal)
+    child_result = _saga(setup).create_child(
+        idempotency_key=f"benchmark-auto-{proposal.proposal_id}",
+        proposal=proposal, child_spec=child_payload,
+    )
+    pivot = {
+        "status": _auto_child_pivot_status(child_result),
+        "proposal_id": proposal.proposal_id, "proposal_digest": proposal.digest,
+        "child_campaign_id": child_result["child_campaign_id"],
+        "child_spec_hash": child_result["child_spec_hash"],
+        "allocation_id": child_result["allocation_id"],
+    }
+    _record_current_run_pivot_handoffs(
+        database=setup["parent_db"], campaign_id=setup["parent_id"],
+        attempt_id="admission-test", request_id="admission-test", pivots=[pivot],
+        deadline_epoch=time.time() + 300, approved_calls=2,
+    )
+    descriptor = {
+        "task_id": task["task_id"], "fixture_path": str(fixture_path),
+        "fixture_sha256": hashlib.sha256(fixture_path.read_bytes()).hexdigest(),
+    }
+    source_db = setup["parent_db"]
+    child_db = setup["state_root"] / "campaigns" / child_result["child_campaign_id"] / "campaign.sqlite3"
+    approval_binding = {
+        "source_campaign_db": str(source_db),
+        "source_campaign_db_sha256": hashlib.sha256(source_db.read_bytes()).hexdigest(),
+        "approved_child_db": str(child_db),
+        "approved_child_db_sha256": hashlib.sha256(child_db.read_bytes()).hexdigest(),
+        "campaign_id": receipt.campaign_id,
+        "spec_hash": receipt.spec_hash,
+        "proposal_digest": proposal_seed.proposal_digest,
+        "receipt_digest": receipt.receipt_digest,
+        "approval_digest": receipt.approval_digest,
+        "protocol_id": protocol.protocol_id, "protocol_version": protocol.version,
+        "protocol_digest": protocol.content_digest(),
+        "child_campaign_id": child_result["child_campaign_id"],
+        "child_spec_hash": child_result["child_spec_hash"],
+        "evaluator_bundle_sha256": bundle_sha,
+        "evaluator_fixture_sha256": effective_fixture_digest,
+        "role_registry_path": str(role_path),
+    }
+    proof = series_protocol_admission._verify_full_approval(
+        approval_binding, arm_id="public-task--bananloop_full", task=task,
+        source_sha=source_sha, manifest_sha256=manifest_sha,
+        runtime_descriptor=descriptor,
+    )
+    assert proof["authority"] == "DURABLE_VERIFIER_APPROVAL"
+    assert proof["receipt_digest"] == receipt.receipt_digest
+    assert proof["continuation"]["campaign_registry_sha256"] == hashlib.sha256(
+        (setup["state_root"] / "campaign-registry.sqlite3").read_bytes(),
+    ).hexdigest()
+    with sqlite3.connect(setup["state_root"] / "campaign-registry.sqlite3") as registry_db:
+        registry_db.execute(
+            "UPDATE child_allocations SET parent_id='different-parent' WHERE allocation_id=?",
+            (child_result["allocation_id"],),
+        )
+    with pytest.raises(series_protocol_admission.SeriesAdmissionError,
+                       match="exact automatic Optimization child handoff is invalid|durable approval records|active SQLite sidecar"):
+        series_protocol_admission._verify_full_approval(
+            approval_binding, arm_id="public-task--bananloop_full", task=task,
+            source_sha=source_sha, manifest_sha256=manifest_sha,
+            runtime_descriptor=descriptor,
+        )
