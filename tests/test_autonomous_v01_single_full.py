@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -364,6 +365,40 @@ def test_durable_evidence_writer_never_overwrites_a_claim(tmp_path):
     with pytest.raises(FileExistsError):
         single_full._write_json(path, {"state": "RETRY"}, create_new=True)
     assert json.loads(path.read_text(encoding="utf-8")) == {"state": "CONSUMED"}
+
+
+def test_exclusive_claim_keeps_replay_fence_without_o_nofollow(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    path = tmp_path / "claims" / "once.json"
+    single_full._consume_once(path, {"claim": "first"})
+    assert json.loads(path.read_text(encoding="utf-8")) == {"claim": "first"}
+    with pytest.raises(single_full.SingleFullAdmissionError, match="already consumed"):
+        single_full._consume_once(path, {"claim": "replay"})
+
+
+def test_v2_child_claim_keeps_replay_fence_without_o_nofollow(tmp_path, monkeypatch):
+    from bananloop.v2_optimization_cli import (
+        V2OptimizationCLIError, _consume_single_full_child_claim,
+    )
+
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    child_id = "approved-child-without-nofollow"
+    state_root = tmp_path / "state"
+    claim_dir = state_root / "single-full-consumption"
+    claim_dir.mkdir(parents=True)
+    key = hashlib.sha256(child_id.encode()).hexdigest()
+    claim = claim_dir / f"{key}.json"
+    token = "d" * 64
+    claim.write_text(json.dumps({
+        "child_campaign_id": child_id, "authorization_sha256": token,
+    }), encoding="utf-8")
+    _consume_single_full_child_claim(
+        state_root=state_root, campaign_id=child_id, claim_path=str(claim), claim_token=token,
+    )
+    with pytest.raises(V2OptimizationCLIError, match="already consumed"):
+        _consume_single_full_child_claim(
+            state_root=state_root, campaign_id=child_id, claim_path=str(claim), claim_token=token,
+        )
 
 
 def test_protocol_child_consumption_survives_new_authorization_and_result_root(tmp_path):

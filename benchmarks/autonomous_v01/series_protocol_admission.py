@@ -14,6 +14,7 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -222,18 +223,20 @@ def _verify_full_approval_snapshot(binding: dict[str, Any], *, arm_id: str,
                 raise SeriesAdmissionError(f"{arm_id}: {label} database hash changed")
             snapshot = evidence_root / f"evidence-{index}.sqlite3"
             snapshot.write_bytes(raw)
-            snapshot.chmod(0o400)
+            if os.name != "nt":
+                snapshot.chmod(0o400)
             snapshots.append(snapshot)
             digests.append(digest)
         registry_raw = registry_path.read_bytes()
         registry_db_sha256 = hashlib.sha256(registry_raw).hexdigest()
         registry_snapshot = evidence_root / "evidence-registry.sqlite3"
         registry_snapshot.write_bytes(registry_raw)
-        registry_snapshot.chmod(0o400)
+        if os.name != "nt":
+            registry_snapshot.chmod(0o400)
         source_db_sha256, child_db_sha256 = digests
         source_snapshot, child_snapshot = snapshots
         uri = source_snapshot.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
-        with sqlite3.connect(uri, uri=True, timeout=5) as db:
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
             db.row_factory = sqlite3.Row
             if int(db.execute("PRAGMA user_version").fetchone()[0]) != 5:
                 raise SeriesAdmissionError(f"{arm_id}: approval database schema is not v5")
@@ -259,7 +262,7 @@ def _verify_full_approval_snapshot(binding: dict[str, Any], *, arm_id: str,
                 "SELECT spec_json,spec_hash FROM campaigns WHERE id=1",
             ).fetchone()
         child_uri = child_snapshot.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
-        with sqlite3.connect(child_uri, uri=True, timeout=5) as child_db:
+        with closing(sqlite3.connect(child_uri, uri=True, timeout=5)) as child_db:
             child_db.row_factory = sqlite3.Row
             if int(child_db.execute("PRAGMA user_version").fetchone()[0]) != 5:
                 raise SeriesAdmissionError(f"{arm_id}: approved child database schema is not v5")

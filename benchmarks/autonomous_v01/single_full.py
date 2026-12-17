@@ -13,6 +13,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,31 @@ from .single_arm_gate import SINGLE_FULL_DEADLINE_SECONDS, validate_single_arm_g
 
 class SingleFullAdmissionError(ValueError):
     """Single Full DEV manifest or authority did not satisfy its exact pins."""
+
+
+def _nofollow_flag() -> int:
+    # Windows does not expose O_NOFOLLOW; O_EXCL still makes CREATE_NEW
+    # atomic there, while the path checks below reject existing symlinks.
+    return getattr(os, "O_NOFOLLOW", 0)
+
+
+def _fsync_directory(path: Path) -> None:
+    # Python cannot open Windows directories for FlushFileBuffers. File data
+    # itself is fsynced, and Windows CREATE_NEW preserves the exclusive claim.
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _set_readonly(path: Path) -> None:
+    # On Windows chmod(read-only) prevents normal temp-root cleanup and is not
+    # an immutability boundary; all evidence is instead checked by its digest.
+    if os.name != "nt":
+        path.chmod(0o400)
 
 
 def sha256_file(path: Path) -> str:
@@ -38,7 +64,9 @@ def _write_json(path: Path, value: dict[str, Any], *, create_new: bool = False) 
     path.parent.mkdir(parents=True, exist_ok=True)
     raw = (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     if create_new:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        if path.is_symlink() or path.parent.is_symlink():
+            raise SingleFullAdmissionError("new evidence path is unsafe")
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _nofollow_flag(), 0o600)
         with os.fdopen(fd, "wb") as stream:
             stream.write(raw)
             stream.flush()
@@ -66,14 +94,12 @@ def _consume_once(path: Path, value: dict[str, Any]) -> None:
     created_parent = not path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
     if created_parent:
-        parent_fd = os.open(path.parent.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(parent_fd)
-        finally:
-            os.close(parent_fd)
+        _fsync_directory(path.parent.parent)
     raw = (json.dumps(value, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
     try:
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o400)
+        if path.is_symlink() or path.parent.is_symlink():
+            raise SingleFullAdmissionError("single Full consumption ledger path is unsafe")
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _nofollow_flag(), 0o400)
     except FileExistsError as exc:
         raise SingleFullAdmissionError("approved child was already consumed; replay denied") from exc
     try:
@@ -81,11 +107,7 @@ def _consume_once(path: Path, value: dict[str, Any]) -> None:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+        _fsync_directory(path.parent)
     except Exception:
         # A created claim intentionally remains a fence if writing or fsync
         # fails: never turn a possibly dispatched child into a retry.
@@ -278,7 +300,9 @@ def create_single_full_preflight(*, manifest_path: Path,
         "evaluator_calls_started": False,
     }
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(output_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    if output_path.is_symlink() or output_path.parent.is_symlink():
+        raise SingleFullAdmissionError("preflight output path is unsafe")
+    fd = os.open(output_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | _nofollow_flag(), 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump(report, stream, sort_keys=True, allow_nan=False)
         stream.write("\n")
@@ -383,7 +407,7 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
         stream.write(dev_fixture.canonical_bytes())
         stream.flush()
         os.fsync(stream.fileno())
-    dev_fixture_path.chmod(0o400)
+    _set_readonly(dev_fixture_path)
     bundle = base64.b64decode(dev_fixture.evaluator_bundle_base64, validate=True)
     instruction_path = f"benchmarks/autoresearchexam/public-task-material/selected/{task_id}/instruction.md"
     instruction = runner._read_pinned_tracked_instruction(
@@ -526,7 +550,7 @@ def approval_binding_from_exploration(*, report: dict[str, Any],
     # then pin immutable main-file bytes for the shared verifier.
     for database in (source_db, child_db, registry_db):
         try:
-            with sqlite3.connect(database, timeout=5) as connection:
+            with closing(sqlite3.connect(database, timeout=5)) as connection:
                 result = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
                 if result and result[0] != 0:
                     raise SingleFullAdmissionError("campaign DB WAL checkpoint is still busy")
@@ -534,7 +558,7 @@ def approval_binding_from_exploration(*, report: dict[str, Any],
             raise SingleFullAdmissionError("campaign DB could not be finalized safely") from exc
     try:
         uri = source_db.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
-        with sqlite3.connect(uri, uri=True, timeout=5) as connection:
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as connection:
             connection.row_factory = sqlite3.Row
             row = connection.execute(
                 "SELECT receipt_json FROM evaluator_verifier_receipts "
@@ -547,7 +571,7 @@ def approval_binding_from_exploration(*, report: dict[str, Any],
                 "SELECT spec_hash FROM campaigns WHERE id=1",
             ).fetchone()
         child_uri = child_db.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
-        with sqlite3.connect(child_uri, uri=True, timeout=5) as connection:
+        with closing(sqlite3.connect(child_uri, uri=True, timeout=5)) as connection:
             child = connection.execute("SELECT spec_hash FROM campaigns WHERE id=1").fetchone()
     except SingleFullAdmissionError:
         raise
@@ -663,7 +687,7 @@ def authorize_single_full(*, manifest_path: Path, preflight_path: Path,
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, output_path)
-        os.chmod(output_path, 0o400)
+        _set_readonly(output_path)
     finally:
         try:
             os.unlink(temporary)

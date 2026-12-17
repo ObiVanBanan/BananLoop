@@ -388,18 +388,23 @@ def _consume_single_full_child_claim(*, state_root: Path, campaign_id: str,
                       "state": "CONSUMED_BEFORE_MODEL_OR_EVALUATOR_DISPATCH"},
                      sort_keys=True, allow_nan=False).encode() + b"\n"
     try:
-        fd = os.open(started, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o400)
+        if started.is_symlink():
+            raise V2OptimizationCLIError("single Full child execution claim path is unsafe")
+        fd = os.open(
+            started, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o400,
+        )
     except FileExistsError as exc:
         raise V2OptimizationCLIError("single Full child execution was already consumed; replay denied") from exc
     with os.fdopen(fd, "wb") as stream:
         stream.write(raw)
         stream.flush()
         os.fsync(stream.fileno())
-    directory_fd = os.open(expected.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(directory_fd)
-    finally:
-        os.close(directory_fd)
+    if os.name != "nt":
+        directory_fd = os.open(expected.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
 
 
 def _record_provider_call(database: Path, receipt: dict[str, Any]) -> None:
