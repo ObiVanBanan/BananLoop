@@ -5,6 +5,7 @@ import hashlib
 import pytest
 
 from benchmarks.autoresearchexam.prepare_autonomous_task_job import (
+    JSON_PUBLIC_DEV_ADAPTERS,
     PreparationError,
     _optimizer_visible_instruction,
     optimizer_instruction_path,
@@ -32,6 +33,12 @@ def test_optimizer_instruction_accepts_pinned_tracked_continuation(tmp_path):
         "sketched-newton-cov-estimator/instruction.md"
     )
     assert optimizer_visible_paths("candidate.py", visible) == [visible, "candidate.py"]
+
+
+def test_json_public_dev_adapter_allowlist_is_shared_and_exact():
+    assert JSON_PUBLIC_DEV_ADAPTERS == {
+        "act-tensor-public-v1", "causalpfn-public-v1", "hicard-public-v1",
+    }
 
 
 def test_optimizer_instruction_rejects_unpinned_material(tmp_path):

@@ -27,6 +27,11 @@ class PreparationError(ValueError):
     """The frozen child, evaluator, task contract, or Harbor scope disagrees."""
 
 
+JSON_PUBLIC_DEV_ADAPTERS = frozenset({
+    "act-tensor-public-v1", "causalpfn-public-v1", "hicard-public-v1",
+})
+
+
 def optimizer_visible_paths(candidate_path: str,
                             instruction_path: str = ".benchmark-task-instruction.md") -> list[str]:
     """Expose the public input contract to optimizer context as read-only text."""

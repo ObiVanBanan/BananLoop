@@ -60,7 +60,10 @@ from .public_covtype_dev import (
     PublicCovTypeDevError, run_public_covtype_dev, verify_proxy_panel,
 )
 from .public_mcp_contract import validate_public_mcp_contract
-from .prepare_autonomous_task_job import validate_optimizer_visible_config
+from .prepare_autonomous_task_job import (
+    JSON_PUBLIC_DEV_ADAPTERS,
+    validate_optimizer_visible_config,
+)
 from .public_grader import PublicAREGrader
 from .public_devkit import run_public_devkit
 from .campaign_binding import require_frozen_optimization_child
@@ -100,9 +103,7 @@ _PUBLIC_OUTPUT_ALLOWLIST = {
 }
 
 
-_JSON_PUBLIC_DEV_ADAPTERS = {
-    "act-tensor-public-v1", "causalpfn-public-v1", "hicard-public-v1",
-}
+_JSON_PUBLIC_DEV_ADAPTERS = JSON_PUBLIC_DEV_ADAPTERS
 _LOCAL_PUBLIC_DEV_ADAPTERS = _JSON_PUBLIC_DEV_ADAPTERS | {
     "imputation-public-v2", "carps-public-v1", "cpudecoder-public-v1",
     "cpu-llm-public-v1", "dctabeval-public-v1", "labelrisk-public-v1",

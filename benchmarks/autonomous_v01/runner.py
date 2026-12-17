@@ -2442,6 +2442,7 @@ class BananLoopFullBackend:
             harbor_config["agents"][0]["override_timeout_sec"] = max(1, min(int(remaining), int(child_remaining)))
             if bl_config.get("benchmark_time_only") is True:
                 from benchmarks.autoresearchexam.prepare_autonomous_task_job import (
+                    JSON_PUBLIC_DEV_ADAPTERS,
                     validate_optimizer_visible_config,
                 )
                 validate_optimizer_visible_config(
@@ -2452,7 +2453,7 @@ class BananLoopFullBackend:
                     single_full_claim_token=bl_config.get("single_full_claim_token"),
                     instruction_required=not (
                         bl_config.get("local_public_dev_only") is True
-                        and isinstance(bl_config.get("public_task_fixture_path"), str)
+                        and bl_config.get("adapter_id") in JSON_PUBLIC_DEV_ADAPTERS
                     ),
                     visible_path=bl_config.get("visible_path"),
                     write_path=bl_config.get("write_path"),
