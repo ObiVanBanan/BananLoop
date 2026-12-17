@@ -229,7 +229,7 @@ def test_public_resume_spends_only_original_remaining_allowance(tmp_path, monkey
     # Refuse a replacement deadline without changing the saved authority.
     args = parser().parse_args([*command, "--task-deadline-epoch", str(deadline + 3600)])
     assert args.func(args) == 2
-    assert "deadline differs" in json.loads(capsys.readouterr().out)["failure_detail"]
+    assert "deadline extends the original pivot handoff" in json.loads(capsys.readouterr().out)["failure_detail"]
     assert _evidence(setup, child_dir) == before and not calls
     args = parser().parse_args(command[:-2])
     assert args.func(args) == 0

@@ -1682,6 +1682,58 @@ def test_authorized_batch_dispatches_three_and_keeps_remaining_unlaunched(prepar
     assert not (archive_root / "global-freeze.json").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="chat audit uses POSIX owner UID and permission semantics")
+def test_crash_after_batch_handoff_consumption_cannot_replay_dispatch(prepared, monkeypatch):
+    import benchmarks.autonomous_v01.production_series as production_series
+    from benchmarks.autonomous_v01.production_series import run_authorized_batch
+
+    grant_path = _chat_grant(
+        prepared, batch_indices=(1,), authorization_task_id="task-crash-window",
+        dispatch_id="dispatch-crash-window",
+        authorization_statement="One batch only; if the process stops after consumption, do not replay.",
+    )
+    result_root = prepared["tmp_path"] / "crash-window-results"
+    archive_root = prepared["tmp_path"] / "crash-window-archive"
+    state_root = prepared["tmp_path"] / "crash-window-state"
+    receipt_path = prepared["tmp_path"] / "crash-window-auth" / "owner-receipt.json"
+    create_chat_owner_confirmation(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        receipt_path=receipt_path, chat_authorization_path=grant_path,
+        batch_index=1, now=prepared["now"],
+    )
+    dispatches = []
+    original_reservation = production_series._reserve_batch_slot
+
+    def simulated_process_crash(**kwargs):
+        raise RuntimeError("simulated crash after handoff and launch-id consumption")
+
+    monkeypatch.setattr(production_series, "_reserve_batch_slot", simulated_process_crash)
+    call = dict(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=receipt_path, trust_policy_path=None, codex_binary="codex",
+        harbor_binary=prepared["harbor"], python_binary="python3", state_root=state_root,
+        result_root=result_root, archive_root=archive_root,
+        dispatch_arm=lambda *args: dispatches.append(args) or {"status": "COMPLETED"},
+        scorer=lambda *args: pytest.fail("batch crash must not score"), batch_index=1,
+        clock=lambda: prepared["now"].timestamp() + 1,
+        protocol_handoff_verifier=_offline_protocol_handoff,
+    )
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        run_authorized_batch(**call)
+    consumed = list((state_root / "series-protocol-handoffs").glob("*.json"))
+    assert len(consumed) == 1
+    assert not dispatches and not result_root.exists()
+
+    monkeypatch.setattr(production_series, "_reserve_batch_slot", original_reservation)
+    with pytest.raises(SeriesAdmissionError, match="already consumed"):
+        run_authorized_batch(**call)
+    assert not dispatches and not result_root.exists()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="local interactive audit requires POSIX ownership semantics")
 def test_authorized_batch_stops_after_protocol_rejection(prepared):
     from benchmarks.autonomous_v01.production_series import run_authorized_batch, verify_archive_index
