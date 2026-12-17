@@ -175,6 +175,16 @@ def test_single_full_authorization_denies_modified_manifest(tmp_path):
         )
 
 
+def test_newton_single_full_exploration_uses_registered_120_second_protocol_timeout():
+    guidance = single_full._exploration_goal_guidance(
+        "pinned benchmark objective", "sketched-newton-cov-estimator",
+    )
+    assert "timeout_seconds=120" in guidance
+    assert "repeatability_runs=1" in guidance
+    assert "90-second" in guidance
+    assert single_full._exploration_goal_guidance("other task", "public-task") == "other task"
+
+
 def test_exploration_rechecks_source_and_descriptor_before_provider_dispatch(tmp_path, monkeypatch):
     (checkout, sha, task, manifest, manifest_path, preflight_path,
      runtime_root, _now) = _files(tmp_path)

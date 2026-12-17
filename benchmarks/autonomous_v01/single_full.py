@@ -153,6 +153,13 @@ def build_single_full_manifest(*, task: dict[str, Any], source_sha: str,
     return manifest
 
 
+def _exploration_goal_guidance(goal: str, task_id: str) -> str:
+    """Add trusted task-specific evaluator constraints to the Explore prompt."""
+    if task_id == "sketched-newton-cov-estimator":
+        return goal + runner.sketched_newton_timeout_guidance()
+    return goal
+
+
 def create_single_full_preflight(*, manifest_path: Path,
                                  expected_manifest_sha256: str,
                                  candidate_checkout: Path,
@@ -447,6 +454,7 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
         + f"{task['adapter']['metric_id']} ({task['adapter']['metric_field']}, "
           f"{task['adapter']['direction']}, {task['adapter']['aggregation']})."
     )
+    goal = _exploration_goal_guidance(goal, task_id)
     state_root, exploration_root = Path(state_root), Path(exploration_root)
     if state_root.exists() or state_root.is_symlink():
         raise SingleFullAdmissionError("single Full protocol state root already exists; replay denied")
