@@ -2440,6 +2440,20 @@ class BananLoopFullBackend:
             bl_config["deadline_epoch"] = child_deadline_epoch
             bl_config["time_limit_seconds"] = max(1, min(3600, int(child_remaining)))
             harbor_config["agents"][0]["override_timeout_sec"] = max(1, min(int(remaining), int(child_remaining)))
+            if bl_config.get("benchmark_time_only") is True:
+                from benchmarks.autoresearchexam.prepare_autonomous_task_job import (
+                    validate_optimizer_visible_config,
+                )
+                validate_optimizer_visible_config(
+                    repo=repo, task_id=task_id,
+                    instruction_sha256=task["instruction_sha256"],
+                    benchmark_time_only=True,
+                    single_full_claim_path=bl_config.get("single_full_claim_path"),
+                    single_full_claim_token=bl_config.get("single_full_claim_token"),
+                    visible_path=bl_config.get("visible_path"),
+                    write_path=bl_config.get("write_path"),
+                    candidate_path=candidate_path,
+                )
             _atomic_json(bl_config_path, bl_config)
             _atomic_json(harbor_config_path, harbor_config)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
