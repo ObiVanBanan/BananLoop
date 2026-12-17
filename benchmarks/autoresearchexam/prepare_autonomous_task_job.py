@@ -27,9 +27,34 @@ class PreparationError(ValueError):
     """The frozen child, evaluator, task contract, or Harbor scope disagrees."""
 
 
-def optimizer_visible_paths(candidate_path: str) -> list[str]:
+def optimizer_visible_paths(candidate_path: str,
+                            instruction_path: str = ".benchmark-task-instruction.md") -> list[str]:
     """Expose the public input contract to optimizer context as read-only text."""
-    return [".benchmark-task-instruction.md", candidate_path]
+    return [instruction_path, candidate_path]
+
+
+def _optimizer_visible_instruction(repo: Path, task_id: str,
+                                   expected_sha256: str) -> str:
+    """Resolve the task instruction from the runner's pinned materialization mode."""
+    hidden = repo / ".benchmark-task-instruction.md"
+    if hidden.exists() or hidden.is_symlink():
+        candidates = [".benchmark-task-instruction.md"]
+    else:
+        # Full continuations keep the approved instruction in the immutable
+        # source commit instead of overlaying a second hidden copy.
+        candidates = [
+            f"benchmarks/autoresearchexam/public-task-material/selected/{task_id}/instruction.md",
+        ]
+    for relative in candidates:
+        path = repo / relative
+        if (path.is_symlink() or any(parent.is_symlink() for parent in path.parents if parent != repo)
+                or not path.is_file()):
+            continue
+        if hashlib.sha256(path.read_bytes()).hexdigest() == expected_sha256:
+            return relative
+    raise PreparationError(
+        "optimizer-visible task instruction is missing or differs from its frozen pin",
+    )
 
 
 def require_embedded_mcp_contract(bundle_base64: str, contract: bytes) -> None:
@@ -92,10 +117,9 @@ def prepare(*, repo: Path, state_dir: Path, campaign_id: str, role_registry: Pat
             or hashlib.sha256(instruction_path.read_bytes()).hexdigest() != task["instruction_sha256"]
             or hashlib.sha256(task_path.read_bytes()).hexdigest() != task["task_sha256"]):
         raise PreparationError("source task differs from the frozen catalogue pins")
-    local_instruction = repo / ".benchmark-task-instruction.md"
-    if (local_instruction.is_symlink() or not local_instruction.is_file()
-            or hashlib.sha256(local_instruction.read_bytes()).hexdigest() != task["instruction_sha256"]):
-        raise PreparationError("optimizer-visible task instruction is missing or differs from its frozen pin")
+    visible_instruction_path = _optimizer_visible_instruction(
+        repo, task_id, task["instruction_sha256"],
+    )
     validate_local_public_dev_overlay(
         source_task, overlay, task_id=task_id, public_output_path=adapter["public_output_path"],
     )
@@ -188,7 +212,9 @@ def prepare(*, repo: Path, state_dir: Path, campaign_id: str, role_registry: Pat
         "task_instruction_sha256": task["instruction_sha256"],
         "adapter_id": adapter["adapter_id"], "candidate_path": adapter["candidate_path"],
         "public_output_path": adapter["public_output_path"],
-        "visible_path": optimizer_visible_paths(adapter["candidate_path"]),
+        "visible_path": optimizer_visible_paths(
+            adapter["candidate_path"], visible_instruction_path,
+        ),
         "write_path": [adapter["candidate_path"]],
         "public_task_root": str(source_task),
         "mcp_contract_path": str(mcp_contract_path),
