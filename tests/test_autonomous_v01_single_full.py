@@ -171,6 +171,104 @@ def test_single_full_authorization_denies_modified_manifest(tmp_path):
         )
 
 
+def test_exploration_rechecks_source_and_descriptor_before_provider_dispatch(tmp_path, monkeypatch):
+    (checkout, sha, task, manifest, manifest_path, preflight_path,
+     runtime_root, _now) = _files(tmp_path)
+    dispatched = []
+
+    def forbidden_dispatch(*args, **kwargs):
+        dispatched.append((args, kwargs))
+        raise AssertionError("provider dispatch must not start on stale preflight pins")
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", forbidden_dispatch)
+    arguments = dict(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        expected_manifest_sha256=manifest["manifest_sha256"],
+        candidate_checkout=checkout, runtime_root=runtime_root,
+        task_id=task["task_id"], candidate_source_sha=sha,
+        state_root=tmp_path / "state", exploration_root=tmp_path / "exploration",
+        model="gpt-6-luna", python_binary="python",
+        deadline=ArmDeadline.start(600),
+    )
+
+    (checkout / "solution.py").write_text("changed after preflight\n", encoding="utf-8")
+    with pytest.raises(single_full.SingleFullAdmissionError, match="pre-dispatch gate"):
+        single_full.run_single_full_exploration(**arguments)
+    assert not dispatched
+
+    subprocess.run(["git", "-C", str(checkout), "checkout", "--", "solution.py"], check=True)
+    descriptor_path = runtime_root / "public-task.json"
+    descriptor_path.write_text('{"task_id":"tampered"}\n', encoding="utf-8")
+    with pytest.raises(single_full.SingleFullAdmissionError, match="pre-dispatch gate"):
+        single_full.run_single_full_exploration(**arguments)
+    assert not dispatched
+
+
+def test_exploration_rechecks_public_fixture_digest_before_provider_dispatch(tmp_path, monkeypatch):
+    import base64
+    import io
+    import zipfile
+
+    from bananloop.evaluator_fixture import (
+        EvaluatorFixtureCaseV1, EvaluatorFixtureTierV1, EvaluatorFixtureV1,
+    )
+
+    (checkout, sha, task, manifest, manifest_path, preflight_path,
+     runtime_root, _now) = _files(tmp_path)
+    source_task = tmp_path / "public-source"
+    source_task.mkdir()
+    bundle_io = io.BytesIO()
+    with zipfile.ZipFile(bundle_io, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("evaluate.py", "# public DEV evaluator\n")
+    fixture = EvaluatorFixtureV1(
+        evaluator_bundle_base64=base64.b64encode(bundle_io.getvalue()).decode("ascii"),
+        execution_backend_id="public-evaluator", entrypoint=("python", "{evaluator}/evaluate.py"),
+        tiers=(EvaluatorFixtureTierV1(tier="dev", cases=(EvaluatorFixtureCaseV1(
+            case_id="dev-1", input_base64=base64.b64encode(b"public input").decode("ascii"),
+        ),)),),
+    )
+    fixture_path = runtime_root / "fixture.json"
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    descriptor_path = runtime_root / "public-task.json"
+    descriptor = {
+        "task_id": task["task_id"], "task_sha256": task["task_sha256"],
+        "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": task["public_dev_image_id"],
+        "public_dev_image": "public-image:dev", "source_task_root": str(source_task),
+        "fixture_path": str(fixture_path), "fixture_sha256": fixture.content_digest(),
+    }
+    descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
+    preflight = json.loads(preflight_path.read_text(encoding="utf-8"))
+    preflight["runtime_descriptor_sha256"] = hashlib.sha256(descriptor_path.read_bytes()).hexdigest()
+    preflight_path.write_text(json.dumps(preflight), encoding="utf-8")
+
+    # Keep the descriptor pin fixed while the artifact it names changes after
+    # READY preflight; exploration must reject it before any provider dispatch.
+    changed_fixture = fixture.model_copy(update={
+        "tiers": (EvaluatorFixtureTierV1(tier="dev", cases=(EvaluatorFixtureCaseV1(
+            case_id="dev-1", input_base64=base64.b64encode(b"different public input").decode("ascii"),
+        ),)),),
+    })
+    fixture_path.write_bytes(changed_fixture.canonical_bytes())
+    dispatched = []
+
+    def forbidden_dispatch(*args, **kwargs):
+        dispatched.append((args, kwargs))
+        raise AssertionError("provider dispatch must not start on changed fixture pins")
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", forbidden_dispatch)
+    with pytest.raises(single_full.SingleFullAdmissionError, match="fixture changed"):
+        single_full.run_single_full_exploration(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            expected_manifest_sha256=manifest["manifest_sha256"],
+            candidate_checkout=checkout, runtime_root=runtime_root,
+            task_id=task["task_id"], candidate_source_sha=sha,
+            state_root=tmp_path / "state", exploration_root=tmp_path / "exploration",
+            model="gpt-6-luna", python_binary="python", deadline=ArmDeadline.start(600),
+        )
+    assert not dispatched
+
+
 def test_durable_evidence_writer_never_overwrites_a_claim(tmp_path):
     path = tmp_path / "claim.json"
     single_full._write_json(path, {"state": "CONSUMED"}, create_new=True)

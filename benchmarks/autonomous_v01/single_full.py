@@ -287,7 +287,7 @@ def create_single_full_preflight(*, manifest_path: Path,
     return report
 
 
-def run_single_full_exploration(*, manifest_path: Path,
+def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
                                 expected_manifest_sha256: str,
                                 candidate_checkout: Path,
                                 runtime_root: Path,
@@ -324,6 +324,23 @@ def run_single_full_exploration(*, manifest_path: Path,
     checkout, runtime = Path(candidate_checkout), Path(runtime_root)
     if checkout.is_symlink() or runtime.is_symlink() or not checkout.is_dir() or not runtime.is_dir():
         raise SingleFullAdmissionError("exploration checkout/runtime is missing or unsafe")
+    # Re-check the READY evidence at the provider boundary. The preflight was
+    # created before this call, so its descriptor hash and clean source check
+    # must be repeated immediately before dispatch rather than trusted from an
+    # earlier step.
+    pair = entries[0]
+    launcher_arm_id = f"{pair.get('pair_id')}-bananloop_full"
+    try:
+        validate_single_arm_gate(
+            manifest_path=Path(manifest_path), preflight_path=Path(preflight_path),
+            candidate_checkout=checkout, expected_manifest_sha256=digest,
+            task_id=task_id, candidate_source_sha=candidate_source_sha,
+            arm_id=launcher_arm_id,
+        )
+    except ValueError as exc:
+        raise SingleFullAdmissionError(
+            "single Full exploration pre-dispatch gate rejected changed or stale pins"
+        ) from exc
     if deadline.remaining() <= 0 or deadline.remaining() > SINGLE_FULL_DEADLINE_SECONDS:
         raise SingleFullAdmissionError("exploration deadline is expired or exceeds the 600-second grant")
     descriptor_path = runtime / f"{task_id}.json"
@@ -338,6 +355,11 @@ def run_single_full_exploration(*, manifest_path: Path,
             or not source_task.is_dir() or not fixture_path.is_file()):
         raise SingleFullAdmissionError("public task source or evaluator fixture is missing/unsafe")
     fixture = EvaluatorFixtureV1.load(fixture_path)
+    if (fixture.content_digest() != descriptor.get("fixture_sha256")
+            or any(tier.tier not in {"dev", "validation"} for tier in fixture.tiers)):
+        raise SingleFullAdmissionError(
+            "exploration evaluator fixture changed or is outside the public DEV/validation scope"
+        )
     dev_tier = next((tier for tier in fixture.tiers if tier.tier == "dev"), None)
     if dev_tier is None:
         raise SingleFullAdmissionError("pinned evaluator fixture has no public DEV tier")
