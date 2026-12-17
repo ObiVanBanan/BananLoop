@@ -631,28 +631,29 @@ def test_full_approval_reads_real_sqlite_receipt_child_and_registry_snapshots(tm
     }
     source_db = setup["parent_db"]
     child_db = setup["state_root"] / "campaigns" / child_result["child_campaign_id"] / "campaign.sqlite3"
-    approval_binding = {
-        "source_campaign_db": str(source_db),
-        "source_campaign_db_sha256": hashlib.sha256(source_db.read_bytes()).hexdigest(),
-        "approved_child_db": str(child_db),
-        "approved_child_db_sha256": hashlib.sha256(child_db.read_bytes()).hexdigest(),
-        "campaign_registry_db": str(setup["state_root"] / "campaign-registry.sqlite3"),
-        "campaign_registry_sha256": hashlib.sha256(
-            (setup["state_root"] / "campaign-registry.sqlite3").read_bytes(),
-        ).hexdigest(),
+    binding_report = {
+        "status": "BENCHMARK_AUTO_CHILD_CREATED",
+        "automatic_replay": False,
+        "request_history": [{"usage": {"input_tokens": 10, "output_tokens": 10}}],
+        "optimization_pivot": [{
+            **pivot,
+            "child_replayed": False,
+            "protocol_approval_digest": receipt.approval_digest,
+            "benchmark_binding": {
+                "evaluator_bundle_sha256": bundle_sha,
+                "evaluator_fixture_sha256": effective_fixture_digest,
+            },
+            "role_registry_path": str(role_path),
+        }],
+        "state_dir": str(source_db.parent),
         "campaign_id": receipt.campaign_id,
-        "spec_hash": receipt.spec_hash,
-        "proposal_digest": proposal_seed.proposal_digest,
-        "receipt_digest": receipt.receipt_digest,
-        "approval_digest": receipt.approval_digest,
-        "protocol_id": protocol.protocol_id, "protocol_version": protocol.version,
-        "protocol_digest": protocol.content_digest(),
-        "child_campaign_id": child_result["child_campaign_id"],
-        "child_spec_hash": child_result["child_spec_hash"],
-        "evaluator_bundle_sha256": bundle_sha,
-        "evaluator_fixture_sha256": effective_fixture_digest,
-        "role_registry_path": str(role_path),
     }
+    approval_binding = single_full.approval_binding_from_exploration(
+        report=binding_report, arm_id="public-task--bananloop_full",
+    )
+    assert approval_binding["campaign_registry_db"] == str(
+        setup["state_root"] / "campaign-registry.sqlite3",
+    )
     proof = series_protocol_admission._verify_full_approval(
         approval_binding, arm_id="public-task--bananloop_full", task=task,
         source_sha=source_sha, manifest_sha256=manifest_sha,

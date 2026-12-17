@@ -580,6 +580,7 @@ def approval_binding_from_exploration(*, report: dict[str, Any],
             ).fetchone()
         child_uri = child_db.resolve(strict=True).as_uri() + "?mode=ro&immutable=1"
         with closing(sqlite3.connect(child_uri, uri=True, timeout=5)) as connection:
+            connection.row_factory = sqlite3.Row
             child = connection.execute("SELECT spec_hash FROM campaigns WHERE id=1").fetchone()
     except SingleFullAdmissionError:
         raise
