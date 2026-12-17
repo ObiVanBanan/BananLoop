@@ -23,6 +23,7 @@ from benchmarks.autonomous_v01.runner import (
     UsageLedger,
     VerifiedCandidate,
     archive_series_results,
+    approved_child_deadline,
     build_manifest,
     authorize_benchmark_pivot,
     canonical_sha,
@@ -37,6 +38,19 @@ from benchmarks.autonomous_v01.runner import (
 )
 from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
+
+
+def test_approved_full_child_deadline_is_clamped_to_original_grant():
+    assert approved_child_deadline(
+        arm_deadline_epoch=500.0, original_grant_deadline_epoch=450.0, now_epoch=400.0,
+    ) == 450.0
+    assert approved_child_deadline(
+        arm_deadline_epoch=430.0, original_grant_deadline_epoch=450.0, now_epoch=400.0,
+    ) == 430.0
+    with pytest.raises(ValueError, match="expired"):
+        approved_child_deadline(
+            arm_deadline_epoch=500.0, original_grant_deadline_epoch=399.0, now_epoch=400.0,
+        )
 
 
 def test_newton_fixture_preflight_rejects_stale_runtime_bundle_sources():

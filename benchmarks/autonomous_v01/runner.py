@@ -12,6 +12,7 @@ import hashlib
 import inspect
 import io
 import json
+import math
 import os
 import random
 import re
@@ -441,6 +442,22 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
             or pivot.get("pivot_authorization") != "FROZEN_BENCHMARK_FULL_AUTO_SCOPE"):
         return False
     return True
+
+
+def approved_child_deadline(*, arm_deadline_epoch: float,
+                            original_grant_deadline_epoch: float | None,
+                            now_epoch: float | None = None) -> float:
+    """Clamp a Full child's execution to both the arm and its original grant."""
+    values = (arm_deadline_epoch,)
+    if original_grant_deadline_epoch is not None:
+        values += (original_grant_deadline_epoch,)
+    if any(isinstance(value, bool) or not isinstance(value, (int, float))
+           or not math.isfinite(value) for value in values):
+        raise ValueError("approved child deadlines must be finite epochs")
+    selected = min(values)
+    if selected <= (time.time() if now_epoch is None else now_epoch):
+        raise ValueError("approved Optimization child grant is expired")
+    return float(selected)
 
 
 def _series_protocol_approval_matches(authority: Any, approval_digest: str,
@@ -1854,9 +1871,17 @@ class BananLoopFullBackend:
             child_database = state_dir / "campaigns" / continuation["child_campaign_id"] / "campaign.sqlite3"
             if child_database.is_symlink() or not child_database.is_file():
                 raise ValueError("Full approved Optimization child is missing at dispatch")
+            try:
+                child_deadline_epoch = approved_child_deadline(
+                    arm_deadline_epoch=deadline_epoch,
+                    original_grant_deadline_epoch=continuation["original_deadline_epoch"],
+                )
+            except (KeyError, ValueError) as exc:
+                return terminal("PROTOCOL_REJECTED", failure_reason="approved Optimization child deadline is expired")
         else:
             state_dir = self.state_root / arm_id
             state_dir.mkdir(mode=0o700, exist_ok=False)
+            child_deadline_epoch = deadline_epoch
 
         observed_calls = 0
         optimization_calls = 0
@@ -2241,7 +2266,7 @@ class BananLoopFullBackend:
                     "--source-task", str(source_task), "--fixture", str(fixture_path),
                     "--overlay", str(overlay_path), "--jobs-dir", str(jobs_dir),
                     "--output-dir", str(prepared_dir), "--adapter-id", adapter["adapter_id"],
-                    "--deadline-epoch", str(deadline_epoch),
+                    "--deadline-epoch", str(child_deadline_epoch),
                 ]
             else:
                 template = runtime.get("config_builder_command")
@@ -2263,7 +2288,7 @@ class BananLoopFullBackend:
                     "candidate_path": candidate_path,
                     "public_output_path": adapter["public_output_path"],
                     "public_dev_image_id": task["public_dev_image_id"],
-                    "deadline_epoch": str(deadline_epoch),
+                    "deadline_epoch": str(child_deadline_epoch),
                 }
                 prepare_command = self._fill(template, replacements)
             prepare_stdout = arm_root / "harbor-preparation.stdout"
@@ -2304,7 +2329,12 @@ class BananLoopFullBackend:
             bl_config["time_limit_seconds"] = max(1, min(3600, int(remaining)))
             bl_config["repo"] = str(repo)
             bl_config["state_dir"] = str(state_dir)
-            harbor_config["agents"][0]["override_timeout_sec"] = max(1, int(remaining))
+            child_remaining = child_deadline_epoch - time.time()
+            if child_remaining <= 0:
+                return terminal("PROTOCOL_REJECTED", failure_reason="approved Optimization child grant expired during preparation")
+            bl_config["deadline_epoch"] = child_deadline_epoch
+            bl_config["time_limit_seconds"] = max(1, min(3600, int(child_remaining)))
+            harbor_config["agents"][0]["override_timeout_sec"] = max(1, min(int(remaining), int(child_remaining)))
             _atomic_json(bl_config_path, bl_config)
             _atomic_json(harbor_config_path, harbor_config)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:

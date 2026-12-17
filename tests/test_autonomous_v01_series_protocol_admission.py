@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -202,6 +203,33 @@ def test_one_batch_handoff_consumption_is_replay_fenced(handoff_case):
     assert consumed.is_file()
     with pytest.raises(SeriesAdmissionError, match="already consumed"):
         consume_series_protocol_handoff(verified=verified, state_root=state)
+
+
+def test_concurrent_handoff_consumption_allows_exactly_one_winner(handoff_case):
+    now = datetime.now(timezone.utc)
+    _, path = _create(handoff_case, now=now)
+    verified = verify_series_protocol_handoff(
+        manifest_path=handoff_case["manifest_path"],
+        preflight_path=handoff_case["preflight_path"],
+        runtime_root=handoff_case["runtime_root"], handoff_path=path,
+        batch_index=1, now=now,
+    )
+    state = handoff_case["tmp_path"] / "concurrent-state"
+
+    def consume():
+        return consume_series_protocol_handoff(verified=verified, state_root=state)
+
+    successes, failures = 0, 0
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(consume) for _ in range(2)]
+        for future in futures:
+            try:
+                assert future.result().is_file()
+                successes += 1
+            except SeriesAdmissionError as exc:
+                assert "already consumed" in str(exc)
+                failures += 1
+    assert (successes, failures) == (1, 1)
 
 
 def test_full_fixture_binds_raw_file_and_canonical_dev_content_separately(tmp_path):

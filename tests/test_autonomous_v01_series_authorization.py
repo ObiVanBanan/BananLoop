@@ -1726,6 +1726,8 @@ def test_crash_after_batch_handoff_consumption_cannot_replay_dispatch(prepared, 
         run_authorized_batch(**call)
     consumed = list((state_root / "series-protocol-handoffs").glob("*.json"))
     assert len(consumed) == 1
+    launch_id = json.loads(receipt_path.read_text())["subject"]["launch_id"]
+    assert (state_root / f"{launch_id}.json").is_file()
     assert not dispatches and not result_root.exists()
 
     monkeypatch.setattr(production_series, "_reserve_batch_slot", original_reservation)
