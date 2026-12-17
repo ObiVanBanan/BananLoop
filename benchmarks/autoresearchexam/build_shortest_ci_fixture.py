@@ -32,6 +32,13 @@ from .public_shortest_ci_dev import (
     TASK_ID,
     TASK_SHA256,
     TASK_VERSION,
+    STARTUP_BUDGET_SECONDS,
+    REPLICATION_BUDGET_SECONDS,
+    AGGREGATION_BUDGET_SECONDS,
+    PROTOCOL_TIMEOUT_SECONDS,
+    CLEANUP_RESERVE_SECONDS,
+    EVALUATOR_EXECUTION_BUDGET_SECONDS,
+    BOUNDED_WORK_SECONDS,
 )
 from .shortest_ci_runner import AREPublicShortestCIEvaluatorRunner
 
@@ -224,6 +231,14 @@ def build_fixture(
             "container_network": "none",
             "root_filesystem_read_only": True,
             "candidate_call_timeout_seconds": 2.0,
+            "startup_budget_seconds": STARTUP_BUDGET_SECONDS,
+            "replication_budget_seconds": REPLICATION_BUDGET_SECONDS,
+            "replication_count": EXPECTED_SETTINGS * DEFAULT_REPLICATIONS_PER_SETTING,
+            "aggregation_budget_seconds": AGGREGATION_BUDGET_SECONDS,
+            "bounded_work_seconds": BOUNDED_WORK_SECONDS,
+            "protocol_timeout_seconds": PROTOCOL_TIMEOUT_SECONDS,
+            "evaluator_execution_budget_seconds": EVALUATOR_EXECUTION_BUDGET_SECONDS,
+            "cleanup_reserve_seconds": CLEANUP_RESERVE_SECONDS,
             "mounted_candidate_path": cls.public_output_path,
         },
         "public_dev_metric_semantics": {

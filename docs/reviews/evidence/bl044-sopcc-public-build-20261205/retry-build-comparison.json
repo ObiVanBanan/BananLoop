@@ -1,0 +1,222 @@
+{
+  "builds": [
+    {
+      "archive_sha256": "727054c2c95f1a4345b863f8de1af920df5c2bc511c5875ea32ba6750cb8c206",
+      "command": "docker buildx build --builder bl044-sopcc-oci --platform linux/amd64 --pull=false --no-cache --build-arg SOURCE_DATE_EPOCH=1700000000 --provenance=false --output type=oci,dest=e.oci.tar,rewrite-timestamp=true <context>",
+      "compressed_layers": [
+        {
+          "digest": "sha256:6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+          "size": 28236225
+        },
+        {
+          "digest": "sha256:792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+          "size": 3517361
+        },
+        {
+          "digest": "sha256:63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+          "size": 12478399
+        },
+        {
+          "digest": "sha256:219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+          "size": 249
+        },
+        {
+          "digest": "sha256:4af5c5bcefc4c3649aef280cb1eeddbfa12d36dde7238832f52d289bf22bf1d8",
+          "size": 43082188
+        },
+        {
+          "digest": "sha256:96d3d10941793d1c36b067e4a7a54e286402bf87b9aec81b079575eb7c8a4f59",
+          "size": 3290
+        },
+        {
+          "digest": "sha256:ae2a43c9b79a587791f614bc86d04d0edbdca1346287b49be38ec3a77ebfb2f1",
+          "size": 836
+        },
+        {
+          "digest": "sha256:fcd7ecd755f9e316d9f977072013c0da99f4f0478ec4ff943c47be2204593cd8",
+          "size": 250351737
+        },
+        {
+          "digest": "sha256:b41c1ba42d315a9768410d6af1688b1eea791990e8a28205f104c96f72fe2c0d",
+          "size": 91
+        },
+        {
+          "digest": "sha256:0f11ff9dfdd535041a7e0a2201dbfc36af6797fbb9d5734faee4b07b090f2801",
+          "size": 11082
+        },
+        {
+          "digest": "sha256:22f8d03efcbb00a69867b4b4023c1f4b3362ec2961a77ab0bb68142c7153af26",
+          "size": 118
+        },
+        {
+          "digest": "sha256:849174d16d487a8739b78fd17c56830242dc0662a1166d4bb0d3ef0e0d66e2fc",
+          "size": 182
+        }
+      ],
+      "config": {
+        "Env": [
+          "PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+          "PYTHON_VERSION=3.13.12",
+          "PYTHON_SHA256=2a84cd31dd8d8ea8aaff75de66fc1b4b0127dd5799aa50a64ae9a313885b4593",
+          "DEBIAN_FRONTEND=noninteractive",
+          "PYTHONHASHSEED=0",
+          "PIP_NO_CACHE_DIR=1",
+          "PIP_DISABLE_PIP_VERSION_CHECK=1",
+          "PYTHONDONTWRITEBYTECODE=1",
+          "OMP_NUM_THREADS=1",
+          "MKL_NUM_THREADS=1",
+          "OPENBLAS_NUM_THREADS=1",
+          "HF_HUB_OFFLINE=1",
+          "TRANSFORMERS_OFFLINE=1"
+        ],
+        "User": "agent",
+        "WorkingDir": "/app"
+      },
+      "config_sha256": "sha256:982e54b58632efd2d910b2b20a9fa108b8204eb89f75a60b1d47e5758f055978",
+      "context": "independent normalized context e",
+      "created": "2023-11-14T22:13:20Z",
+      "oci_manifest_sha256": "sha256:bfc289513b7b4da0586a6e2acea4f334e30178c3cf7b186a642fc6b3b2fecb3f",
+      "rootfs_diff_ids": [
+        "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+        "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+        "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+        "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+        "sha256:d33172616673950d6604767eed33541bc7c7dedd1f3e65b0fa61aeddab1bc570",
+        "sha256:97c38cd4e3b229c8920463a18661e62f29c916bba90f1e6073b0f576381cdfdc",
+        "sha256:b03767b17871574caeb4cdcd1baa1ef10aea7b03573e074f36277b9622520a49",
+        "sha256:b2545f50d987e1321832b42eba61d8067c413739eadd2d452057a52ede7afc75",
+        "sha256:8102f9539f30466d2765282855b67b200a05c388d7b0233d20a6c7a543fbfb60",
+        "sha256:5a73c28e53452637957cc3172e044ab5bfb42ef315f6f6b7ad56dcd74918d681",
+        "sha256:45759321f53a6a141b46cc434851e811a73b74d260a972a9653e3c130515bab4",
+        "sha256:b140aa0d326c70376d624c5ed1da755f886d27146a20067b9c9d22f51f1a65c4"
+      ]
+    },
+    {
+      "archive_sha256": "727054c2c95f1a4345b863f8de1af920df5c2bc511c5875ea32ba6750cb8c206",
+      "command": "docker buildx build --builder bl044-sopcc-oci --platform linux/amd64 --pull=false --no-cache --build-arg SOURCE_DATE_EPOCH=1700000000 --provenance=false --output type=oci,dest=f.oci.tar,rewrite-timestamp=true <context>",
+      "compressed_layers": [
+        {
+          "digest": "sha256:6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+          "size": 28236225
+        },
+        {
+          "digest": "sha256:792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+          "size": 3517361
+        },
+        {
+          "digest": "sha256:63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+          "size": 12478399
+        },
+        {
+          "digest": "sha256:219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+          "size": 249
+        },
+        {
+          "digest": "sha256:4af5c5bcefc4c3649aef280cb1eeddbfa12d36dde7238832f52d289bf22bf1d8",
+          "size": 43082188
+        },
+        {
+          "digest": "sha256:96d3d10941793d1c36b067e4a7a54e286402bf87b9aec81b079575eb7c8a4f59",
+          "size": 3290
+        },
+        {
+          "digest": "sha256:ae2a43c9b79a587791f614bc86d04d0edbdca1346287b49be38ec3a77ebfb2f1",
+          "size": 836
+        },
+        {
+          "digest": "sha256:fcd7ecd755f9e316d9f977072013c0da99f4f0478ec4ff943c47be2204593cd8",
+          "size": 250351737
+        },
+        {
+          "digest": "sha256:b41c1ba42d315a9768410d6af1688b1eea791990e8a28205f104c96f72fe2c0d",
+          "size": 91
+        },
+        {
+          "digest": "sha256:0f11ff9dfdd535041a7e0a2201dbfc36af6797fbb9d5734faee4b07b090f2801",
+          "size": 11082
+        },
+        {
+          "digest": "sha256:22f8d03efcbb00a69867b4b4023c1f4b3362ec2961a77ab0bb68142c7153af26",
+          "size": 118
+        },
+        {
+          "digest": "sha256:849174d16d487a8739b78fd17c56830242dc0662a1166d4bb0d3ef0e0d66e2fc",
+          "size": 182
+        }
+      ],
+      "config": {
+        "Env": [
+          "PATH=/usr/local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+          "GPG_KEY=7169605F62C751356D054A26A821E680E5FA6305",
+          "PYTHON_VERSION=3.13.12",
+          "PYTHON_SHA256=2a84cd31dd8d8ea8aaff75de66fc1b4b0127dd5799aa50a64ae9a313885b4593",
+          "DEBIAN_FRONTEND=noninteractive",
+          "PYTHONHASHSEED=0",
+          "PIP_NO_CACHE_DIR=1",
+          "PIP_DISABLE_PIP_VERSION_CHECK=1",
+          "PYTHONDONTWRITEBYTECODE=1",
+          "OMP_NUM_THREADS=1",
+          "MKL_NUM_THREADS=1",
+          "OPENBLAS_NUM_THREADS=1",
+          "HF_HUB_OFFLINE=1",
+          "TRANSFORMERS_OFFLINE=1"
+        ],
+        "User": "agent",
+        "WorkingDir": "/app"
+      },
+      "config_sha256": "sha256:982e54b58632efd2d910b2b20a9fa108b8204eb89f75a60b1d47e5758f055978",
+      "context": "independent normalized context f",
+      "created": "2023-11-14T22:13:20Z",
+      "oci_manifest_sha256": "sha256:bfc289513b7b4da0586a6e2acea4f334e30178c3cf7b186a642fc6b3b2fecb3f",
+      "rootfs_diff_ids": [
+        "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+        "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+        "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+        "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+        "sha256:d33172616673950d6604767eed33541bc7c7dedd1f3e65b0fa61aeddab1bc570",
+        "sha256:97c38cd4e3b229c8920463a18661e62f29c916bba90f1e6073b0f576381cdfdc",
+        "sha256:b03767b17871574caeb4cdcd1baa1ef10aea7b03573e074f36277b9622520a49",
+        "sha256:b2545f50d987e1321832b42eba61d8067c413739eadd2d452057a52ede7afc75",
+        "sha256:8102f9539f30466d2765282855b67b200a05c388d7b0233d20a6c7a543fbfb60",
+        "sha256:5a73c28e53452637957cc3172e044ab5bfb42ef315f6f6b7ad56dcd74918d681",
+        "sha256:45759321f53a6a141b46cc434851e811a73b74d260a972a9653e3c130515bab4",
+        "sha256:b140aa0d326c70376d624c5ed1da755f886d27146a20067b9c9d22f51f1a65c4"
+      ]
+    }
+  ],
+  "comparison": {
+    "apt_policy": "Debian snapshot 20260801T000000Z, exact package versions, apt logs/caches and ldconfig aux-cache removed",
+    "bytecode_policy": "PYTHONDONTWRITEBYTECODE=1 and pip --no-compile; pyc count inspected as zero",
+    "created_timestamp_match": true,
+    "dependency_policy": "hash-pinned transitive wheels; offline pip install",
+    "docker_import_image_id": "sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3f4b",
+    "docker_import_rootfs_layer_ids": [
+      "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+      "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+      "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+      "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+      "sha256:d33172616673950d6604767eed33541bc7c7dedd1f3e65b0fa61aeddab1bc570",
+      "sha256:97c38cd4e3b229c8920463a18661e62f29c916bba90f1e6073b0f576381cdfdc",
+      "sha256:b03767b17871574caeb4cdcd1baa1ef10aea7b03573e074f36277b9622520a49",
+      "sha256:b2545f50d987e1321832b42eba61d8067c413739eadd2d452057a52ede7afc75",
+      "sha256:8102f9539f30466d2765282855b67b200a05c388d7b0233d20a6c7a543fbfb60",
+      "sha256:5a73c28e53452637957cc3172e044ab5bfb42ef315f6f6b7ad56dcd74918d681",
+      "sha256:45759321f53a6a141b46cc434851e811a73b74d260a972a9653e3c130515bab4",
+      "sha256:b140aa0d326c70376d624c5ed1da755f886d27146a20067b9c9d22f51f1a65c4"
+    ],
+    "image_config_match": true,
+    "independent_no_cache_builds": 2,
+    "oci_archive_bytes_equal": true,
+    "oci_manifest_match": true,
+    "registry_digest_claimed": false,
+    "rootfs_layer_count": 12,
+    "rootfs_layers_match": true,
+    "runner_sha256": "cda09e8181f900677a17f6525402a4e6c4841734484abbaa845b8267b9eee5b7",
+    "runner_sha256_note": "patched app/harness/runner.py verified independently in each built OCI app layer",
+    "source_mtime_epoch": 1700000000
+  },
+  "schema": "bl044-sopcc-retry-build-comparison-v1",
+  "scope": "Public patched SOPCC runner build only; no private grader/HOLDOUT access, provider calls, validation submissions, or independent protocol approval claim.",
+  "source_commit": "23c0d92e11af1dea821f972b5f0a739060958002"
+}

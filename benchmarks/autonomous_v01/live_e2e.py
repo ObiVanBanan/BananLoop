@@ -289,6 +289,12 @@ def diagnose(root, *, arm=None, state=None):
     selection = read_object(root / "selection.json")
     launcher = read_object(arm / "result.json")
     worker = read_object(arm / "worker-result.json")
+    # Keep the OS-level watchdog result distinct from the benchmark worker
+    # result nested in the launcher receipt. A worker can exit normally after
+    # persisting DEADLINE_FINALIZED without completing the campaign.
+    launcher_process = launcher.get("worker") if isinstance(launcher, dict) else None
+    if not isinstance(launcher_process, dict):
+        launcher_process = {}
     result = launcher.get("result") or worker
     if not isinstance(result, dict):
         result = {}
@@ -450,6 +456,13 @@ def diagnose(root, *, arm=None, state=None):
         "candidate_source_sha": manifest.get("candidate_source_sha"),
         "model": manifest.get("model"), "manifest_sha256": manifest.get("manifest_sha256"),
         "stage": stage, "worker_status": result.get("status", "MISSING_OUTPUT"),
+        "launcher_process": {
+            "status": launcher_process.get("status", "UNKNOWN"),
+            "returncode": launcher_process.get("returncode"),
+            "creator_quiescence": launcher_process.get("creator_quiescence", "UNKNOWN"),
+            "completed_normally": (launcher_process.get("status") == "COMPLETED"
+                                    and launcher_process.get("returncode") == 0),
+        },
         "worker_diagnostics": safe_fields(result), "exploration_diagnostics": safe_fields(exploration),
         "optimization_cli_diagnostics": cli_failures,
         "harbor_bridge": bridge, "cleanup_status": launcher.get("cleanup_status", "UNKNOWN"),

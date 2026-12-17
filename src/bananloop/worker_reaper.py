@@ -41,7 +41,9 @@ def run(registry_path: str, job_id: str, fence: int, interval: float) -> int:
     configure_service_delegated_root(os.environ.get("BANANLOOP_CGROUP_ROOT"))
     queue = DurableWorkerQueue(registry_path)
     try:
-        queue.conn.execute("PRAGMA busy_timeout=1000")
+        # Match the queue's 30-second bounded write wait. A short heartbeat
+        # timeout can turn ordinary terminal-settlement contention into a
+        # failed reaper row immediately after the job has completed.
         job = queue.get_job(job_id)
         if int(job["fence"]) != fence or job["state"] not in {"LEASED", "DISPATCHED"}:
             return 2

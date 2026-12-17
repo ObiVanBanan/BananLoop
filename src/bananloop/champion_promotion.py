@@ -65,7 +65,9 @@ class ChampionPromotionService:
         """Pin the initial champion to the campaign's approved source snapshot."""
         if not campaign_id or not source_snapshot_id:
             raise ChampionPromotionError("initial champion requires campaign and source identities")
-        self.conn.execute("BEGIN IMMEDIATE")
+        nested = self.conn.in_transaction
+        savepoint = "champion_initialize_nested"
+        self.conn.execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN IMMEDIATE")
         try:
             row = self.conn.execute("SELECT campaign_id,snapshot_id,revision FROM champion_state WHERE id=1").fetchone()
             if row is None:
@@ -76,11 +78,15 @@ class ChampionPromotionService:
             elif row[0] != campaign_id:
                 raise ChampionPromotionError("champion is already initialized to a different campaign")
             result = self.current()
-            self.conn.commit()
+            self.conn.execute(f"RELEASE SAVEPOINT {savepoint}" if nested else "COMMIT")
             return result
         except Exception:
             if self.conn.in_transaction:
-                self.conn.rollback()
+                if nested:
+                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                else:
+                    self.conn.rollback()
             raise
 
     def current(self) -> dict[str, Any]:
@@ -90,6 +96,89 @@ class ChampionPromotionService:
         if row is None:
             raise ChampionPromotionError("champion has not been initialized")
         return {"campaign_id": row[0], "snapshot_id": row[1], "revision": int(row[2])}
+
+    def _verified_receipt_evidence(
+        self, *, campaign_id: str, candidate_snapshot_id: str,
+        integration_receipt_digest: str, spec_hash: str, source_snapshot_id: str,
+        approval_digest: str, protocol_digest: str,
+    ):
+        try:
+            receipt = self.authority.require_integration_decision(
+                integration_receipt_digest, decision="PASS", campaign_id=campaign_id,
+                approval_digest=approval_digest, spec_hash=spec_hash,
+                source_snapshot_id=source_snapshot_id, protocol_digest=protocol_digest,
+                candidate_snapshot_id=candidate_snapshot_id,
+            )
+        except EvaluatorVerificationError as exc:
+            raise ChampionPromotionError("operation requires an exact trusted integration PASS") from exc
+        evidence_row = self.conn.execute(
+            "SELECT evidence_json FROM evaluator_integration_evidence WHERE evidence_digest=?",
+            (receipt.core_evidence_digest,),
+        ).fetchone()
+        if evidence_row is None:
+            raise ChampionPromotionError("trusted integration metric evidence is missing")
+        try:
+            evidence = IntegrationCoreEvidenceV1.model_validate_json(evidence_row[0])
+        except Exception as exc:
+            raise ChampionPromotionError("trusted integration metric evidence is corrupt") from exc
+        if (evidence.evidence_digest != receipt.core_evidence_digest
+                or evidence.decision != "PASS" or evidence.campaign_id != campaign_id
+                or evidence.source_snapshot_id != source_snapshot_id
+                or evidence.candidate_snapshot_id != candidate_snapshot_id
+                or evidence.protocol_digest != protocol_digest):
+            raise ChampionPromotionError("trusted integration metric evidence is stale")
+        return receipt, evidence
+
+    def anchor_baseline(
+        self, *, campaign_id: str, expected_snapshot_id: str, expected_revision: int,
+        candidate_snapshot_id: str, integration_receipt_digest: str,
+        spec_hash: str, source_snapshot_id: str, approval_digest: str,
+        protocol_digest: str,
+    ) -> dict[str, Any]:
+        """Persist the source score before attempting the independently guarded promotion."""
+        receipt, evidence = self._verified_receipt_evidence(
+            campaign_id=campaign_id, candidate_snapshot_id=candidate_snapshot_id,
+            integration_receipt_digest=integration_receipt_digest, spec_hash=spec_hash,
+            source_snapshot_id=source_snapshot_id, approval_digest=approval_digest,
+            protocol_digest=protocol_digest,
+        )
+        nested = self.conn.in_transaction
+        savepoint = "champion_anchor_nested"
+        self.conn.execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN IMMEDIATE")
+        try:
+            current = self.current()
+            if (current["campaign_id"] != campaign_id
+                    or current["snapshot_id"] != expected_snapshot_id
+                    or current["revision"] != expected_revision):
+                raise ChampionPromotionError("stale champion expectation; baseline must be reconsidered")
+            row = self.conn.execute(
+                "SELECT campaign_id,snapshot_id,metric_field,direction,value,evidence_digest "
+                "FROM champion_metric_state WHERE id=1",
+            ).fetchone()
+            if row is None:
+                if current["snapshot_id"] != evidence.source_snapshot_id:
+                    raise ChampionPromotionError("champion baseline metric is unavailable for current snapshot")
+                self.conn.execute(
+                    """INSERT INTO champion_metric_state
+                       (id,campaign_id,snapshot_id,metric_field,direction,value,evidence_digest)
+                       VALUES(1,?,?,?,?,?,?)""",
+                    (campaign_id, source_snapshot_id, evidence.metric_field, evidence.direction,
+                     evidence.baseline_metric, receipt.core_evidence_digest),
+                )
+            elif (row[0] != campaign_id or row[1] != current["snapshot_id"]
+                    or row[2] != evidence.metric_field or row[3] != evidence.direction):
+                raise ChampionPromotionError("champion baseline metric is stale or incompatible")
+            result = {**current, "metric_anchored": True}
+            self.conn.execute(f"RELEASE SAVEPOINT {savepoint}" if nested else "COMMIT")
+            return result
+        except Exception:
+            if self.conn.in_transaction:
+                if nested:
+                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                else:
+                    self.conn.rollback()
+            raise
 
     def promote(
         self, *, campaign_id: str, expected_snapshot_id: str, expected_revision: int,
@@ -107,7 +196,19 @@ class ChampionPromotionService:
             )
         except EvaluatorVerificationError as exc:
             raise ChampionPromotionError("promotion requires an exact trusted integration PASS") from exc
-        self.conn.execute("BEGIN IMMEDIATE")
+        nested = self.conn.in_transaction
+        savepoint = "champion_promote_nested"
+        self.conn.execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN IMMEDIATE")
+
+        def commit_boundary(*, reopen: bool = False) -> None:
+            if nested:
+                self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                if reopen:
+                    self.conn.execute(f"SAVEPOINT {savepoint}")
+            else:
+                self.conn.commit()
+                if reopen:
+                    self.conn.execute("BEGIN IMMEDIATE")
         try:
             evidence_row = self.conn.execute(
                 "SELECT evidence_json FROM evaluator_integration_evidence WHERE evidence_digest=?",
@@ -136,7 +237,7 @@ class ChampionPromotionService:
                     "campaign_id": replay[0], "snapshot_id": replay[1],
                     "revision": int(replay[2]), "replayed": True,
                 }
-                self.conn.commit()
+                commit_boundary()
                 return result
             metric = self.conn.execute(
                 "SELECT campaign_id,snapshot_id,metric_field,direction,value FROM champion_metric_state WHERE id=1"
@@ -161,8 +262,7 @@ class ChampionPromotionService:
                 # anchor. Commit it before attempting the pointer update so a
                 # process death before the promotion commit still leaves a
                 # fully comparable old Champion.
-                self.conn.commit()
-                self.conn.execute("BEGIN IMMEDIATE")
+                commit_boundary(reopen=True)
                 current = self.current()
                 if (current["campaign_id"] != campaign_id
                         or current["snapshot_id"] != expected_snapshot_id
@@ -200,9 +300,13 @@ class ChampionPromotionService:
                  candidate_snapshot_id, integration_receipt_digest),
             )
             result = self.current()
-            self.conn.commit()
+            commit_boundary()
             return result
         except Exception:
             if self.conn.in_transaction:
-                self.conn.rollback()
+                if nested:
+                    self.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                    self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+                else:
+                    self.conn.rollback()
             raise

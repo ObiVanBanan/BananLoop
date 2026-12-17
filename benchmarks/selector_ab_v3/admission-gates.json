@@ -1,0 +1,136 @@
+{
+  "evaluator_calls": 0,
+  "manifest_sha256": "828fc619bdf1c45e9ba70159a6a1717e7748fbe1cd6ba9397576ad02c14f54da",
+  "negative_gate_count": 25,
+  "negative_gates": [
+    {
+      "gate": "codex_version",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "python_version",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "codex_executable",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "bubblewrap",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "wrapper",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "host",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "container_substitution",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "runtime_kind",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "model",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "slot",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "unauthorized_run",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "manifest_or_resource_pin",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "invalid_resource_envelope",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "source",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "source_revision",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "task_input:TASK.md",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "task_input:README.md",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "task_input:evaluator.py",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "task_input:matcher.py",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "portfolio",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "agent_profile",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "readonly_profile_path",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "workspace_write_profile_path",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "nonempty_campaign_state",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    },
+    {
+      "gate": "source_archive",
+      "real_dispatches": 0,
+      "result": "DENIED"
+    }
+  ],
+  "positive_fake_dispatch": "allowed exactly one injected sentinel; no real dispatch",
+  "real_codex_exec_calls": 0,
+  "result": "PASS",
+  "schema": "bl006-zero-dispatch-admission-gates-v1"
+}

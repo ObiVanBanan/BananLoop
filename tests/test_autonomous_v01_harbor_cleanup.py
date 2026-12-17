@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import math
 
 import json
 from threading import Barrier
@@ -335,12 +336,19 @@ def test_arm_cleanup_requires_creator_quiescence_proof_before_inventory():
     assert docker.calls == []
 
 
-def test_arm_cleanup_returns_unknown_on_daemon_failure_with_timeout():
+def test_arm_cleanup_returns_unknown_on_daemon_failure_with_timeout(monkeypatch):
+    now = math.nextafter(256.0, -math.inf)
+    assert (now + 15.0) - now > 15.0
+    monkeypatch.setattr(harbor_cleanup, "time", SimpleNamespace(monotonic=lambda: now))
+
     def unavailable(argv, **kwargs):
         assert kwargs["timeout"] <= 15
         return subprocess.CompletedProcess(argv, 1, "", "Cannot connect to Docker daemon")
 
-    result = cleanup_arm_resources("pair-88-bananloop_full", creators_quiescent=True, run=unavailable)
+    result = cleanup_arm_resources(
+        "pair-88-bananloop_full", creators_quiescent=True, run=unavailable,
+        wall_clock=lambda: 100.0,
+    )
 
     assert result["status"] == "UNKNOWN"
     assert "Docker daemon" in result["error"]

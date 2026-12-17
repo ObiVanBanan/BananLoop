@@ -534,3 +534,95 @@ def test_corrupt_metric_evidence_fails_closed_without_moving_champion(tmp_path):
         assert service.current()["snapshot_id"] == SOURCE
     finally:
         conn.close()
+
+
+def _generation_guard_fixture(conn, path):
+    from bananloop.v2_optimization_runtime import _campaign_generation_guard
+
+    conn.row_factory = sqlite3.Row
+    conn.execute("""CREATE TABLE worker_campaign_controls (
+        campaign_id TEXT PRIMARY KEY, state TEXT NOT NULL, revision INTEGER NOT NULL,
+        reason TEXT, updated_at TEXT NOT NULL DEFAULT ''
+    )""")
+    conn.execute(
+        "INSERT INTO worker_campaign_controls(campaign_id,state,revision) VALUES(?,?,?)",
+        (CAMPAIGN, "RUNNING", 0),
+    )
+    return _campaign_generation_guard, SimpleNamespace(path=str(path))
+
+
+def _anchor_with_generation_guard(conn, service, generation_guard, queue):
+    with generation_guard(conn, CAMPAIGN, 0, queue):
+        service.initialize(campaign_id=CAMPAIGN, source_snapshot_id=SOURCE)
+        service.anchor_baseline(
+            campaign_id=CAMPAIGN, expected_snapshot_id=SOURCE, expected_revision=0,
+            candidate_snapshot_id=CANDIDATE, integration_receipt_digest=RECEIPT,
+            spec_hash=SPEC, source_snapshot_id=SOURCE, approval_digest=APPROVAL,
+            protocol_digest=PROTOCOL,
+        )
+
+
+def _assert_source_anchor_unchanged(conn):
+    assert tuple(conn.execute(
+        "SELECT campaign_id,snapshot_id,revision FROM champion_state"
+    ).fetchone()) == (CAMPAIGN, SOURCE, 0)
+    assert conn.execute("SELECT COUNT(*) FROM champion_promotion_history").fetchone()[0] == 0
+    assert tuple(conn.execute(
+        "SELECT snapshot_id,value FROM champion_metric_state"
+    ).fetchone()) == (SOURCE, 1.0)
+
+
+def test_baseline_anchor_survives_second_generation_guard_rollback(tmp_path):
+    from bananloop.v2_optimization_runtime import _campaign_generation_guard
+
+    path = tmp_path / "generation-rollback.sqlite3"
+    conn, service = _service(path)
+    generation_guard, queue = _generation_guard_fixture(conn, path)
+    conn.execute("""CREATE TRIGGER abort_history BEFORE INSERT ON champion_promotion_history
+                    BEGIN SELECT RAISE(ABORT,'simulated promotion failure'); END""")
+    _anchor_with_generation_guard(conn, service, generation_guard, queue)
+    # The second production guard owns this outer BEGIN IMMEDIATE; the
+    # promotion's nested savepoint fails and the guard rolls back its transaction.
+    with pytest.raises(sqlite3.IntegrityError, match="simulated promotion failure"):
+        with generation_guard(conn, CAMPAIGN, 0, queue):
+            _promote(service)
+    _assert_source_anchor_unchanged(conn)
+    conn.close()
+    reopened, restored = _service(path)
+    try:
+        assert restored.current() == {"campaign_id": CAMPAIGN, "snapshot_id": SOURCE, "revision": 0}
+        _assert_source_anchor_unchanged(reopened)
+    finally:
+        reopened.close()
+
+
+def test_pause_resume_between_generation_transactions_rejects_stale_promotion(tmp_path):
+    from bananloop.v2_optimization_runtime import (
+        CampaignGenerationChanged, _campaign_generation_guard,
+    )
+
+    path = tmp_path / "pause-resume-generation.sqlite3"
+    conn, service = _service(path)
+    generation_guard, queue = _generation_guard_fixture(conn, path)
+    _anchor_with_generation_guard(conn, service, generation_guard, queue)
+
+    operator = sqlite3.connect(path, timeout=10, isolation_level=None)
+    try:
+        operator.execute("BEGIN IMMEDIATE")
+        operator.execute(
+            "UPDATE worker_campaign_controls SET state='PAUSED',revision=1 WHERE campaign_id=?",
+            (CAMPAIGN,),
+        )
+        operator.execute(
+            "UPDATE worker_campaign_controls SET state='RUNNING',revision=2 WHERE campaign_id=?",
+            (CAMPAIGN,),
+        )
+        operator.commit()
+    finally:
+        operator.close()
+
+    with pytest.raises(CampaignGenerationChanged, match="fenced before graph projection"):
+        with generation_guard(conn, CAMPAIGN, 0, queue):
+            _promote(service)
+    _assert_source_anchor_unchanged(conn)
+    conn.close()

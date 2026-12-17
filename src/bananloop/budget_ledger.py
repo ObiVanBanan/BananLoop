@@ -10,10 +10,15 @@ import hashlib
 import json
 import re
 import sqlite3
+import time
 from pathlib import Path
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 
 from .contracts import utc_now
+
+
+if TYPE_CHECKING:
+    from .v2_pivot_handoff import PivotHandoff
 
 
 RESOURCES = (
@@ -82,6 +87,14 @@ class BudgetLedger:
           state TEXT NOT NULL CHECK(state IN ('RESERVED','ACTIVE','CLOSED')),
           created_at TEXT NOT NULL, closed_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS pivot_call_grants (
+          allocation_id TEXT PRIMARY KEY REFERENCES child_allocations(allocation_id),
+          original_handoff TEXT NOT NULL, deadline_epoch REAL NOT NULL, call_limit INTEGER CHECK(call_limit>=0)
+        );
+        CREATE TRIGGER IF NOT EXISTS pivot_call_grants_no_update BEFORE UPDATE ON pivot_call_grants
+          BEGIN SELECT RAISE(ABORT,'original pivot grant is immutable'); END;
+        CREATE TRIGGER IF NOT EXISTS pivot_call_grants_no_delete BEFORE DELETE ON pivot_call_grants
+          BEGIN SELECT RAISE(ABORT,'original pivot grant is immutable'); END;
         CREATE TABLE IF NOT EXISTS child_allocation_resources (
           allocation_id TEXT NOT NULL REFERENCES child_allocations(allocation_id),
           resource TEXT NOT NULL, cap INTEGER NOT NULL CHECK(cap>=0),
@@ -506,6 +519,68 @@ class BudgetLedger:
             self.conn.rollback()
             raise
 
+    def bind_pivot_grant(self, grant: PivotHandoff) -> int | None:
+        """Pin the verified handoff and read uncommitted call capacity under the claim lock."""
+        self.conn.execute("BEGIN IMMEDIATE")
+        try:
+            binding = self.conn.execute(
+                "SELECT a.parent_id,a.child_id,a.spec_hash,a.state,g.state FROM child_allocations a "
+                "JOIN child_allocation_gates g USING(allocation_id) WHERE allocation_id=?",
+                (grant.allocation_id,),
+            ).fetchone()
+            if binding is None or tuple(binding) != (
+                    grant.campaign_id, grant.child_campaign_id, grant.child_spec_hash, "ACTIVE", "ACTIVE"):
+                raise BudgetLedgerError("original handoff allocation is not active")
+            if self.conn.execute(
+                "SELECT 1 FROM budget_reservations WHERE campaign_id IN (?,?) "
+                "AND state='RESERVED' AND dispatch_state='DISPATCHED' LIMIT 1",
+                (grant.campaign_id, grant.child_campaign_id),
+            ).fetchone():
+                raise BudgetLedgerError("unresolved dispatched usage blocks resume")
+            self.conn.execute(
+                "INSERT OR IGNORE INTO pivot_call_grants VALUES(?,?,?,?)",
+                (grant.allocation_id, grant.model_dump_json(), grant.deadline_epoch, grant.child_call_limit),
+            )
+            saved = self.conn.execute(
+                "SELECT original_handoff FROM pivot_call_grants WHERE allocation_id=?", (grant.allocation_id,),
+            ).fetchone()
+            if saved[0] != grant.model_dump_json():
+                raise BudgetLedgerError("original handoff differs from its pinned grant")
+            remaining = self._pivot_remaining_calls(grant.allocation_id)
+            if remaining is not None and remaining <= 0:
+                raise BudgetExceeded("original owner-approved call allowance is exhausted")
+            self.conn.commit()
+            return remaining
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def _pivot_remaining_calls(self, allocation_id: str) -> int | None:
+        policy = self.conn.execute(
+            "SELECT g.call_limit,g.deadline_epoch,a.parent_id,a.child_id FROM pivot_call_grants g "
+            "JOIN child_allocations a USING(allocation_id) WHERE allocation_id=?", (allocation_id,),
+        ).fetchone()
+        if policy is None:
+            return None
+        if time.time() >= policy["deadline_epoch"]:
+            raise BudgetLedgerError("original pivot deadline has expired")
+        unsafe_usage = self.conn.execute(
+            "SELECT 1 FROM budget_reservations WHERE campaign_id IN (?,?) "
+            "AND (state='UNKNOWN' OR actual>upper_bound) LIMIT 1",
+            (policy["parent_id"], policy["child_id"]),
+        ).fetchone()
+        if unsafe_usage:
+            raise BudgetLedgerError("UNKNOWN or breached usage blocks original pivot admission")
+        if policy["call_limit"] is None:
+            return None
+        # A concurrent claim holds its full allowance until a proven pre-dispatch release.
+        # A durable dispatch costs its slot even when its token receipt arrives later.
+        used = self.conn.execute(
+            "SELECT COALESCE(SUM(upper_bound),0) FROM budget_reservations "
+            "WHERE allocation_id=? AND resource='agent_calls' AND state!='RELEASED'", (allocation_id,),
+        ).fetchone()[0]
+        return policy["call_limit"] - used
+
     def reserve_action(
         self, *, reservation_id: str, campaign_id: str, action_id: str,
         resource: str, amount: int, idempotency_key: str, fence: int = 0,
@@ -568,6 +643,9 @@ class BudgetLedger:
                 gate = self.conn.execute("SELECT state FROM child_allocation_gates WHERE allocation_id=?", (allocation_id,)).fetchone()
                 if allocation is None or allocation["child_id"] != campaign_id or allocation["state"] != "ACTIVE" or gate is None or gate["state"] != "ACTIVE":
                     raise BudgetLedgerError("child allocation is not active for this campaign")
+                remaining = self._pivot_remaining_calls(allocation_id)
+                if resource == "agent_calls" and remaining is not None and amount > remaining:
+                    raise BudgetExceeded("original owner-approved call allowance is exhausted")
                 child_resource = self.conn.execute(
                     "SELECT * FROM child_allocation_resources WHERE allocation_id=? AND resource=?",
                     (allocation_id, resource),
@@ -951,6 +1029,19 @@ class BudgetLedger:
         if owns_transaction:
             self.conn.execute("BEGIN IMMEDIATE")
         try:
+            reservation = self.conn.execute(
+                "SELECT allocation_id,campaign_id FROM budget_reservations WHERE reservation_id=?",
+                (reservation_id,),
+            ).fetchone()
+            if reservation is not None and reservation["allocation_id"] is not None:
+                active = self.conn.execute(
+                    "SELECT 1 FROM child_allocations a JOIN child_allocation_gates g USING(allocation_id) "
+                    "WHERE a.allocation_id=? AND a.child_id=? AND a.state='ACTIVE' AND g.state='ACTIVE'",
+                    (reservation["allocation_id"], reservation["campaign_id"]),
+                ).fetchone()
+                if active is None:
+                    raise BudgetLedgerError("child allocation is closed to dispatch")
+                self._pivot_remaining_calls(reservation["allocation_id"])
             changed = self.conn.execute(
                 "UPDATE budget_reservations SET dispatch_state='DISPATCHED' "
                 "WHERE reservation_id=? AND fence=? AND state='RESERVED' AND dispatch_state='PRE_DISPATCH'",

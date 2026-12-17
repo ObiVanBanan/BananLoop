@@ -5,6 +5,7 @@ from bananloop.trusted_evaluator import (
 )
 from bananloop.v2_optimization_cli import (
     _aggregate_successful_request_usage, _call_allowance_exhausted,
+    _restrict_pivot_deadline,
     _initial_optimization_task_nodes,
     _attach_request_usage,
     _evaluator_stop_evidence,
@@ -16,6 +17,23 @@ from bananloop.worker_queue import DurableWorkerQueue
 from bananloop.v2_optimization_runtime import (
     _candidate_node_id, _iteration_schedule_command_id,
 )
+
+
+def test_pivot_deadline_can_only_shorten_original_grant():
+    assert _restrict_pivot_deadline(150.0, 200.0, now_epoch=100.0) == 150.0
+    assert _restrict_pivot_deadline(None, 200.0, now_epoch=100.0) == 200.0
+    try:
+        _restrict_pivot_deadline(201.0, 200.0, now_epoch=100.0)
+    except ValueError as exc:
+        assert "extends" in str(exc)
+    else:
+        raise AssertionError("external deadline extended the original pivot grant")
+    try:
+        _restrict_pivot_deadline(99.0, 200.0, now_epoch=100.0)
+    except ValueError as exc:
+        assert "expired" in str(exc)
+    else:
+        raise AssertionError("expired external deadline was accepted")
 
 
 def test_successful_request_usage_aggregates_complete_dispatched_history():

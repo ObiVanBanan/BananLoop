@@ -96,6 +96,50 @@ def test_model_token_budget_keeps_missing_provider_usage_unknown():
     assert status["budget_breached"] is False
 
 
+def test_model_token_budget_retains_known_overrun_with_partial_receipts():
+    status = _model_token_budget_status([
+        {"role_id": "researcher", "dispatched": True, "usage": "UNKNOWN"},
+        {"role_id": "independent_verifier", "dispatched": True,
+         "usage": {"input_tokens": 3673, "output_tokens": 904, "total_tokens": 4577}},
+        {"dispatched": False, "usage": {"total_tokens": 99999}},
+    ], per_call_limit=2048, campaign_limit=5000)
+
+    assert status["model_token_usage_known"] is False
+    assert status["model_tokens_observed"] is None
+    assert status["per_call_model_token_limit_breached"] is True
+    assert status["campaign_model_token_limit_breached"] is None
+    assert status["budget_breached"] is True
+
+
+def test_partial_usage_cannot_claim_no_campaign_overrun_or_count_missing_as_zero():
+    status = _model_token_budget_status([
+        {"dispatched": True, "usage": {"total_tokens": 100}},
+        {"dispatched": True, "usage": "UNKNOWN"},
+    ], per_call_limit=2048, campaign_limit=200)
+    assert status["model_tokens_observed"] is None
+    assert status["campaign_model_token_limit_breached"] is None
+    assert status["budget_breached"] is False
+    assert status["per_call_model_token_limit_breached"] is None
+
+
+def test_partial_history_campaign_lower_bound_can_prove_overrun():
+    status = _model_token_budget_status([
+        {"dispatched": True, "usage": {"total_tokens": 300}},
+        {"dispatched": True, "usage": "UNKNOWN"},
+    ], per_call_limit=2048, campaign_limit=250)
+    assert status["model_token_usage_known"] is False
+    assert status["model_tokens_observed"] is None
+    assert status["campaign_model_token_limit_breached"] is True
+    assert status["budget_breached"] is True
+
+
+def test_equal_threshold_is_not_per_call_overrun():
+    status = _model_token_budget_status([
+        {"dispatched": True, "usage": {"total_tokens": 2048}},
+    ], per_call_limit=2048, campaign_limit=5000)
+    assert status["per_call_model_token_limit_breached"] is False
+
+
 def test_protocol_review_status_matches_durable_approval_or_rejection():
     assert _protocol_review_terminal_status(
         pending=[], reviews=[{"decision": "APPROVE"}],
@@ -654,7 +698,7 @@ def test_cli_optimize_is_a_separate_owner_approved_v2_route():
         "--write-path", "src/model.json",
     ])
     assert args.func is cmd_v2_optimize
-    assert args.approve_up_to_calls == 0
+    assert args.approve_up_to_calls is None
     assert args.max_steps == 8
 
 
@@ -1017,11 +1061,18 @@ def test_v2_optimization_cli_preflight_uses_frozen_spec_without_provider_auth(tm
         terminal_conn.close()
 
 
-@pytest.mark.parametrize("full_auto", [False, True])
-def test_completed_pivot_child_finalizes_parent_from_frozen_approval_lineage(tmp_path, full_auto):
+@pytest.mark.parametrize(
+    ("full_auto", "saga_mutation"),
+    [(False, None), (True, None), (True, "inactive"), (True, "proposal")],
+)
+def test_completed_pivot_child_finalizes_parent_from_frozen_approval_lineage(
+    tmp_path, full_auto, saga_mutation,
+):
     from types import SimpleNamespace
 
-    from bananloop.v2_optimization_cli import _mark_parent_campaign_complete
+    from bananloop.v2_optimization_cli import (
+        V2OptimizationCLIError, _mark_parent_campaign_complete,
+    )
 
     repo = _repo(tmp_path)
     state_dir = tmp_path / "registry-state"
@@ -1063,9 +1114,14 @@ def test_completed_pivot_child_finalizes_parent_from_frozen_approval_lineage(tmp
                 child_id TEXT, child_spec_hash TEXT, state TEXT, decision_json TEXT, proposal_json TEXT
             )""")
             conn.execute("INSERT INTO v2_pivot_sagas VALUES(?,?,?,?,?,?,?,?)", (
-                "allocation-1", parent.campaign_id, parent_spec_hash, child_id, child_spec_hash, "ACTIVE",
+                "allocation-1", parent.campaign_id, parent_spec_hash, child_id, child_spec_hash,
+                "STALE" if saga_mutation == "inactive" else "ACTIVE",
                 json.dumps({"authorization": "FULL_AUTO_SCOPE", "approval": None, "decision_id": decision_id}),
-                json.dumps({"proposal_id": proposal_id, "digest": proposal_digest, "spec_hash": parent_spec_hash}),
+                json.dumps({
+                    "proposal_id": proposal_id,
+                    "digest": "0" * 64 if saga_mutation == "proposal" else proposal_digest,
+                    "spec_hash": parent_spec_hash,
+                }),
             ))
         else:
             conn.execute(
@@ -1118,14 +1174,33 @@ def test_completed_pivot_child_finalizes_parent_from_frozen_approval_lineage(tmp
 
     class ChildSpec:
         parent = parent_ref
-        benchmark_integration_tier = "dev" if full_auto else None
+        benchmark_integration_tier = "validation" if full_auto else None
 
         def approved_hash(self):
             return child_spec_hash
 
-    result = _mark_parent_campaign_complete({
+    result_payload = {
         "campaign_id": child_id, "status": "ALL_NODES_COMPLETE",
-    }, spec=ChildSpec(), database=child_state / "campaign.sqlite3", registry=registry)
+    }
+    if saga_mutation is not None:
+        with pytest.raises(V2OptimizationCLIError, match="frozen child lineage"):
+            _mark_parent_campaign_complete(
+                result_payload, spec=ChildSpec(),
+                database=child_state / "campaign.sqlite3", registry=registry,
+            )
+        parent_conn = __import__("sqlite3").connect(parent_db)
+        try:
+            assert parent_conn.execute("SELECT status FROM campaigns WHERE id=1").fetchone()[0] == "READY"
+            assert parent_conn.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type='V2_CAMPAIGN_TERMINAL'",
+            ).fetchone()[0] == 0
+        finally:
+            parent_conn.close()
+        return
+
+    result = _mark_parent_campaign_complete(
+        result_payload, spec=ChildSpec(), database=child_state / "campaign.sqlite3", registry=registry,
+    )
     assert result["parent_campaign_terminal_status"] == "GOAL_MET"
     final_report = json.loads(report_path.read_text(encoding="utf-8"))
     assert final_report["campaign_terminal_status"] == "GOAL_MET"
@@ -1404,7 +1479,11 @@ def test_v2_cli_live_allowance_uses_pinned_mock_transport_and_resumes(
         queue.close()
 
 
-def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, monkeypatch):
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="full v2 exploration lease supervision requires Linux cgroup v2 process scopes",
+)
+def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, monkeypatch, capsys):
     repo = _repo(tmp_path)
     state_dir = tmp_path / "state"
 
@@ -1430,20 +1509,19 @@ def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, m
         def __call__(self, *_args, **_kwargs):
             return {}
 
-    def fail_campaign(self, **_kwargs):
-        raise ValueError("invalid researcher reply")
-
     monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanAuth", MockAuth)
     monkeypatch.setattr("bananloop.v2_campaign_cli.ChatGPTPlanResearcher", MockResearcher)
-    monkeypatch.setattr("bananloop.v2_campaign_cli.V2ResearchRuntime.run_campaign", fail_campaign)
-    result = run_v2_explore(_args(repo, state_dir, approve_up_to_calls=1))
+    exit_code = cmd_v2_explore(_args(repo, state_dir, approve_up_to_calls=1))
+    result = json.loads(capsys.readouterr().out)
+    assert exit_code == 2
     assert result["status"] == "RUN_FAILED"
-    assert result["failure_type"] == "ValueError", result
+    assert result["failure_type"] == "V2RuntimeError", result
     assert result["automatic_replay"] is False
     report = json.loads(__import__("pathlib").Path(result["report_path"]).read_text())
-    assert report["failure_type"] == "ValueError"
+    assert report["failure_type"] == "V2RuntimeError"
     assert "invalid researcher reply" not in json.dumps(report)
     assert report["request_history"][0]["request_id"] == "resp_schema_rejected"
+    assert report.get("optimization_pivot", []) == []
 
     campaign_db = __import__("pathlib").Path(result["state_dir"]) / "campaign.sqlite3"
     conn = __import__("sqlite3").connect(campaign_db)
@@ -1451,6 +1529,17 @@ def test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply(tmp_path, m
         assert conn.execute(
             "SELECT COUNT(*) FROM events WHERE event_type='V2_PROVIDER_CALL'",
         ).fetchone()[0] == 1
+    finally:
+        conn.close()
+    published = __import__("pathlib").Path(result["state_dir"]) / "rpdi05" / "published"
+    assert not published.exists() or not list(published.iterdir())
+    conn = __import__("sqlite3").connect(campaign_db)
+    try:
+        evidence_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_evidence'",
+        ).fetchone()
+        if evidence_table is not None:
+            assert conn.execute("SELECT COUNT(*) FROM research_evidence").fetchone()[0] == 0
     finally:
         conn.close()
 

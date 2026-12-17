@@ -1,0 +1,53 @@
+{
+  "authorization": {
+    "owner_receipt_found": false,
+    "protected_trust_policy_found": false,
+    "provisioning": "Signed Ed25519 mode remains available for cryptographic attribution; the default interactive mode creates a local-only, non-identity audit receipt after the operator reviews the full 64-hex subject SHA and types OK or YES, without an external trust anchor.",
+    "ready_to_authorize": false,
+    "receipt_payload_created": false,
+    "required_policy_path": null,
+    "signature_created": false,
+    "status": "REVIEW_ONLY_TRUST_ANCHOR_UNAVAILABLE"
+  },
+  "current_execution_claims": {
+    "ai_judge_calls": 0,
+    "drive_archive_found": true,
+    "harbor_evaluations": 0,
+    "model_calls": 0,
+    "production_launch_started": false,
+    "production_scores_claimed": false
+  },
+  "implementation": {
+    "authorization_verifier": "benchmarks/autonomous_v01/series_authorization.py",
+    "codex_direct_log_limits": {
+      "stderr_bytes_per_arm": 1048576,
+      "stdout_bytes_per_arm": 8388608
+    },
+    "execute_command_status": "IMPLEMENTED; DEFAULT SIGNED MODE FAILS WITHOUT --trust-policy; EXPLICIT --authorization-mode local-interactive PROMPTS FOR LOCAL OWNER CONFIRMATION; NOT_INVOKED",
+    "output_limit_outcome": "FAILED_OUTPUT_LIMIT only after isolated process-group quiescence; otherwise INTERRUPTED_UNKNOWN and series stop",
+    "owner_role": "ARE_AUTONOMOUS_V01_AUTHORIZER",
+    "production_dispatcher": "benchmarks/autonomous_v01/production_series.py",
+    "runner_execute_command_available": true,
+    "source_and_runtime_pins_rechecked_before_launcher": true
+  },
+  "local_confirmation": {
+    "authorization_mode": "LOCAL_INTERACTIVE_AUDIT_ONLY; cannot satisfy SIGNED_ED25519 mode",
+    "audit_receipt": "0600 owner-receipt.json plus sibling authorization-request.json",
+    "binding": "manifest, fresh bound preflight, exact command/configuration, source, runtime digest, policy, expiry and unique launch ID",
+    "confirmation": "Operator types OK or YES after reviewing the complete manifest, command and 64-hex subject digest.",
+    "expiry_hours": 36,
+    "trust_boundary": "local interactive audit only; does not establish operator identity and is forgeable by users or code with local write access",
+    "testing": "synthetic no-model 24-arm state-machine run with local receipt; external provider calls=0"
+  },
+  "independent_review_findings_and_response": {
+    "reviewer_findings": "No reproducible defects reported; uncapped Codex Direct stdout/stderr and stale evidence assertions were called out. The separate HUMAN_REVIEW_REQUIRED verdict referred to a specific uncapped live call and is not acceptance of this production series.",
+    "reviewer_tests_on_prior_snapshot": "135 focused tests passed on reviewer snapshot; current post-fix focused suite is recorded in latest evidence package.",
+    "stale_execute_assertion": "Replaced by this versioned current review record; historical pre-execute evidence is retained below.",
+    "uncapped_logs": "Fixed with bounded draining, truncation receipts, unknown usage, and fail-closed termination handling."
+  },
+  "latest_exact_sha_evidence": "Implementation commit 59b524df567ec77102a6d2ff4515e6ef6cd5f259 (with the mode-selection fix) is pushed to PR #154. Fresh manifest SHA 18d1c5f6ec2b869888651b8125083128107c58f26685c25d2bfc55b79688e82a was prepared for that exact candidate SHA. The bound-preflight producer returned PREP_BLOCKED at 2026-12-08T07:46:09.807530Z with 21 blockers; it did not write a bound READY receipt and no owner receipt was created. Diagnostic-only evidence is outside the repo at /home/sonik/bananloop-benchmark-env/runs/bl043-local-approval-59b524d/preflight-diagnostic.json (SHA-256 51b12cba214952ce606cbe102052d5ae3f0e345fd07754e65cf8a7798e9ced97). Exact-SHA CI is pending for the current PR head.",
+  "latest_reviewed_implementation_sha": "59b524df567ec77102a6d2ff4515e6ef6cd5f259",
+  "review_date": "2026-12-08",
+  "schema": "bananloop-bl043-authorization-review-v2",
+  "status": "IMPLEMENTED_REVIEWABLE; LOCAL_CONFIRMATION_PATH_TESTED; FRESH_BOUND_PREFLIGHT_BLOCKED; NO_PRODUCTION_LAUNCH"
+}

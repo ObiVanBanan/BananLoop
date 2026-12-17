@@ -667,7 +667,8 @@ class DurableWorkerQueue:
 
     def claim(self, job_id: str, worker_id: str, *, lease_seconds: int,
               campaign_id: str | None = None, now: float | None = None,
-              fail_before_commit: bool = False) -> dict[str, Any]:
+              fail_before_commit: bool = False,
+              expected_control_revision: int | None = None) -> dict[str, Any]:
         """Atomically acquire a lease, reserve budget, and append JOB_LEASED."""
         self._validate_job_id(job_id)
         if not isinstance(worker_id, str) or not _WORKER_ID.fullmatch(worker_id):
@@ -687,11 +688,19 @@ class DurableWorkerQueue:
                 raise WorkerQueueError("job is missing, not READY, or belongs to another campaign")
             self._require_before_campaign_deadline(job["campaign_id"], float(effective_now))
             control = self.conn.execute(
-                "SELECT state FROM worker_campaign_controls WHERE campaign_id=?",
+                "SELECT state,revision FROM worker_campaign_controls WHERE campaign_id=?",
                 (job["campaign_id"],),
             ).fetchone()
-            if control is not None and control["state"] != "RUNNING":
-                raise WorkerQueueError(f"campaign is {control['state'].lower()}; worker admission is closed")
+            control_state = control["state"] if control is not None else "RUNNING"
+            control_revision = int(control["revision"]) if control is not None else 0
+            if (control_state != "RUNNING"
+                    or (expected_control_revision is not None
+                        and control_revision != expected_control_revision)):
+                if expected_control_revision is None and control_state != "RUNNING":
+                    raise WorkerQueueError(
+                        f"campaign is {control_state.lower()}; worker admission is closed"
+                    )
+                raise WorkerQueueError("campaign control generation changed before claim")
             fence = int(job["fence"]) + 1
             action_id = f"{job['action_id']}:{fence}"
             resource_bounds = self._resource_bounds(job_id)
@@ -750,7 +759,8 @@ class DurableWorkerQueue:
                     "request_hash": job["request_hash"], "request": json.loads(job["request_json"])}
 
     def mark_dispatched(self, job_id: str, worker_id: str, fence: int, *,
-                        campaign_id: str | None = None, now: float | None = None) -> None:
+                        campaign_id: str | None = None, now: float | None = None,
+                        expected_control_revision: int | None = None) -> None:
         """Commit the dispatch boundary before calling any external worker/provider."""
         effective_now = time.time() if now is None else now
         if isinstance(effective_now, bool) or not isinstance(effective_now, (int, float)) or not math.isfinite(effective_now):
@@ -794,9 +804,25 @@ class DurableWorkerQueue:
                         ) from startup_error
                 raise
         with self._transaction():
+            if now is None:
+                effective_now = time.time()  # sampled after reaper startup and lock acquisition
             job = self._owned_job(job_id, worker_id, fence, state="LEASED",
                                   now=effective_now, campaign_id=campaign_id)
             self._require_before_campaign_deadline(job["campaign_id"], float(effective_now))
+            control = self.conn.execute(
+                "SELECT state,revision FROM worker_campaign_controls WHERE campaign_id=?",
+                (job["campaign_id"],),
+            ).fetchone()
+            control_state = control["state"] if control is not None else "RUNNING"
+            control_revision = int(control["revision"]) if control is not None else 0
+            if (control_state != "RUNNING"
+                    or (expected_control_revision is not None
+                        and control_revision != expected_control_revision)):
+                if expected_control_revision is None and control_state != "RUNNING":
+                    raise WorkerQueueError(
+                        f"campaign is {control_state.lower()}; dispatch admission is closed"
+                    )
+                raise WorkerQueueError("campaign control generation changed before dispatch")
             unresolved = self.conn.execute(
                 "SELECT j.job_id FROM worker_jobs j JOIN worker_process_scopes s "
                 "ON s.job_id=j.job_id AND s.fence=j.fence "
@@ -976,6 +1002,7 @@ class DurableWorkerQueue:
         actual_usage: dict[str, int | None] | None = None, now: float | None = None,
         result_payload: dict[str, Any] | None = None, fail_before_commit: bool = False,
         campaign_id: str | None = None,
+        expected_control_revision: int | None = None,
     ) -> dict[str, Any]:
         """Commit a result and settle its reservation under the active fence.
 
@@ -1016,6 +1043,15 @@ class DurableWorkerQueue:
                 raise WorkerQueueError("unknown job")
             if campaign_id is not None and job["campaign_id"] != campaign_id:
                 raise WorkerQueueError("job does not belong to the expected campaign")
+            if expected_control_revision is not None:
+                control = self.conn.execute(
+                    "SELECT state,revision FROM worker_campaign_controls WHERE campaign_id=?",
+                    (job["campaign_id"],),
+                ).fetchone()
+                state = control["state"] if control is not None else "RUNNING"
+                revision = int(control["revision"]) if control is not None else 0
+                if state != "RUNNING" or revision != expected_control_revision:
+                    raise WorkerQueueError("campaign control generation changed before completion")
             usage = self._normalize_actual_usage(
                 job, actual_amount=actual_amount, actual_usage=actual_usage,
             )

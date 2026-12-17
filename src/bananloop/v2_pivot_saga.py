@@ -39,10 +39,96 @@ _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 _STATES = ("INTENT", "ESCROWED", "CHILD_RESERVED", "ALLOCATION_BOUND",
            "CHILD_INITIALIZED", "ACTIVE")
 _SPEC_TYPES = (ExplorationCampaignSpecV2, OptimizationCampaignSpecV2)
+_MODEL_TOKEN_BUDGET_BREACH_EVENT = "V2_MODEL_TOKEN_BUDGET_BREACHED"
 
 
 class PivotSagaError(StoreError):
     """A v2 pivot cannot safely authorize or recover its child campaign."""
+
+
+def _assert_no_model_token_budget_breach(
+    conn: sqlite3.Connection, *, parent_dir: Path | None = None,
+    campaign_id: str | None = None,
+) -> None:
+    tables = {row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'",
+    )}
+    if "events" in tables and conn.execute(
+        "SELECT 1 FROM events WHERE event_type=? LIMIT 1",
+        (_MODEL_TOKEN_BUDGET_BREACH_EVENT,),
+    ).fetchone() is not None:
+        raise PivotSagaError("known model-token budget breach blocks pivot continuation")
+    if parent_dir is None or campaign_id is None or "events" not in tables:
+        return
+
+    # Older runs may have durable provider receipts and a breach report but no
+    # typed latch yet. Require the report's dispatched receipts to match the
+    # append-only journal before recovering that evidence into the latch.
+    report_dir = parent_dir / "reports"
+    if report_dir.is_symlink() or not report_dir.is_dir():
+        return
+    from .v2_campaign_cli import _model_token_budget_status
+
+    journal_rows = conn.execute(
+        "SELECT rowid,payload_json FROM events WHERE event_type='V2_PROVIDER_CALL' ORDER BY rowid",
+    ).fetchall()
+    journal_by_payload: dict[str, int] = {}
+    for row in journal_rows:
+        try:
+            receipt = json.loads(row[1])
+        except (TypeError, ValueError):
+            continue
+        if isinstance(receipt, dict) and receipt.get("dispatched") is True:
+            journal_by_payload[_canonical(receipt)] = int(row[0])
+    if not journal_by_payload:
+        return
+    for report_path in report_dir.glob("v2-owner-run-*.json"):
+        if report_path.is_symlink():
+            continue
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            continue
+        if (not isinstance(report, dict) or report.get("campaign_id") != campaign_id
+                or report.get("budget_breached") is not True):
+            continue
+        dispatched = [
+            item for item in report.get("request_history", ())
+            if isinstance(item, dict) and item.get("dispatched") is True
+        ]
+        if not dispatched:
+            continue
+        payload_keys = [_canonical(item) for item in dispatched]
+        if any(key not in journal_by_payload for key in payload_keys):
+            continue
+        per_call_limit = report.get("per_call_model_token_limit")
+        campaign_limit = report.get("campaign_model_token_limit")
+        if any(value is not None and (type(value) is not int or value < 0)
+               for value in (per_call_limit, campaign_limit)):
+            continue
+        budget = _model_token_budget_status(
+            dispatched, per_call_limit=per_call_limit,
+            campaign_limit=campaign_limit,
+        )
+        if not budget["budget_breached"]:
+            continue
+        source_seq = max(journal_by_payload[key] for key in payload_keys)
+        conn.execute(
+            "INSERT INTO events(event_type,payload_json,created_at) VALUES(?,?,?)",
+            (_MODEL_TOKEN_BUDGET_BREACH_EVENT, _canonical({
+                "schema": "bananloop-model-token-budget-breach-v1",
+                "receipt_event_seq": source_seq,
+                "per_call_limit": per_call_limit,
+                "campaign_limit": campaign_limit,
+                "per_call_breached": budget[
+                    "per_call_model_token_limit_breached"],
+                "campaign_breached": budget[
+                    "campaign_model_token_limit_breached"],
+                "recovered_from_report": str(report_path.name),
+            }), utc_now()),
+        )
+        conn.commit()
+        raise PivotSagaError("known model-token budget breach blocks pivot continuation")
 
 
 def _canonical(value: Any) -> str:
@@ -52,6 +138,16 @@ def _canonical(value: Any) -> str:
 
 def _digest(value: Any) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+def _activation_digest_for_saga(saga: sqlite3.Row | dict[str, Any]) -> str:
+    """Return the immutable ledger activation binding for one saga row."""
+    return _digest({
+        "key": saga["idempotency_key"],
+        "request_hash": saga["request_hash"],
+        "allocation_id": saga["allocation_id"],
+        "child_id": saga["child_id"],
+    })
 
 
 def _spec_json(spec: Any) -> str:
@@ -533,6 +629,9 @@ class V2PivotSaga:
         try:
             _create_parent_saga_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
+            _assert_no_model_token_budget_breach(
+                conn, parent_dir=parent_dir, campaign_id=self.parent_campaign_id,
+            )
             campaign = conn.execute("SELECT status FROM campaigns WHERE id=1").fetchone()
             permitted = {"PAUSED_NEEDS_INPUT"}
             if parent_spec.autonomy.mode == "FULL_AUTO":
@@ -590,6 +689,10 @@ class V2PivotSaga:
         try:
             _create_parent_saga_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
+            if command.decision == "approve":
+                _assert_no_model_token_budget_breach(
+                    conn, parent_dir=parent_dir, campaign_id=self.parent_campaign_id,
+                )
             campaign = conn.execute("SELECT status FROM campaigns WHERE id=1").fetchone()
             if campaign is None or campaign["status"] != "PAUSED_NEEDS_INPUT":
                 raise PivotSagaError("Supervised pivot approval requires a paused parent")
@@ -661,7 +764,7 @@ class V2PivotSaga:
                 child_spec=child_spec, approval=approval, parent_conn=conn,
                 parent_published_root=parent_dir / "rpdi05" / "published",
             )
-            self._record_intent(conn, plan)
+            intent_created = self._record_intent(conn, plan)
             while True:
                 row = conn.execute(
                     "SELECT * FROM v2_pivot_sagas WHERE idempotency_key=?",
@@ -695,7 +798,7 @@ class V2PivotSaga:
                         "allocation_id": row["allocation_id"],
                         "child_spec_hash": row["child_spec_hash"],
                         "state": "ACTIVE",
-                        "replayed": True,
+                        "replayed": not intent_created,
                     }
                 if state == "INTENT":
                     ledger.reserve_child(
@@ -1039,12 +1142,7 @@ class V2PivotSaga:
                 (saga["allocation_id"],),
             ).fetchone()
             expected_gate = {"ACTIVE", "CLOSED"} if require_active_event else {"BOUND", "ACTIVE"}
-            activation_digest = _digest({
-                "key": saga["idempotency_key"],
-                "request_hash": saga["request_hash"],
-                "allocation_id": saga["allocation_id"],
-                "child_id": saga["child_id"],
-            })
+            activation_digest = _activation_digest_for_saga(saga)
             if (
                 allocation is None
                 or gate is None or gate["state"] not in expected_gate
@@ -1189,9 +1287,13 @@ class V2PivotSaga:
         except Exception as exc:
             raise PivotSagaError("active pivot child could not be verified across durable stores") from exc
 
-    def _record_intent(self, conn: sqlite3.Connection, plan: dict[str, Any]) -> None:
+    def _record_intent(self, conn: sqlite3.Connection, plan: dict[str, Any]) -> bool:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            parent_dir, _ = self._parent_location()
+            _assert_no_model_token_budget_breach(
+                conn, parent_dir=parent_dir, campaign_id=self.parent_campaign_id,
+            )
             old = conn.execute(
                 "SELECT request_hash FROM v2_pivot_sagas WHERE idempotency_key=?",
                 (plan["idempotency_key"],),
@@ -1200,7 +1302,7 @@ class V2PivotSaga:
                 if old["request_hash"] != plan["request_hash"]:
                     raise PivotSagaError("pivot saga idempotency key was reused with different content")
                 conn.commit()
-                return
+                return False
             # Serialize capacity authorization with intent persistence. This prevents
             # concurrent requests from both observing the same final child slot.
             current_child_count = self._active_child_count(
@@ -1270,6 +1372,7 @@ class V2PivotSaga:
                 "child_spec_hash": plan["child_spec_hash"],
             })
             conn.commit()
+            return True
         except Exception:
             if conn.in_transaction:
                 conn.rollback()

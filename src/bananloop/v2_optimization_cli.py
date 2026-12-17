@@ -14,7 +14,7 @@ from typing import Any, Callable
 
 from .chatgpt_plan import ChatGPTPlanAuth, SIWCError
 from .chatgpt_responses import ChatGPTPlanIntegrationVerifier, ChatGPTPlanOptimizer
-from .budget_ledger import BudgetLedger
+from .budget_ledger import BudgetLedger, BudgetLedgerError
 from .contracts import OptimizationCampaignSpecV2, RuntimePaths, utc_now
 from .deadlines import deadline_reached, remaining_seconds as deadline_remaining_seconds
 from .evaluator_verification import (
@@ -241,6 +241,25 @@ def _durable_evaluator_dispatch(queue: Any, campaign_id: str) -> tuple[str, str 
         return "UNKNOWN", None, None
 
 
+def _restrict_pivot_deadline(external_deadline: float | None, original_deadline: float, *,
+                             now_epoch: float | None = None) -> float:
+    """Apply a benchmark deadline to an approved pivot without extending it."""
+    if (isinstance(original_deadline, bool) or not isinstance(original_deadline, (int, float))
+            or not math.isfinite(original_deadline)):
+        raise ValueError("original pivot handoff deadline is invalid")
+    if external_deadline is not None and (
+            isinstance(external_deadline, bool)
+            or not isinstance(external_deadline, (int, float))
+            or not math.isfinite(external_deadline)):
+        raise ValueError("external pivot deadline is invalid")
+    if external_deadline is not None and external_deadline > original_deadline:
+        raise ValueError("deadline extends the original pivot handoff")
+    selected = original_deadline if external_deadline is None else min(external_deadline, original_deadline)
+    if selected <= (time.time() if now_epoch is None else now_epoch):
+        raise ValueError("original pivot handoff deadline has expired")
+    return float(selected)
+
+
 def _evaluator_stop_evidence(exc: BaseException, *, queue: Any | None = None,
                              campaign_id: str | None = None) -> dict[str, str] | None:
     """Expose only typed dispatch/timeout facts, never infer them from text."""
@@ -337,6 +356,55 @@ def _task_request_timeout(deadline_epoch: float | None, ceiling: int,
     if remaining < 1:
         raise V2OptimizationCLIError("AutoResearchExam task deadline expired before model dispatch")
     return min(ceiling, remaining)
+
+
+def _consume_single_full_child_claim(*, state_root: Path, campaign_id: str,
+                                     claim_path: str | None,
+                                     claim_token: str | None) -> None:
+    """Fence all resume entrypoints once a single Full child is claimed."""
+    key = hashlib.sha256(campaign_id.encode("utf-8")).hexdigest()
+    expected = Path(state_root) / "single-full-consumption" / f"{key}.json"
+    if (Path(state_root).is_symlink() or expected.parent.is_symlink()
+            or expected.is_symlink()):
+        raise V2OptimizationCLIError("single Full child claim path is unsafe")
+    if not expected.exists():
+        if claim_path is not None or claim_token is not None:
+            raise V2OptimizationCLIError("single Full child claim was supplied but is not registered")
+        return
+    if (claim_path is None or claim_token is None or len(claim_token) != 64
+            or any(char not in "0123456789abcdef" for char in claim_token)):
+        raise V2OptimizationCLIError("approved Full child is already claimed and cannot be resumed independently")
+    if Path(claim_path).absolute() != expected.absolute():
+        raise V2OptimizationCLIError("single Full claim path differs from the canonical child ledger")
+    try:
+        payload = json.loads(expected.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise V2OptimizationCLIError("single Full child claim is unreadable; replay denied") from exc
+    if (not isinstance(payload, dict) or payload.get("child_campaign_id") != campaign_id
+            or payload.get("authorization_sha256") != claim_token):
+        raise V2OptimizationCLIError("single Full child claim identity differs; replay denied")
+    started = expected.with_name(expected.name + ".started")
+    raw = json.dumps({"campaign_id": campaign_id, "claim_sha256": claim_token,
+                      "state": "CONSUMED_BEFORE_MODEL_OR_EVALUATOR_DISPATCH"},
+                     sort_keys=True, allow_nan=False).encode() + b"\n"
+    try:
+        if started.is_symlink():
+            raise V2OptimizationCLIError("single Full child execution claim path is unsafe")
+        fd = os.open(
+            started, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o400,
+        )
+    except FileExistsError as exc:
+        raise V2OptimizationCLIError("single Full child execution was already consumed; replay denied") from exc
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    if os.name != "nt":
+        directory_fd = os.open(expected.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
 
 
 def _record_provider_call(database: Path, receipt: dict[str, Any]) -> None:
@@ -529,7 +597,6 @@ def _mark_parent_campaign_complete(result: dict[str, Any], *,
         if campaign is None or campaign["spec_hash"] != parent_ref.parent_spec_hash:
             raise V2OptimizationCLIError("parent campaign spec changed before finalization")
         if (parent_ref.pivot_decision_id == f"auto:{parent_ref.pivot_proposal_digest}"
-                and spec.benchmark_integration_tier == "dev"
                 and parent_ref.approval_request_id is None):
             parent_spec_json = conn.execute("SELECT spec_json FROM campaigns WHERE id=1").fetchone()[0]
             if json.loads(parent_spec_json).get("autonomy", {}).get("mode") != "FULL_AUTO":
@@ -963,6 +1030,12 @@ def _verify_t2_strict_integration_receipt(
         raise V2OptimizationCLIError("T2 handoff Integration evidence does not prove strict improvement")
 
 
+def _pivot_admission_denied(campaign_id: str, reason: Exception) -> dict[str, Any]:
+    return {"status": "RUN_FAILED", "failure_type": "PivotAdmissionDenied",
+            "failure_detail": str(reason), "campaign_id": campaign_id, "provider_call_attempts": 0,
+            "live_model_called": False, "automatic_replay": False}
+
+
 def run_v2_optimize(args: Namespace, *,
                     optimizer_factory: Callable[..., Any] | None = None,
                     verifier_factory: Callable[..., Any] | None = None,
@@ -990,12 +1063,8 @@ def run_v2_optimize(args: Namespace, *,
     benchmark_time_only = getattr(args, "benchmark_time_only", False)
     if not isinstance(benchmark_time_only, bool):
         raise V2OptimizationCLIError("benchmark_time_only must be a boolean")
-    if ((not benchmark_time_only and (isinstance(args.approve_up_to_calls, bool)
-            or not 0 <= args.approve_up_to_calls <= 100
-            or isinstance(args.max_steps, bool) or not 1 <= args.max_steps <= 100))
-            or isinstance(args.timeout_seconds, bool)
-            or not 1 <= args.timeout_seconds <= (3600 if benchmark_time_only else 300)):
-        raise V2OptimizationCLIError("call, step, or timeout bounds are invalid")
+    requested_calls = args.approve_up_to_calls
+    approved_calls = 0 if requested_calls is None else requested_calls
     task_deadline_epoch = getattr(args, "task_deadline_epoch", None)
     if task_deadline_epoch is not None and (
         isinstance(task_deadline_epoch, bool)
@@ -1004,10 +1073,6 @@ def run_v2_optimize(args: Namespace, *,
         or task_deadline_epoch <= 0
     ):
         raise V2OptimizationCLIError("task_deadline_epoch must be a positive finite epoch")
-    initial_model_timeout = _task_request_timeout(
-        float(task_deadline_epoch) if task_deadline_epoch is not None else None,
-        args.timeout_seconds,
-    )
     if not isinstance(args.campaign_id, str) or not args.campaign_id.strip():
         raise V2OptimizationCLIError("--campaign-id is required")
     visible_paths, write_paths = _safe_paths(args.visible_path, args.write_path)
@@ -1028,13 +1093,50 @@ def run_v2_optimize(args: Namespace, *,
     database = state_root / "campaign.sqlite3"
     if not database.is_file() or database.is_symlink():
         raise V2OptimizationCLIError("campaign has no safe initialized v2 database")
+    _consume_single_full_child_claim(
+        state_root=state_root.parent.parent, campaign_id=args.campaign_id,
+        claim_path=getattr(args, "single_full_claim_path", None),
+        claim_token=getattr(args, "single_full_claim_token", None),
+    )
 
     graph = GraphRepository.open(str(database), campaign_id=args.campaign_id)
-    queue = registry.worker_queue(recover=True)
+    queue = None
     try:
         spec = graph.campaign_spec()
         if not isinstance(spec, OptimizationCampaignSpecV2):
             raise V2OptimizationCLIError("campaign is not an approved v2 Optimization child")
+        grant = None
+        if spec.parent is not None and spec.autonomy.mode == "FULL_AUTO":
+            from .v2_pivot_handoff import verified_pivot_handoff
+
+            parent = spec.parent
+            try:
+                parent_root, parent_id = registry.resolve_readonly(parent.parent_campaign_id)
+                grant = verified_pivot_handoff(
+                    parent_root / "campaign.sqlite3", registry.path, campaign_id=parent_id,
+                    spec_hash=parent.parent_spec_hash, proposal_id=parent.pivot_proposal_id,
+                    proposal_digest=parent.pivot_proposal_digest, child_id=args.campaign_id,
+                    child_spec_hash=spec.approved_hash(), allocation_id=parent.allocation_id,
+                    approval_digest=spec.evaluation.approval_digest, allow_explicit_pivot=True,
+                )
+                if grant is not None:
+                    # A benchmark arm may impose a stricter external deadline
+                    # than the original approved child.  It may shorten the
+                    # grant, never extend it.
+                    task_deadline_epoch = _restrict_pivot_deadline(
+                        task_deadline_epoch, grant.deadline_epoch,
+                    )
+                    if getattr(args, "resume", False) and spec.time_only:
+                        benchmark_time_only = True
+            except (OSError, sqlite3.Error, ValueError, RegistryError) as exc:
+                return _pivot_admission_denied(args.campaign_id, exc)
+        if ((not benchmark_time_only and (isinstance(approved_calls, bool)
+                or not 0 <= approved_calls <= 100
+                or isinstance(args.max_steps, bool) or not 1 <= args.max_steps <= 100))
+                or isinstance(args.timeout_seconds, bool)
+                or not 1 <= args.timeout_seconds <= (3600 if benchmark_time_only else 300)):
+            raise V2OptimizationCLIError("call, step, or timeout bounds are invalid")
+        initial_model_timeout = _task_request_timeout(task_deadline_epoch, args.timeout_seconds)
         if benchmark_time_only and (
                 not spec.time_only or spec.autonomy.mode != "FULL_AUTO"
                 or spec.max_candidate_iterations is not None):
@@ -1059,6 +1161,17 @@ def run_v2_optimize(args: Namespace, *,
             raise V2OptimizationCLIError(
                 "Optimization child lacks its exact independently approved evaluator handoff",
             ) from exc
+        queue = registry.worker_queue(recover=True)
+        if grant is not None:
+            try:
+                if queue.campaign_control(args.campaign_id)["state"] == "STOPPED":
+                    raise BudgetLedgerError("stopped campaign cannot resume")
+                remaining = queue.ledger.bind_pivot_grant(grant)
+                if remaining is not None:
+                    approved_calls = (remaining if requested_calls is None and getattr(args, "resume", False)
+                                      else min(approved_calls, remaining))
+            except BudgetLedgerError as exc:
+                return _pivot_admission_denied(args.campaign_id, exc)
         try:
             role_registry = RoleRegistryV1.load(
                 role_path, expected_digest=spec.role_registry_digest,
@@ -1116,7 +1229,7 @@ def run_v2_optimize(args: Namespace, *,
                 database, args.campaign_id, t2_starting_revision,
             )
         plan = runtime.plan()
-        if not benchmark_time_only and args.approve_up_to_calls == 0:
+        if not benchmark_time_only and approved_calls == 0:
             saved_report = _saved_completed_run_report(state_root, args.campaign_id)
             if plan.reason == "ALL_NODES_COMPLETE" and saved_report is not None:
                 # A completed graph with durable verification/HOLDOUT evidence
@@ -1282,7 +1395,7 @@ def run_v2_optimize(args: Namespace, *,
             if _call_allowance_exhausted(
                 benchmark_time_only=benchmark_time_only,
                 spent=spent,
-                approved_calls=args.approve_up_to_calls,
+                approved_calls=approved_calls,
             ):
                 raise _CallAllowanceReached(
                     "owner-approved model-call allowance is exhausted; resume with a new explicit allowance",
@@ -1320,6 +1433,8 @@ def run_v2_optimize(args: Namespace, *,
         )
         providers = {"optimizer": optimizer, "integration_verifier": verifier}
         try:
+            if getattr(args, "resume", False):
+                runtime.resume()
             result = runtime.run_campaign(
                 visible_paths=visible_paths, write_paths=write_paths,
                 model_reply=bounded_optimizer,
@@ -1331,7 +1446,7 @@ def run_v2_optimize(args: Namespace, *,
                     lambda: _campaign_deadline_reached(task_deadline_epoch)
                 ) if benchmark_time_only and task_deadline_epoch is not None else None,
                 deadline_epoch=(float(task_deadline_epoch)
-                                if benchmark_time_only and task_deadline_epoch is not None else None),
+                                if (benchmark_time_only or grant is not None) and task_deadline_epoch is not None else None),
                 deadline_cleanup_handoff=deadline_cleanup_handoff,
                 promotion_handoff=(promotion_handoff
                                    if test_only_t2_promotion_handoff else None),
@@ -1415,5 +1530,6 @@ def run_v2_optimize(args: Namespace, *,
             )
             return {**report, "state_dir": str(state_root)}
     finally:
-        queue.close()
+        if queue is not None:
+            queue.close()
         graph.close()

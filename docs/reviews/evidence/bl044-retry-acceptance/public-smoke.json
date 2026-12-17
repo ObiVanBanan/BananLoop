@@ -1,0 +1,25 @@
+{
+  "schema": "bl044-sopcc-public-smoke-v1",
+  "scope": "local public DEV deterministic smoke only; not a campaign receipt or verifier approval",
+  "source_revision": "23c0d92e11af1dea821f972b5f0a739060958002",
+  "candidate": "benchmarks/autoresearchexam/solutions/sopcc/policy.py",
+  "candidate_sha256": "a990a303190e34aab8e90114d6ed725e8295b82459a164b16378c1e2b7b1b512",
+  "runner_sha256": "1b9758b1534333c6ac10400004f1616b2c6586478041decc2895221d26a575a8",
+  "image_tag": "bl044-sopcc-retry-public-20261205:primary",
+  "image_id": "sha256:5d6897c00d4c7333f4dc622694d7d805edc4b350d83c9415d3e76341bcd176f6",
+  "command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python - <<'PY' ... run_public_sopcc_dev(candidate, image='bl044-sopcc-retry-public-20261205:primary', expected_image_id='<primary iid>', timeout_seconds=180, draws=(0,), instances_per_draw=1, episodes_per_instance=4, workers=1) ... PY",
+  "result": {
+    "status": "GRADED",
+    "metric": 3.3136,
+    "mean_delivered_reward": 3.3136,
+    "failure_rate": 0.0,
+    "delivered_reward_sd": 2.346,
+    "draws": [0],
+    "instances_per_draw": 1,
+    "episodes_per_instance": 4,
+    "episodes": 4
+  },
+  "provider_calls": 0,
+  "container_network": "none",
+  "cleanup": "runner returned after its bounded container path; no named container remains"
+}

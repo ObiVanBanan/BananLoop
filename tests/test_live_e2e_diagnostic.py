@@ -85,6 +85,26 @@ def test_failed_comparison_does_not_make_full_run_pass(tmp_path):
     assert result["scenario_results"]["full"] == "NOT_PASSED"
 
 
+def test_normal_launcher_exit_is_distinct_from_deadline_campaign_completion(tmp_path):
+    arm = tmp_path / "arm"
+    arm.mkdir()
+    (tmp_path / "manifest.json").write_text(json.dumps({}))
+    (tmp_path / "selection.json").write_text(json.dumps({}))
+    (arm / "result.json").write_text(json.dumps({
+        "worker": {"status": "COMPLETED", "returncode": 0,
+                   "creator_quiescence": "PROVEN"},
+        "result": {"status": "DEADLINE_FINALIZED", "usage_unknown": False},
+        "cleanup_status": "CLEANED",
+    }))
+
+    report = diagnose(tmp_path)
+
+    assert report["launcher_process"]["completed_normally"] is True
+    assert report["worker_status"] == "DEADLINE_FINALIZED"
+    assert report["checks"]["worker_completed"] is False
+    assert report["scenario_results"]["full"] == "NOT_PASSED"
+
+
 def _produced_deadline(tmp_path, monkeypatch):
     from tests.test_autonomous_v01_full_arm_launch import _launch_synthetic_deadline
 

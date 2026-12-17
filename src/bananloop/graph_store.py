@@ -344,7 +344,9 @@ class GraphRepository:
         payload = request.model_dump(mode="json")
         encoded = _canonical_json(payload)
         payload_hash = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-        self.conn.execute("BEGIN IMMEDIATE")
+        nested = self.conn.in_transaction
+        savepoint = "graph_mutate_nested"
+        self.conn.execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN IMMEDIATE")
         try:
             replay = self.conn.execute(
                 "SELECT command_id,payload_hash,response_json FROM commands WHERE idempotency_key=?",
@@ -353,7 +355,7 @@ class GraphRepository:
             if replay is not None:
                 if replay["payload_hash"] != payload_hash:
                     raise GraphIdempotencyConflict("idempotency key was reused with different content")
-                self.conn.commit()
+                self.conn.execute(f"RELEASE SAVEPOINT {savepoint}" if nested else "COMMIT")
                 return json.loads(replay["response_json"])
 
             adds_node = any(isinstance(change, AddNode) for change in request.changes)
@@ -431,10 +433,14 @@ class GraphRepository:
                     "COMMITTED", _canonical_json(response), _now(),
                 ),
             )
-            self.conn.commit()
+            self.conn.execute(f"RELEASE SAVEPOINT {savepoint}" if nested else "COMMIT")
             return response
         except Exception:
-            self.conn.rollback()
+            if nested:
+                self.conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                self.conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                self.conn.rollback()
             raise
 
     def complete_exploration(self, request: ExplorationCompletionV2 | dict[str, Any]) -> dict[str, Any]:
@@ -554,7 +560,9 @@ class GraphRepository:
 
     def scheduling_snapshot(self) -> dict[str, Any]:
         """Return a revision-consistent view of nodes and dependency blockers."""
-        self.conn.execute("BEGIN")
+        owns_transaction = not self.conn.in_transaction
+        if owns_transaction:
+            self.conn.execute("BEGIN")
         try:
             revision = self.graph_revision()
             nodes = [dict(row) for row in self.conn.execute(
@@ -611,7 +619,8 @@ class GraphRepository:
                            for group in groups],
             }
         finally:
-            self.conn.rollback()
+            if owns_transaction:
+                self.conn.rollback()
 
     def _apply_change(self, change: GraphChange) -> None:
         now = _now()

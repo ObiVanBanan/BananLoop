@@ -1,5 +1,5 @@
 {
-  "acceptance_status": "PREP_BLOCKED",
+  "acceptance_status": "READY_NON_RPDI_DIAGNOSTIC",
   "reviewed_source_commit": "be24a260615179f9437859e87fe8a8b2b5b12377",
   "archived_harness_commit": "ada1f18b7e468bffcba1ed6265a7b99a73d4e481",
   "archive_path": "/home/sonik/bananloop-benchmark-env/runs/autonomous-v01-p2-prepared-i4fjpx2i/final-archive",
@@ -137,5 +137,54 @@
       }
     }
   ],
-  "fresh_provider_or_grader_calls": 0
+  "fresh_provider_or_grader_calls": 0,
+  "latest_verification": {
+    "source_commit": "5327417ec6fffddb9b5378ded9479bf82e406447",
+    "verified_at_utc": "2026-12-08T03:31:26.726260Z",
+    "manifest_sha256": "8af713fc1172e10ebfc6122487b01debe4dd700c95def65f6c1cdb3f053a15ba",
+    "preflight_status": "READY_NON_RPDI_DIAGNOSTIC",
+    "preflight_receipt": "../../docs/reviews/evidence/bl041-bl043-20261208.json",
+    "runtime_descriptor_count": 12,
+    "runtime_descriptor_sha256": {
+      "budgeted-imputation-mcar50": "9ab33113e63e1b02423005e96d17d72782b5c7cf26fd8e2bf3bca8da7bc6776d",
+      "carps-star-discrepancy-subset-select": "00310d6c4c25fc0d2fc0d1fcf40c04f042c64a89dc1871ffb11bb48abc1f5655",
+      "cpu-decoder-graph-executor": "a93a1b0918c9eb2c11325f584eff4abf6198b6e3a418a7ecdda206a360f9adf3",
+      "cpu-llm-decode-throughput": "2ae8ea9f3e867a0032627e418d4ca8f3aac5df0a93a787a0464854fde18d6eb8",
+      "dctabeval-aeac-pooled-cat-statistics": "34ecba9a288b6280febe854edd44529ef33084911c53bbc587a1828859540b19",
+      "label-efficient-risk-estimator": "0a7aa17159a27ba8923f8f417d2cb5ba68c865d598c2f289004333bbf6174895",
+      "shortest-valid-ci-l2-ece": "7a3e0e666883a66aebe9f4169569763a14b829d5e23eb27f4a66f815046846d0",
+      "sketched-newton-cov-estimator": "416ecf566e9487ef6bb19095321d1ea1be384cb784e132fae8ebeb405e5acb77",
+      "sopcc-online-chance-constrained-policy": "0d6553090bba688f0a3efd9dcae4a83c315d6faf327ee10f1a3c803c90399c4b",
+      "act-tensor-sparse-panel-imputation-r2": "0b545c64bf0acbc09d95773f63285633e71ccdc000aca15e7c45b3ca851aeb3f",
+      "causalpfn-cate-pehe-ihdp-surfaceb": "d20c6c471129ef7c3fbbe312ccb23577a8b33c78262bdc50a30c16bfddd91bdb",
+      "hicard-latent-encoder": "043f0bb1a111fdb04a154a05447ed3257f22a5dc45b54c2958981ccd6eb9a95b"
+    },
+    "fresh_public_dev_receipts": "../../docs/reviews/evidence/bl041-public-dev-20261208.json",
+    "public_dev_tasks": {
+      "act-tensor-sparse-panel-imputation-r2": {
+        "metric_id": "imputation_r2",
+        "direction": "MAXIMIZE",
+        "score": -0.000438181838185947,
+        "dev_cases": 8,
+        "invalid_candidate": "REJECTED"
+      },
+      "causalpfn-cate-pehe-ihdp-surfaceb": {
+        "metric_id": "mean_pehe",
+        "direction": "MINIMIZE",
+        "score": 4.130251584660836,
+        "dev_cases": 100,
+        "invalid_candidate": "REJECTED"
+      },
+      "hicard-latent-encoder": {
+        "metric_id": "onehot_mse_reduction_pct",
+        "direction": "MAXIMIZE",
+        "score": -4.481569170868127,
+        "dev_cases": 24,
+        "invalid_candidate": "REJECTED"
+      }
+    },
+    "negative_candidate_rejections": 3,
+    "source_access_scope": "internal non-RPDI diagnostic only; no independent/HOLDOUT acceptance claim",
+    "proxy_metric_payload_rejections": 3
+  }
 }

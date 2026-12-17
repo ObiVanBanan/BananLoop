@@ -16,6 +16,7 @@ from bananloop.contracts import RuntimePaths
 from bananloop.registry import CampaignRegistry
 from bananloop.worker_queue import DurableWorkerQueue, WorkerQueueError
 import bananloop.worker_queue as worker_queue_module
+import bananloop.worker_reaper as worker_reaper_module
 
 
 def _queue(tmp_path, job_id: str):
@@ -303,6 +304,158 @@ def test_completion_and_expiry_race_has_one_terminal_classification(tmp_path):
         assert outcomes.count("LOST") == 1
         assert queue.expire() == {"released": 0, "unknown": 0}
     queue.close()
+
+
+def test_reaper_waits_for_short_writer_lock_during_heartbeat(tmp_path, monkeypatch):
+    import sqlite3
+
+    path, queue = _queue(tmp_path, "heartbeat-lock")
+    monkeypatch.setattr(queue, "_start_lease_reaper", lambda *_args: None)
+    lease = queue.claim("heartbeat-lock", "worker-a", lease_seconds=30)
+    queue.mark_dispatched("heartbeat-lock", "worker-a", lease["fence"])
+
+    inserted = threading.Event()
+    heartbeat_ready = threading.Event()
+    allow_heartbeat = threading.Event()
+    original_record = worker_reaper_module._record
+    monkeypatch.setattr(worker_reaper_module, "_HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(worker_reaper_module, "configure_service_delegated_root", lambda _root: None)
+
+    def synchronized_record(reaper_queue, job_id, fence, state, error=None, *, insert=False):
+        if insert:
+            result = original_record(reaper_queue, job_id, fence, state, error, insert=True)
+            inserted.set()
+            return result
+        if state == "RUNNING" and not heartbeat_ready.is_set():
+            heartbeat_ready.set()
+            assert allow_heartbeat.wait(timeout=5)
+        return original_record(reaper_queue, job_id, fence, state, error, insert=insert)
+
+    monkeypatch.setattr(worker_reaper_module, "_record", synchronized_record)
+    outcomes = []
+    reaper = threading.Thread(
+        target=lambda: outcomes.append(worker_reaper_module.run(
+            str(path), "heartbeat-lock", int(lease["fence"]), 0.01,
+        )),
+        daemon=True,
+    )
+    reaper.start()
+    blocker = sqlite3.connect(path, timeout=2, isolation_level=None)
+    try:
+        assert inserted.wait(timeout=5)
+        blocker.execute("BEGIN IMMEDIATE")
+        assert heartbeat_ready.wait(timeout=5)
+        allow_heartbeat.set()
+        # The old one-second override expired during this deterministic writer
+        # hold; the queue's normal 30-second bound should wait and recover.
+        time.sleep(1.25)
+        blocker.commit()
+        queue.complete(
+            "heartbeat-lock", "worker-a", lease["fence"],
+            output_digest=_digest(b'{"result":"completed"}'), receipt_digest=_digest(b"receipt"),
+            actual_amount=1, result_payload={"result": "completed"},
+        )
+        reaper.join(timeout=5)
+        assert not reaper.is_alive(), "reaper did not observe the terminal job"
+        assert outcomes == [0]
+        rows = queue.conn.execute(
+            "SELECT state,last_error FROM worker_lease_reapers "
+            "WHERE job_id='heartbeat-lock' AND fence=?", (lease["fence"],),
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["state"] == "STOPPED"
+        assert rows[0]["last_error"] is None
+        events = [row["event_type"] for row in queue.events("heartbeat-lock")]
+        assert events.count("JOB_DISPATCHED") == 1
+        assert events.count("JOB_COMPLETED") == 1
+    finally:
+        allow_heartbeat.set()
+        if blocker.in_transaction:
+            blocker.rollback()
+        blocker.close()
+        if reaper.is_alive():
+            try:
+                queue.cancel("heartbeat-lock", reason="test cleanup")
+            except WorkerQueueError:
+                pass
+            reaper.join(timeout=5)
+        queue.close()
+
+
+def test_reaper_expires_under_writer_lock_after_unlock_without_retry(tmp_path, monkeypatch):
+    import sqlite3
+
+    path, queue = _queue(tmp_path, "expiry-lock")
+    monkeypatch.setattr(queue, "_start_lease_reaper", lambda *_args: None)
+    lease = queue.claim("expiry-lock", "worker-a", lease_seconds=1)
+    queue.mark_dispatched("expiry-lock", "worker-a", lease["fence"])
+    scope = _persist_fake_scope(queue, tmp_path, "expiry-lock", lease["fence"])
+    removed_scopes = []
+    monkeypatch.setattr(worker_queue_module, "kill_process_scope",
+                        lambda scope_path: removed_scopes.append(scope_path))
+
+    inserted = threading.Event()
+    heartbeat_ready = threading.Event()
+    allow_heartbeat = threading.Event()
+    original_record = worker_reaper_module._record
+    monkeypatch.setattr(worker_reaper_module, "_HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(worker_reaper_module, "configure_service_delegated_root", lambda _root: None)
+
+    def synchronized_record(reaper_queue, job_id, fence, state, error=None, *, insert=False):
+        if insert:
+            result = original_record(reaper_queue, job_id, fence, state, error, insert=True)
+            inserted.set()
+            return result
+        if state == "RUNNING" and not heartbeat_ready.is_set():
+            heartbeat_ready.set()
+            assert allow_heartbeat.wait(timeout=5)
+        return original_record(reaper_queue, job_id, fence, state, error, insert=insert)
+
+    monkeypatch.setattr(worker_reaper_module, "_record", synchronized_record)
+    outcomes = []
+    reaper = threading.Thread(
+        target=lambda: outcomes.append(worker_reaper_module.run(
+            str(path), "expiry-lock", int(lease["fence"]), 0.01,
+        )),
+        daemon=True,
+    )
+    reaper.start()
+    blocker = sqlite3.connect(path, timeout=2, isolation_level=None)
+    try:
+        assert inserted.wait(timeout=5)
+        blocker.execute("BEGIN IMMEDIATE")
+        assert heartbeat_ready.wait(timeout=5)
+        allow_heartbeat.set()
+        time.sleep(1.25)
+        assert time.time() >= lease["lease_until"]
+        assert queue.get_job("expiry-lock")["state"] == "DISPATCHED"
+        blocker.commit()
+
+        reaper.join(timeout=5)
+        assert not reaper.is_alive(), "reaper did not settle the expired dispatched lease"
+        assert outcomes == [0]
+        assert removed_scopes == [str(scope)]
+        assert queue.get_job("expiry-lock")["state"] == "UNKNOWN"
+        events = [row["event_type"] for row in queue.events("expiry-lock")]
+        assert events.count("JOB_DISPATCHED") == 1
+        assert events.count("JOB_UNKNOWN") == 1
+        assert queue.ledger.snapshot("campaign")["agent_calls"]["unknown"] == 3
+        with pytest.raises(WorkerQueueError, match="not READY"):
+            queue.claim("expiry-lock", "worker-retry", lease_seconds=10)
+        with pytest.raises(WorkerQueueError, match="does not own a live lease"):
+            queue.complete(
+                "expiry-lock", "worker-a", lease["fence"],
+                output_digest=_digest(b'{"result":"late"}'), receipt_digest=_digest(b"late-receipt"),
+                actual_amount=1, result_payload={"result": "late"},
+            )
+    finally:
+        allow_heartbeat.set()
+        if blocker.in_transaction:
+            blocker.rollback()
+        blocker.close()
+        if reaper.is_alive():
+            reaper.join(timeout=5)
+        queue.close()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="systemd/cgroup crash recovery is not implemented on Windows")

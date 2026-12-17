@@ -1,0 +1,15 @@
+{
+  "admission": {
+    "admission": "ALLOWED",
+    "arm": "deterministic",
+    "image_id": null,
+    "manifest_sha256": "828fc619bdf1c45e9ba70159a6a1717e7748fbe1cd6ba9397576ad02c14f54da",
+    "model_alias": "gpt-6-luna",
+    "replicate_label": 919,
+    "run_id": "run-02",
+    "runtime_kind": "native_linux",
+    "source_sha": "59056c8a4471a09e0eeb1b90f2962f2b5d6e45ca"
+  },
+  "manifest_sha256": "828fc619bdf1c45e9ba70159a6a1717e7748fbe1cd6ba9397576ad02c14f54da",
+  "pre_dispatch_utc": "2026-12-07T19:09:21.680262+00:00"
+}

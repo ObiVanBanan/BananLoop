@@ -1,0 +1,9 @@
+{
+  "manifest_sha256": "2f58a7ae27948bdc294f909e9d75e419ca448877a3ca750f6d711adcec3fb48e",
+  "max_wall_clock_seconds": 3600,
+  "run_id": "run-01",
+  "schema": "bl006-native-run-receipt-v1",
+  "started_utc": "2026-12-07T18:50:00.821687+00:00",
+  "status": "running",
+  "trials": []
+}
