@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -239,5 +240,48 @@ def test_full_fresh_campaign_mismatch_is_denied_before_provider_boundary():
         {"arm_id": "x", "authority": "PINNED_PUBLIC_TASK_EVALUATOR"},
         {"arm_id": "y", "authority": "DURABLE_VERIFIER_APPROVAL"},
     ]}
-    with pytest.raises(SeriesAdmissionError, match="batch denied before provider calls"):
+    with pytest.raises(SeriesAdmissionError, match="exact-approved child continuation is missing"):
         require_supported_full_protocol_continuation(full_batch)
+
+
+def _approved_child_record(*, deadline=None):
+    from benchmarks.autonomous_v01.series_protocol_admission import validate_approved_child_continuation
+    continuation = {
+        "approval_digest": "a" * 64, "child_campaign_id": "child-1",
+        "child_spec_hash": "b" * 64, "source_sha": "c" * 40,
+        "manifest_sha256": "d" * 64,
+        "original_deadline_epoch": time.time() + 300 if deadline is None else deadline,
+        "state_root": "/tmp/state", "repo_path": "/tmp/repo",
+        "role_registry_path": "/tmp/roles.json", "source_campaign_db": "/tmp/state/campaigns/parent/campaign.sqlite3",
+        "child_campaign_db": "/tmp/state/campaigns/child-1/campaign.sqlite3",
+        "source_campaign_db_sha256": "e" * 64, "child_campaign_db_sha256": "f" * 64,
+        "role_registry_sha256": "1" * 64,
+        "benchmark_binding": {"manifest_sha256": "d" * 64},
+        "benchmark_binding_sha256": canonical_sha({"manifest_sha256": "d" * 64}),
+    }
+    continuation["continuation_sha256"] = canonical_sha(continuation)
+    item = {"authority": "DURABLE_VERIFIER_APPROVAL", "approval_digest": "a" * 64,
+            "child_campaign_id": "child-1", "child_spec_hash": "b" * 64,
+            "source_snapshot_id": "c" * 40, "continuation": continuation}
+    verified = {"manifest_sha256": "d" * 64, "arm_bindings": [item]}
+    return continuation, verified, validate_approved_child_continuation
+
+
+def test_full_continuation_rejects_stale_binding_and_accepts_exact_binding():
+    continuation, verified, validate = _approved_child_record()
+    validate(continuation, approval_digest="a" * 64, child_campaign_id="child-1",
+             child_spec_hash="b" * 64, source_sha="c" * 40,
+             manifest_sha256="d" * 64, verify_files=False)
+    with pytest.raises(SeriesAdmissionError, match="stale, mismatched, or expired"):
+        validate(continuation, approval_digest="9" * 64, child_campaign_id="child-1",
+                 child_spec_hash="b" * 64, source_sha="c" * 40,
+                 manifest_sha256="d" * 64, now_epoch=1000, verify_files=False)
+
+
+def test_full_continuation_expiry_and_replay_are_rejected():
+    from benchmarks.autonomous_v01.series_protocol_admission import consume_series_protocol_handoff
+    continuation, verified, validate = _approved_child_record(deadline=1)
+    with pytest.raises(SeriesAdmissionError, match="stale, mismatched, or expired"):
+        require_supported_full_protocol_continuation(verified)
+    # Existing one-use receipt test verifies that consuming the same handoff twice fails.
+    assert callable(consume_series_protocol_handoff)

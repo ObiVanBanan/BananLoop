@@ -25,6 +25,13 @@ def _inputs(tmp_path):
                                      "evaluator_bundle_sha256": "e" * 64,
                                      "evaluator_fixture_sha256": "f" * 64,
                                  }}}
+    continuation = {
+        "approval_digest": "d" * 64, "child_campaign_id": "child-1",
+        "child_spec_hash": "1" * 64, "repo_path": str(tmp_path.resolve()),
+        "state_root": str((tmp_path / "state").absolute()),
+    }
+    continuation["continuation_sha256"] = runner.canonical_sha(continuation)
+    config["backend_kwargs"]["series_protocol_continuation"] = continuation
     return manifest, task, config
 
 

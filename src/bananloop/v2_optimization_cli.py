@@ -241,6 +241,25 @@ def _durable_evaluator_dispatch(queue: Any, campaign_id: str) -> tuple[str, str 
         return "UNKNOWN", None, None
 
 
+def _restrict_pivot_deadline(external_deadline: float | None, original_deadline: float, *,
+                             now_epoch: float | None = None) -> float:
+    """Apply a benchmark deadline to an approved pivot without extending it."""
+    if (isinstance(original_deadline, bool) or not isinstance(original_deadline, (int, float))
+            or not math.isfinite(original_deadline)):
+        raise ValueError("original pivot handoff deadline is invalid")
+    if external_deadline is not None and (
+            isinstance(external_deadline, bool)
+            or not isinstance(external_deadline, (int, float))
+            or not math.isfinite(external_deadline)):
+        raise ValueError("external pivot deadline is invalid")
+    if external_deadline is not None and external_deadline > original_deadline:
+        raise ValueError("deadline extends the original pivot handoff")
+    selected = original_deadline if external_deadline is None else min(external_deadline, original_deadline)
+    if selected <= (time.time() if now_epoch is None else now_epoch):
+        raise ValueError("original pivot handoff deadline has expired")
+    return float(selected)
+
+
 def _evaluator_stop_evidence(exc: BaseException, *, queue: Any | None = None,
                              campaign_id: str | None = None) -> dict[str, str] | None:
     """Expose only typed dispatch/timeout facts, never infer them from text."""
@@ -1047,11 +1066,12 @@ def run_v2_optimize(args: Namespace, *,
                     approval_digest=spec.evaluation.approval_digest, allow_explicit_pivot=True,
                 )
                 if grant is not None:
-                    if task_deadline_epoch is not None and task_deadline_epoch != grant.deadline_epoch:
-                        raise ValueError("deadline differs from original pivot handoff")
-                    task_deadline_epoch = grant.deadline_epoch
-                    if deadline_reached(task_deadline_epoch):
-                        raise ValueError("original pivot handoff deadline has expired")
+                    # A benchmark arm may impose a stricter external deadline
+                    # than the original approved child.  It may shorten the
+                    # grant, never extend it.
+                    task_deadline_epoch = _restrict_pivot_deadline(
+                        task_deadline_epoch, grant.deadline_epoch,
+                    )
                     if getattr(args, "resume", False) and spec.time_only:
                         benchmark_time_only = True
             except (OSError, sqlite3.Error, ValueError, RegistryError) as exc:

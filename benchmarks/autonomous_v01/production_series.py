@@ -205,18 +205,40 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
     from .series_protocol_admission import (
         require_supported_full_protocol_continuation, verify_series_protocol_handoff,
     )
+    verified_batch_handoff: dict[str, Any] | None = None
 
     def dispatch(task: dict[str, Any], system: str, arm_root: Path, deadline_epoch: float,
                  usage: UsageLedger, checkout: Path, manifest_file: Path,
                  preflight_file: Path) -> dict[str, Any]:
+        nonlocal verified_batch_handoff
         if batch_index is None or series_protocol_handoff_path is None:
             raise SeriesAdmissionError("launcher boundary requires a consumed batch protocol handoff")
-        protocol_coverage = verify_series_protocol_handoff(
-            manifest_path=manifest_path, preflight_path=preflight_path,
-            runtime_root=runtime_root, handoff_path=series_protocol_handoff_path,
-            batch_index=batch_index, now=datetime.fromtimestamp(clock(), timezone.utc),
+        first_handoff_verification = verified_batch_handoff is None
+        if verified_batch_handoff is None:
+            verified_batch_handoff = verify_series_protocol_handoff(
+                manifest_path=manifest_path, preflight_path=preflight_path,
+                runtime_root=runtime_root, handoff_path=series_protocol_handoff_path,
+                batch_index=batch_index, now=datetime.fromtimestamp(clock(), timezone.utc),
+            )
+        else:
+            # The exact Full child is allowed to mutate its durable campaign
+            # after the first Full launch. Recheck all immutable admission
+            # bytes at every later arm boundary while retaining the original
+            # verified proof for that one-use batch.
+            manifest = _read_manifest(manifest_path)
+            consumed = (Path(state_root) / "series-protocol-handoffs"
+                        / f"{verified_batch_handoff['handoff_sha256']}.json")
+            receipt = _read_object(consumed, "consumed protocol handoff")
+            if (manifest.get("manifest_sha256") != verified_batch_handoff.get("manifest_sha256")
+                    or sha256_file(preflight_path) != verified_batch_handoff.get("preflight_sha256")
+                    or sha256_file(series_protocol_handoff_path) != verified_batch_handoff.get("handoff_sha256")
+                    or receipt.get("handoff_sha256") != verified_batch_handoff.get("handoff_sha256")
+                    or receipt.get("batch_index") != batch_index):
+                raise SeriesAdmissionError("cached protocol handoff bytes changed during the consumed batch")
+        protocol_coverage = verified_batch_handoff
+        require_supported_full_protocol_continuation(
+            protocol_coverage, verify_files=first_handoff_verification,
         )
-        require_supported_full_protocol_continuation(protocol_coverage)
         handoff_use_path = (Path(state_root) / "series-protocol-handoffs"
                             / f"{protocol_coverage['handoff_sha256']}.json")
         if handoff_use_path.is_symlink() or not handoff_use_path.is_file():
@@ -289,14 +311,19 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
             return backend.run(arm_id, task, arm_root, deadline_epoch, usage)
         if system != "bananloop_full":
             raise ValueError(f"unsupported system in frozen pair: {system}")
+        continuation = protocol_arm.get("continuation")
+        if not isinstance(continuation, dict):
+            raise SeriesAdmissionError("Full arm is missing its verified approved-child continuation")
         launch_root = arm_root / "full-launch"
         deadline = ArmDeadline(time.time() + max(0.0, deadline_epoch - time.time()),
                                time.monotonic() + max(0.0, deadline_epoch - time.time()))
         kwargs = {
-            "initial_repo": str(checkout), "base_sha": _read_manifest(manifest_file)["candidate_source_sha"],
-            "runtime_root": str(runtime_root), "state_root": str(state_root / arm_id),
+            "initial_repo": continuation["repo_path"],
+            "base_sha": _read_manifest(manifest_file)["candidate_source_sha"],
+            "runtime_root": str(runtime_root), "state_root": continuation["state_root"],
             "jobs_root": str(jobs_root / arm_id), "manifest_sha256": _read_manifest(manifest_file)["manifest_sha256"],
             "model": model, "python_binary": python_binary, "harbor_binary": str(harbor_binary),
+            "series_protocol_continuation": continuation,
         }
         kwargs["series_protocol_requirement"] = {
             key: protocol_arm[key] for key in (
@@ -307,7 +334,7 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
         }
         launch_receipt = launch_full_arm(
             manifest_path=manifest_file, preflight_path=preflight_file,
-            candidate_checkout=checkout,
+            candidate_checkout=Path(continuation["repo_path"]),
             expected_manifest_sha256=_read_manifest(manifest_file)["manifest_sha256"],
             task_id=task_id,
             candidate_source_sha=_read_manifest(manifest_file)["candidate_source_sha"],

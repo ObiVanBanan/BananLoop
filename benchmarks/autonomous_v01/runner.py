@@ -1661,7 +1661,8 @@ class BananLoopFullBackend:
                  python_binary: str = sys.executable, docker_binary: str = "docker",
                  approve_up_to_calls: int = 0,
                  t2_transport_interruption: bool = False,
-                 series_protocol_requirement: dict[str, Any] | None = None):
+                 series_protocol_requirement: dict[str, Any] | None = None,
+                 series_protocol_continuation: dict[str, Any] | None = None):
         self.initial_repo = initial_repo.expanduser().resolve(strict=True)
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True)
@@ -1684,6 +1685,7 @@ class BananLoopFullBackend:
             raise ValueError("T2 mode requires the explicit public subscription opt-in")
         self.t2_transport_interruption = t2_transport_interruption
         self.series_protocol_requirement = dict(series_protocol_requirement or {})
+        self.series_protocol_continuation = dict(series_protocol_continuation or {})
         if self.series_protocol_requirement and (
                 self.series_protocol_requirement.get("authority") != "DURABLE_VERIFIER_APPROVAL"
                 or not re.fullmatch(r"[0-9a-f]{64}", str(
@@ -1692,6 +1694,23 @@ class BananLoopFullBackend:
             raise ValueError("Full series protocol requirement is not bound to this source")
         if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
             raise ValueError("BananLoop Full backend requires the frozen series manifest SHA")
+        if self.series_protocol_continuation:
+            continuation = self.series_protocol_continuation
+            if (continuation.get("continuation_sha256") != canonical_sha(
+                    {k: v for k, v in continuation.items() if k != "continuation_sha256"})
+                    or continuation.get("repo_path") != str(self.initial_repo)
+                    or continuation.get("state_root") != str(self.state_root)
+                    or continuation.get("approval_digest") != self.series_protocol_requirement.get("approval_digest")
+                    or not continuation.get("child_campaign_id")):
+                raise ValueError("Full approved-child continuation differs from its immutable handoff")
+            from .series_protocol_admission import validate_approved_child_continuation
+            validate_approved_child_continuation(
+                continuation,
+                approval_digest=self.series_protocol_requirement.get("approval_digest"),
+                child_campaign_id=continuation.get("child_campaign_id"),
+                child_spec_hash=continuation.get("child_spec_hash"),
+                source_sha=self.base_sha, manifest_sha256=self.manifest_sha256,
+            )
 
     _kill_process = staticmethod(_terminate_arm_process)
 
@@ -1807,18 +1826,37 @@ class BananLoopFullBackend:
                 or runtime.get("instruction_sha256") != task.get("instruction_sha256")
                 or runtime.get("public_dev_image_id") != task.get("public_dev_image_id")):
             raise ValueError("Full runtime candidate or source pins differ from the frozen catalogue")
-        workspace_root = arm_root.parent / ".workspaces"
-        if workspace_root.is_symlink():
-            raise ValueError("Full backend workspace root is a symlink")
-        workspace_root.mkdir(mode=0o700, exist_ok=True)
-        repo = workspace_root / arm_id
-        if repo.exists() or repo.is_symlink():
-            raise ValueError("Full backend workspace already exists")
+        continuation = self.series_protocol_continuation or None
+        if continuation:
+            repo = Path(continuation["repo_path"]).resolve(strict=True)
+            if repo != self.initial_repo or repo.is_symlink():
+                raise ValueError("Full continuation repository changed after handoff verification")
+            head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+            dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain",
+                                    "--untracked-files=all"], check=True, capture_output=True,
+                                   text=True).stdout.strip()
+            if head != self.base_sha or dirty:
+                raise ValueError("Full continuation repository is not clean at the manifest source")
+        else:
+            workspace_root = arm_root.parent / ".workspaces"
+            if workspace_root.is_symlink():
+                raise ValueError("Full backend workspace root is a symlink")
+            workspace_root.mkdir(mode=0o700, exist_ok=True)
+            repo = workspace_root / arm_id
+            if repo.exists() or repo.is_symlink():
+                raise ValueError("Full backend workspace already exists")
         if self.state_root.is_symlink():
             raise ValueError("Full backend campaign state root is a symlink")
         self.state_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-        state_dir = self.state_root / arm_id
-        state_dir.mkdir(mode=0o700, exist_ok=False)
+        if continuation:
+            state_dir = self.state_root
+            child_database = state_dir / "campaigns" / continuation["child_campaign_id"] / "campaign.sqlite3"
+            if child_database.is_symlink() or not child_database.is_file():
+                raise ValueError("Full approved Optimization child is missing at dispatch")
+        else:
+            state_dir = self.state_root / arm_id
+            state_dir.mkdir(mode=0o700, exist_ok=False)
 
         observed_calls = 0
         optimization_calls = 0
@@ -1836,27 +1874,28 @@ class BananLoopFullBackend:
                     **({"source_overlay": source_overlay} if source_overlay else {}),
                     **({"evaluator_scope": evaluator_scope} if evaluator_scope else {}), **extra}
 
-        remaining = remaining_time()
-        if remaining <= 0:
-            return terminal("TIMED_OUT_BEFORE_CLONE")
-        try:
-            clone = subprocess.run(["git", "clone", "--no-hardlinks", "--quiet",
-                                    str(self.initial_repo), str(repo)],
-                                   capture_output=True, timeout=min(60, remaining))
-        except subprocess.TimeoutExpired:
-            return terminal("TIMED_OUT_DURING_CLONE")
-        if clone.returncode != 0:
-            return terminal("FAILED_TO_CLONE_INITIAL_REPOSITORY")
-        remaining = remaining_time()
-        if remaining <= 0:
-            return terminal("TIMED_OUT_BEFORE_CHECKOUT")
-        try:
-            checkout = subprocess.run(["git", "-C", str(repo), "checkout", "--detach", self.base_sha],
-                                      capture_output=True, timeout=min(30, remaining))
-        except subprocess.TimeoutExpired:
-            return terminal("TIMED_OUT_DURING_CHECKOUT")
-        if checkout.returncode != 0:
-            return terminal("FAILED_TO_PIN_INITIAL_REVISION")
+        if not continuation:
+            remaining = remaining_time()
+            if remaining <= 0:
+                return terminal("TIMED_OUT_BEFORE_CLONE")
+            try:
+                clone = subprocess.run(["git", "clone", "--no-hardlinks", "--quiet",
+                                        str(self.initial_repo), str(repo)],
+                                       capture_output=True, timeout=min(60, remaining))
+            except subprocess.TimeoutExpired:
+                return terminal("TIMED_OUT_DURING_CLONE")
+            if clone.returncode != 0:
+                return terminal("FAILED_TO_CLONE_INITIAL_REPOSITORY")
+            remaining = remaining_time()
+            if remaining <= 0:
+                return terminal("TIMED_OUT_BEFORE_CHECKOUT")
+            try:
+                checkout = subprocess.run(["git", "-C", str(repo), "checkout", "--detach", self.base_sha],
+                                          capture_output=True, timeout=min(30, remaining))
+            except subprocess.TimeoutExpired:
+                return terminal("TIMED_OUT_DURING_CHECKOUT")
+            if checkout.returncode != 0:
+                return terminal("FAILED_TO_PIN_INITIAL_REVISION")
 
         source_task_in = Path(runtime["source_task_root"]).expanduser()
         fixture_path_in = Path(runtime["fixture_path"]).expanduser()
@@ -1905,53 +1944,74 @@ class BananLoopFullBackend:
             return terminal("FAILED_PROTOCOL_REVIEW_ATTESTATION_PIN")
         if attestation is not None:
             overlay_files.append(local_attestation)
-        if any((repo / name).exists() or (repo / name).is_symlink() for name in overlay_files):
+        if continuation:
+            for name in overlay_files:
+                path = repo / name
+                expected = instruction_path.read_bytes() if name == local_instruction else attestation
+                if path.is_symlink() or not path.is_file() or expected is None or path.read_bytes() != expected:
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+        elif any((repo / name).exists() or (repo / name).is_symlink() for name in overlay_files):
             return terminal("FAILED_INSTRUCTION_PATH_COLLISION")
         candidate_file = repo / candidate_path
         if candidate_file.is_symlink() or not candidate_file.is_file():
             return terminal("FAILED_INITIAL_CANDIDATE_MISSING", candidate_path=candidate_path)
         candidate_before_overlay = hashlib.sha256(candidate_file.read_bytes()).hexdigest()
-        shutil.copyfile(instruction_path, repo / local_instruction)
-        (repo / local_instruction).chmod(0o444)
-        if attestation is not None:
-            (repo / local_attestation).write_bytes(attestation)
-            (repo / local_attestation).chmod(0o444)
-        try:
-            subprocess.run(["git", "-C", str(repo), "add", "--", *overlay_files],
-                           check=True, capture_output=True, timeout=stage_timeout(15))
-            subprocess.run([
-                "git", "-C", str(repo), "-c", "user.name=BananLoop Benchmark",
-                "-c", "user.email=benchmark@localhost", "-c", "commit.gpgsign=false",
-                "commit", "--no-verify", "--only", "-m", "Freeze public task instruction",
-                "--", *overlay_files,
-            ], check=True, capture_output=True, timeout=stage_timeout(30))
-            overlay_commit = subprocess.check_output(
-                ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD^{commit}"],
-                stderr=subprocess.PIPE, text=True, timeout=stage_timeout(15),
-            ).strip().lower()
-            if not re.fullmatch(r"[0-9a-f]{40}", overlay_commit):
-                raise ValueError("Git returned an invalid instruction-overlay commit")
+        if continuation:
             source_overlay = {
                 "base_commit": self.base_sha,
-                "overlay_commit": overlay_commit,
+                "overlay_commit": self.base_sha,
                 "instruction_path": local_instruction,
                 "instruction_sha256": hashlib.sha256(instruction_path.read_bytes()).hexdigest(),
                 "candidate_path": candidate_path,
-                "candidate_sha256": hashlib.sha256((repo / candidate_path).read_bytes()).hexdigest(),
+                "candidate_sha256": hashlib.sha256(candidate_file.read_bytes()).hexdigest(),
             }
             if attestation is not None:
                 source_overlay["protocol_review_attestation_sha256"] = hashlib.sha256(attestation).hexdigest()
-            if source_overlay["candidate_sha256"] != candidate_before_overlay:
-                return terminal("FAILED_CANDIDATE_CHANGED_BY_INSTRUCTION_OVERLAY")
             (arm_root / "source-overlay.json").write_text(
                 json.dumps(source_overlay, sort_keys=True, indent=2) + "\n", encoding="utf-8",
             )
-        except subprocess.TimeoutExpired:
-            if remaining_time() <= 0:
-                return terminal("TIMED_OUT_DURING_INSTRUCTION_OVERLAY")
-            return terminal("FAILED_TO_FREEZE_TASK_INSTRUCTION_OVERLAY")
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return terminal("FAILED_TO_FREEZE_TASK_INSTRUCTION_OVERLAY")
+        else:
+            shutil.copyfile(instruction_path, repo / local_instruction)
+            (repo / local_instruction).chmod(0o444)
+            if attestation is not None:
+                (repo / local_attestation).write_bytes(attestation)
+                (repo / local_attestation).chmod(0o444)
+            try:
+                subprocess.run(["git", "-C", str(repo), "add", "--", *overlay_files],
+                               check=True, capture_output=True, timeout=stage_timeout(15))
+                subprocess.run([
+                    "git", "-C", str(repo), "-c", "user.name=BananLoop Benchmark",
+                    "-c", "user.email=benchmark@localhost", "-c", "commit.gpgsign=false",
+                    "commit", "--no-verify", "--only", "-m", "Freeze public task instruction",
+                    "--", *overlay_files,
+                ], check=True, capture_output=True, timeout=stage_timeout(30))
+                overlay_commit = subprocess.check_output(
+                    ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD^{commit}"],
+                    stderr=subprocess.PIPE, text=True, timeout=stage_timeout(15),
+                ).strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{40}", overlay_commit):
+                    raise ValueError("Git returned an invalid instruction-overlay commit")
+                source_overlay = {
+                    "base_commit": self.base_sha,
+                    "overlay_commit": overlay_commit,
+                    "instruction_path": local_instruction,
+                    "instruction_sha256": hashlib.sha256(instruction_path.read_bytes()).hexdigest(),
+                    "candidate_path": candidate_path,
+                    "candidate_sha256": hashlib.sha256((repo / candidate_path).read_bytes()).hexdigest(),
+                }
+                if attestation is not None:
+                    source_overlay["protocol_review_attestation_sha256"] = hashlib.sha256(attestation).hexdigest()
+                if source_overlay["candidate_sha256"] != candidate_before_overlay:
+                    return terminal("FAILED_CANDIDATE_CHANGED_BY_INSTRUCTION_OVERLAY")
+                (arm_root / "source-overlay.json").write_text(
+                    json.dumps(source_overlay, sort_keys=True, indent=2) + "\n", encoding="utf-8",
+                )
+            except subprocess.TimeoutExpired:
+                if remaining_time() <= 0:
+                    return terminal("TIMED_OUT_DURING_INSTRUCTION_OVERLAY")
+                return terminal("FAILED_TO_FREEZE_TASK_INSTRUCTION_OVERLAY")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return terminal("FAILED_TO_FREEZE_TASK_INSTRUCTION_OVERLAY")
 
         source_fixture = EvaluatorFixtureV1.load(fixture_path)
         source_fixture_digest = source_fixture.content_digest()
@@ -1997,7 +2057,10 @@ class BananLoopFullBackend:
             "metric_direction": adapter["direction"], "model": self.model,
             "permissions": {"read": sorted([candidate_path, local_instruction]),
                             "write": [candidate_path], "network_access": False},
-            "deadline_seconds": max(1, min(3600, int(remaining_time()))),
+            "deadline_seconds": (
+                continuation["benchmark_binding"]["deadline_seconds"] if continuation
+                else max(1, min(3600, int(remaining_time())))
+            ),
         }
         goal = ("BANANLOOP_BENCHMARK_BINDING_V1:" + json.dumps(
             binding, sort_keys=True, separators=(",", ":"),
@@ -2062,22 +2125,50 @@ class BananLoopFullBackend:
         ]
         if attestation is not None:
             explore_command.extend(["--protocol-review-attestation", local_attestation])
-        explore_status, explore_return = self._run_until_deadline(
-            explore_command, cwd=self.initial_repo, deadline_epoch=deadline_epoch,
-            deadline_monotonic=deadline_monotonic,
-            stdout_path=arm_root / "bananloop-exploration.jsonl",
-            stderr_path=arm_root / "bananloop-exploration.stderr",
-        )
-        try:
-            explore_report = self._read_json_object_from_output(
-                arm_root / "bananloop-exploration.jsonl",
+        if continuation:
+            pivot = {
+                "status": "BENCHMARK_AUTO_CHILD_CREATED",
+                "benchmark_binding": continuation["benchmark_binding"],
+                "benchmark_binding_sha256": continuation["benchmark_binding_sha256"],
+                "inherited_deadline_epoch": deadline_epoch,
+                "child_candidate_iteration_cap": continuation["child_candidate_iteration_cap"],
+                "child_agent_call_ceiling": continuation["child_agent_call_ceiling"],
+                "child_evaluator_call_ceiling": continuation["child_evaluator_call_ceiling"],
+                "changed_paths": continuation["changed_paths"],
+                "child_campaign_id": continuation["child_campaign_id"],
+                "child_spec_hash": continuation["child_spec_hash"],
+                "proposal_id": continuation["proposal_id"],
+                "proposal_digest": continuation["proposal_digest"],
+                "protocol_approval_digest": continuation["approval_digest"],
+                "pivot_authorization": "FROZEN_BENCHMARK_FULL_AUTO_SCOPE",
+                "role_registry_path": continuation["role_registry_path"],
+            }
+            explore_status, explore_return = "COMPLETED", 0
+            explore_report = {"status": "APPROVED_CHILD_CONTINUATION",
+                              "state_dir": str(state_dir), "request_history": [],
+                              "usage": {"input_tokens": 0, "output_tokens": 0},
+                              "live_model_called": False,
+                              "optimization_pivot": [pivot]}
+            (arm_root / "bananloop-exploration.jsonl").write_text(
+                json.dumps(explore_report, sort_keys=True) + "\n", encoding="utf-8",
             )
-        except (OSError, ValueError, IndexError):
-            usage_unknown = True
-            usage.record(arm_id, "bananloop_full_exploration", {
-                "model_turns_observed": 0, "usage": None, "usage_unknown": True,
-            })
-            return terminal("EXPLORATION_REPORT_INVALID")
+        else:
+            explore_status, explore_return = self._run_until_deadline(
+                explore_command, cwd=self.initial_repo, deadline_epoch=deadline_epoch,
+                deadline_monotonic=deadline_monotonic,
+                stdout_path=arm_root / "bananloop-exploration.jsonl",
+                stderr_path=arm_root / "bananloop-exploration.stderr",
+            )
+            try:
+                explore_report = self._read_json_object_from_output(
+                    arm_root / "bananloop-exploration.jsonl",
+                )
+            except (OSError, ValueError, IndexError):
+                usage_unknown = True
+                usage.record(arm_id, "bananloop_full_exploration", {
+                    "model_turns_observed": 0, "usage": None, "usage_unknown": True,
+                })
+                return terminal("EXPLORATION_REPORT_INVALID")
         request_history = explore_report.get("request_history", [])
         observed_calls = (sum(bool(item.get("dispatched")) for item in request_history
                               if isinstance(item, dict))
@@ -2095,7 +2186,8 @@ class BananLoopFullBackend:
             approval_digests = [item.get("protocol_approval_digest") for item in created]
             if len(approval_digests) != 1 or not isinstance(approval_digests[0], str):
                 return terminal("PROTOCOL_REJECTED", failure_reason="approved protocol pivot is absent or ambiguous")
-            campaign_dir = Path(str(explore_report.get("state_dir", "")))
+            campaign_dir = (state_dir / "campaigns" / pivot["child_campaign_id"]
+                            if continuation else Path(str(explore_report.get("state_dir", ""))))
             arm_state_root = state_dir.resolve(strict=True)
             if (not campaign_dir.is_absolute() or campaign_dir.is_symlink()
                     or not campaign_dir.resolve(strict=True).is_relative_to(arm_state_root)):

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -40,6 +41,68 @@ def _hash_file(path: Path) -> str:
     if path.is_symlink() or not path.is_file():
         raise SeriesAdmissionError(f"required regular file missing or unsafe: {path}")
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def validate_approved_child_continuation(continuation: dict[str, Any], *,
+                                         approval_digest: str,
+                                         child_campaign_id: str,
+                                         child_spec_hash: str,
+                                         source_sha: str,
+                                         manifest_sha256: str,
+                                         now_epoch: float | None = None,
+                                         verify_files: bool = True) -> None:
+    """Validate the immutable handoff to the exact approved Optimization child."""
+    if not isinstance(continuation, dict):
+        raise SeriesAdmissionError("Full exact-approved child continuation is missing")
+    digest = continuation.get("continuation_sha256")
+    if (not isinstance(digest, str)
+            or digest != canonical_sha({k: v for k, v in continuation.items()
+                                        if k != "continuation_sha256"})
+            or continuation.get("approval_digest") != approval_digest
+            or continuation.get("child_campaign_id") != child_campaign_id
+            or continuation.get("child_spec_hash") != child_spec_hash
+            or continuation.get("source_sha") != source_sha
+            or continuation.get("manifest_sha256") != manifest_sha256
+            or continuation.get("original_deadline_epoch", 0)
+               <= (datetime.now(timezone.utc).timestamp() if now_epoch is None else now_epoch)):
+        raise SeriesAdmissionError("Full exact-approved child continuation is stale, mismatched, or expired")
+    state_root = Path(str(continuation.get("state_root", "")))
+    repo = Path(str(continuation.get("repo_path", "")))
+    role_path = Path(str(continuation.get("role_registry_path", "")))
+    source_db = Path(str(continuation.get("source_campaign_db", "")))
+    child_db = Path(str(continuation.get("child_campaign_db", "")))
+    if (not state_root.is_absolute() or not repo.is_absolute() or not role_path.is_absolute()
+            or not source_db.is_absolute() or not child_db.is_absolute()
+            or state_root.is_symlink() or repo.is_symlink() or role_path.is_symlink()
+            or source_db.is_symlink() or child_db.is_symlink()):
+        raise SeriesAdmissionError("Full exact-approved child continuation paths are unsafe")
+    if verify_files:
+        expected_source_db = state_root / "campaigns" / str(continuation.get("campaign_id")) / "campaign.sqlite3"
+        expected_child_db = state_root / "campaigns" / child_campaign_id / "campaign.sqlite3"
+        if (source_db.resolve() != expected_source_db.resolve()
+                or child_db.resolve() != expected_child_db.resolve()
+                or not (state_root / "campaign-registry.sqlite3").is_file()):
+            raise SeriesAdmissionError("Full exact-approved child continuation campaign paths changed")
+        for path, key in ((source_db, "source_campaign_db_sha256"),
+                          (child_db, "child_campaign_db_sha256"),
+                          (role_path, "role_registry_sha256")):
+            if _hash_file(path) != continuation.get(key):
+                raise SeriesAdmissionError(f"Full exact-approved child continuation pin changed: {key}")
+        try:
+            head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+            dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain",
+                                    "--untracked-files=all"], check=True, capture_output=True,
+                                   text=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise SeriesAdmissionError("Full exact-approved child continuation source is unavailable") from exc
+        if head != source_sha or dirty:
+            raise SeriesAdmissionError("Full exact-approved child continuation source pin changed")
+        binding = continuation.get("benchmark_binding")
+        if (not isinstance(binding, dict)
+                or canonical_sha(binding) != continuation.get("benchmark_binding_sha256")
+                or binding.get("manifest_sha256") != manifest_sha256):
+            raise SeriesAdmissionError("Full exact-approved child continuation benchmark binding changed")
 
 
 def _full_runtime_fixture_digests(runtime_descriptor: dict[str, Any], *, arm_id: str) -> dict[str, str]:
@@ -89,7 +152,8 @@ def _selected_arms(manifest: dict[str, Any], batch_index: int) -> list[tuple[str
 
 
 def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[str, Any],
-                          source_sha: str, runtime_descriptor: dict[str, Any]) -> dict[str, Any]:
+                          source_sha: str, manifest_sha256: str,
+                          runtime_descriptor: dict[str, Any]) -> dict[str, Any]:
     from bananloop.evaluator_verification import (
         MetricDiscoveryProposalV1, VerifierReceiptV1, _REQUIRED_VERIFIER_CHECKS,
     )
@@ -219,6 +283,98 @@ def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[st
         raise
     except Exception as exc:
         raise SeriesAdmissionError(f"{arm_id}: approval campaign spec is invalid") from exc
+    # Pin a real, resumable child campaign and its repository/role context into
+    # the ARE handoff.  The Full worker consumes this child directly; it must
+    # never start a second Exploration that could mint a different proposal.
+    state_root = db_path.parent.parent
+    expected_source_db = state_root / "campaigns" / receipt.campaign_id / "campaign.sqlite3"
+    expected_child_db = state_root / "campaigns" / binding.get("child_campaign_id", "") / "campaign.sqlite3"
+    if (db_path.resolve() != expected_source_db.resolve()
+            or child_db_path.resolve() != expected_child_db.resolve()
+            or not (state_root / "campaign-registry.sqlite3").is_file()):
+        raise SeriesAdmissionError(f"{arm_id}: Full campaign is outside its durable registry root")
+    role_registry_path = Path(binding.get("role_registry_path", ""))
+    if (not role_registry_path.is_absolute() or role_registry_path.is_symlink()
+            or not role_registry_path.is_file()):
+        raise SeriesAdmissionError(f"{arm_id}: approved Full role registry is missing or unsafe")
+    from bananloop.roles import RoleRegistryV1
+    try:
+        roles = RoleRegistryV1.load(role_registry_path, expected_digest=source_spec.role_registry_digest)
+    except Exception as exc:
+        raise SeriesAdmissionError(f"{arm_id}: approved Full role registry digest differs") from exc
+    del roles
+    continuation_repo = Path(source_spec.source_repo).expanduser()
+    if continuation_repo.is_symlink() or not continuation_repo.is_dir():
+        raise SeriesAdmissionError(f"{arm_id}: approved Full continuation repository is missing or unsafe")
+    try:
+        repo_head = subprocess.run(["git", "-C", str(continuation_repo), "rev-parse", "--verify", "HEAD"],
+                                   check=True, capture_output=True, text=True).stdout.strip()
+        repo_dirty = subprocess.run(["git", "-C", str(continuation_repo), "status", "--porcelain",
+                                     "--untracked-files=all"], check=True, capture_output=True,
+                                    text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise SeriesAdmissionError(f"{arm_id}: approved Full continuation repository cannot be verified") from exc
+    if repo_head != source_sha or repo_dirty:
+        raise SeriesAdmissionError(f"{arm_id}: approved Full continuation repository is not clean at source pin")
+    from bananloop.v2_pivot_handoff import verified_pivot_handoff
+    if child_spec.parent is None:
+        raise SeriesAdmissionError(f"{arm_id}: approved child has no immutable pivot parent")
+    try:
+        grant = verified_pivot_handoff(
+            db_path, state_root / "campaign-registry.sqlite3", campaign_id=receipt.campaign_id,
+            spec_hash=receipt.spec_hash, proposal_id=child_spec.parent.pivot_proposal_id,
+            proposal_digest=child_spec.parent.pivot_proposal_digest,
+            child_id=binding["child_campaign_id"], child_spec_hash=binding["child_spec_hash"],
+            allocation_id=child_spec.parent.allocation_id,
+            approval_digest=receipt.approval_digest,
+        )
+    except Exception as exc:
+        raise SeriesAdmissionError(f"{arm_id}: exact automatic Optimization child handoff is invalid") from exc
+    if grant is None or grant.deadline_epoch <= datetime.now(timezone.utc).timestamp():
+        raise SeriesAdmissionError(f"{arm_id}: original Full Optimization child grant is expired or absent")
+    from .v2_campaign_cli import _read_benchmark_binding
+    benchmark_binding = _read_benchmark_binding(source_spec.goal)
+    if (benchmark_binding.get("task_id") != task.get("task_id")
+            or benchmark_binding.get("manifest_sha256") != manifest_sha256
+            or benchmark_binding.get("evaluator_fixture_sha256") != binding.get("evaluator_fixture_sha256")
+            or benchmark_binding.get("evaluator_bundle_sha256") != binding.get("evaluator_bundle_sha256")
+            or source_spec.base_commit != source_sha
+            or source_spec.evaluator_fixture_digest != binding.get("evaluator_fixture_sha256")):
+        raise SeriesAdmissionError(f"{arm_id}: approved child benchmark binding differs from the frozen manifest")
+    continuation = {
+        "campaign_id": receipt.campaign_id,
+        "campaign_spec_hash": receipt.spec_hash,
+        "child_campaign_id": binding["child_campaign_id"],
+        "child_spec_hash": binding["child_spec_hash"],
+        "proposal_id": child_spec.parent.pivot_proposal_id,
+        "proposal_digest": child_spec.parent.pivot_proposal_digest,
+        "allocation_id": child_spec.parent.allocation_id,
+        "approval_digest": receipt.approval_digest,
+        "original_deadline_epoch": grant.deadline_epoch,
+        "source_sha": source_sha,
+        "manifest_sha256": manifest_sha256,
+        "state_root": str(state_root.resolve()),
+        "repo_path": str(continuation_repo.resolve()),
+        "source_campaign_db": str(db_path.resolve()),
+        "source_campaign_db_sha256": _hash_file(db_path),
+        "child_campaign_db": str(child_db_path.resolve()),
+        "child_campaign_db_sha256": _hash_file(child_db_path),
+        "role_registry_path": str(role_registry_path.resolve()),
+        "role_registry_sha256": _hash_file(role_registry_path),
+        "benchmark_binding": benchmark_binding,
+        "benchmark_binding_sha256": canonical_sha(benchmark_binding),
+        "changed_paths": list(child_spec.autonomy.scope.allowed_paths),
+        "child_candidate_iteration_cap": child_spec.max_candidate_iterations,
+        "child_agent_call_ceiling": child_spec.budget.max_agent_calls,
+        "child_evaluator_call_ceiling": child_spec.budget.max_evaluator_calls,
+    }
+    continuation["continuation_sha256"] = canonical_sha(continuation)
+    validate_approved_child_continuation(
+        continuation, approval_digest=receipt.approval_digest,
+        child_campaign_id=binding["child_campaign_id"],
+        child_spec_hash=binding["child_spec_hash"], source_sha=source_sha,
+        manifest_sha256=manifest_sha256,
+    )
     return {"authority": "DURABLE_VERIFIER_APPROVAL", "campaign_id": receipt.campaign_id,
             "spec_hash": receipt.spec_hash, "proposal_digest": proposal.proposal_digest,
             "receipt_digest": receipt.receipt_digest, "approval_digest": receipt.approval_digest,
@@ -228,7 +384,7 @@ def _verify_full_approval(binding: dict[str, Any], *, arm_id: str, task: dict[st
             "protocol_digest": protocol.content_digest(),
             "evaluator_bundle_sha256": protocol.evaluator_bundle_sha256,
             "evaluator_fixture_sha256": evaluator_fixture_digest,
-            "source_snapshot_id": source_sha}
+            "source_snapshot_id": source_sha, "continuation": continuation}
 
 
 def verify_series_protocol_handoff(*, manifest_path: Path, preflight_path: Path,
@@ -317,7 +473,8 @@ def verify_series_protocol_handoff(*, manifest_path: Path, preflight_path: Path,
                 raise SeriesAdmissionError(f"{arm_id}: Full arm lacks a source/task-specific verifier requirement")
             proof = _verify_full_approval(
                 binding.get("evidence", {}), arm_id=arm_id, task=task,
-                source_sha=manifest["candidate_source_sha"], runtime_descriptor=descriptor,
+                source_sha=manifest["candidate_source_sha"],
+                manifest_sha256=manifest["manifest_sha256"], runtime_descriptor=descriptor,
             )
             if any(requirement.get(key) != proof.get(key) for key in (
                     "protocol_id", "protocol_version", "protocol_digest", "proposal_digest",
@@ -333,20 +490,28 @@ def verify_series_protocol_handoff(*, manifest_path: Path, preflight_path: Path,
             "batch_index": batch_index, "arm_bindings": verified}
 
 
-def require_supported_full_protocol_continuation(verified: dict[str, Any]) -> None:
-    """Block before grants/dispatch while the Full launcher creates a fresh campaign.
-
-    The immutable handoff binds exact proposal, receipt, and approval digests.
-    The current Full launcher creates a fresh campaign and cannot continue that
-    exact approved child, so accepting the batch would start provider work before
-    knowing whether the fresh receipt is the pinned receipt.
-    """
-    if any(item.get("authority") == "DURABLE_VERIFIER_APPROVAL"
-           for item in verified.get("arm_bindings", []) if isinstance(item, dict)):
-        raise SeriesAdmissionError(
-            "Full exact-approval continuation is unsupported by the current launcher; "
-            "batch denied before provider calls"
-        )
+def require_supported_full_protocol_continuation(verified: dict[str, Any], *,
+                                                verify_files: bool = True) -> None:
+    """Require every Full arm to carry an exact, directly resumable child."""
+    for item in verified.get("arm_bindings", []):
+        if not isinstance(item, dict) or item.get("authority") != "DURABLE_VERIFIER_APPROVAL":
+            continue
+        continuation = item.get("continuation")
+        if not isinstance(continuation, dict):
+            raise SeriesAdmissionError("Full exact-approved child continuation is missing; batch denied before provider calls")
+        try:
+            validate_approved_child_continuation(
+                continuation, approval_digest=item.get("approval_digest"),
+                child_campaign_id=item.get("child_campaign_id"),
+                child_spec_hash=item.get("child_spec_hash"),
+                source_sha=item.get("source_snapshot_id"),
+                manifest_sha256=verified.get("manifest_sha256"),
+                verify_files=verify_files,
+            )
+        except SeriesAdmissionError as exc:
+            raise SeriesAdmissionError(
+                f"Full exact-approved child continuation is invalid; batch denied before provider calls: {exc}"
+            ) from exc
 
 
 def create_series_protocol_handoff(*, manifest_path: Path, preflight_path: Path,

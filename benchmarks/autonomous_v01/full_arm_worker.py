@@ -71,6 +71,7 @@ def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
     if "manifest_sha256" in backend_kwargs and backend_kwargs["manifest_sha256"] != digest:
         raise ValueError("backend manifest identity differs from the frozen manifest")
     protocol_requirement = backend_kwargs.get("series_protocol_requirement")
+    continuation = backend_kwargs.get("series_protocol_continuation")
     if (not isinstance(protocol_requirement, dict)
             or protocol_requirement.get("authority") != "DURABLE_VERIFIER_APPROVAL"
             or protocol_requirement.get("task_id") != task.get("task_id")
@@ -84,6 +85,16 @@ def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
                    for key in ("protocol_digest", "approval_digest", "evaluator_bundle_sha256",
                                "evaluator_fixture_sha256"))):
         raise ValueError("Full worker requires an exact per-arm durable protocol authority")
+    if (not isinstance(continuation, dict)
+            or continuation.get("continuation_sha256") != runner.canonical_sha(
+                {key: value for key, value in continuation.items()
+                 if key != "continuation_sha256"})
+            or continuation.get("approval_digest") != protocol_requirement.get("approval_digest")
+            or Path(str(continuation.get("repo_path", ""))).resolve()
+               != Path(backend_kwargs.get("initial_repo", "")).expanduser().resolve()
+            or Path(str(continuation.get("state_root", ""))).resolve()
+               != Path(backend_kwargs.get("state_root", "")).expanduser().resolve()):
+        raise ValueError("Full worker requires the immutable exact-approved child continuation")
     backend_kwargs["manifest_sha256"] = digest
     root = Path(arm_root).absolute()
     root.mkdir(parents=True, exist_ok=True)
