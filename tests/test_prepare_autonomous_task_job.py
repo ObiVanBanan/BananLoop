@@ -9,6 +9,7 @@ from benchmarks.autoresearchexam.prepare_autonomous_task_job import (
     _optimizer_visible_instruction,
     optimizer_instruction_path,
     optimizer_visible_paths,
+    validate_optimizer_visible_config,
 )
 
 
@@ -70,11 +71,43 @@ def test_harbor_agent_accepts_only_the_instruction_path_for_the_arm(tmp_path):
         instruction_sha256=digest, benchmark_time_only=True,
         single_full_claim_path=str(claim), single_full_claim_token="a" * 64,
     ) == relative
+    validate_optimizer_visible_config(
+        repo=repo, task_id="sketched-newton-cov-estimator",
+        instruction_sha256=digest, benchmark_time_only=True,
+        single_full_claim_path=str(claim), single_full_claim_token="a" * 64,
+        visible_path=optimizer_visible_paths("candidate.py", relative),
+        write_path=["candidate.py"], candidate_path="candidate.py",
+    )
     assert optimizer_instruction_path(
         repo=repo, task_id="sketched-newton-cov-estimator",
         instruction_sha256=digest, benchmark_time_only=True,
         single_full_claim_path=None, single_full_claim_token=None,
     ) == ".benchmark-task-instruction.md"
+    validate_optimizer_visible_config(
+        repo=repo, task_id="sketched-newton-cov-estimator",
+        instruction_sha256=digest, benchmark_time_only=True,
+        single_full_claim_path=None, single_full_claim_token=None,
+        visible_path=optimizer_visible_paths("candidate.py"),
+        write_path=["candidate.py"], candidate_path="candidate.py",
+    )
+    alternate = repo / "other-instruction.md"
+    alternate.write_bytes(instruction.read_bytes())
+    with pytest.raises(PreparationError, match="pinned instruction"):
+        validate_optimizer_visible_config(
+            repo=repo, task_id="sketched-newton-cov-estimator",
+            instruction_sha256=digest, benchmark_time_only=True,
+            single_full_claim_path=str(claim), single_full_claim_token="a" * 64,
+            visible_path=["other-instruction.md", "candidate.py"],
+            write_path=["candidate.py"], candidate_path="candidate.py",
+        )
+    with pytest.raises(PreparationError, match="allow writes only"):
+        validate_optimizer_visible_config(
+            repo=repo, task_id="sketched-newton-cov-estimator",
+            instruction_sha256=digest, benchmark_time_only=True,
+            single_full_claim_path=str(claim), single_full_claim_token="a" * 64,
+            visible_path=optimizer_visible_paths("candidate.py", relative),
+            write_path=[relative, "candidate.py"], candidate_path="candidate.py",
+        )
     with pytest.raises(PreparationError, match="differs from the frozen task pin"):
         optimizer_instruction_path(
             repo=repo, task_id="sketched-newton-cov-estimator",

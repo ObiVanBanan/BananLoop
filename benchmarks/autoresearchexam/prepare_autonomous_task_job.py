@@ -87,6 +87,28 @@ def optimizer_instruction_path(*, repo: Path, task_id: str,
     return relative
 
 
+def validate_optimizer_visible_config(*, repo: Path, task_id: str,
+                                      instruction_sha256: str,
+                                      benchmark_time_only: bool,
+                                      single_full_claim_path: Any,
+                                      single_full_claim_token: Any,
+                                      visible_path: Any, write_path: Any,
+                                      candidate_path: str) -> None:
+    """Apply Harbor's exact path contract using the arm's approved mode."""
+    instruction = optimizer_instruction_path(
+        repo=repo, task_id=task_id, instruction_sha256=instruction_sha256,
+        benchmark_time_only=benchmark_time_only,
+        single_full_claim_path=single_full_claim_path,
+        single_full_claim_token=single_full_claim_token,
+    )
+    expected_visible = ([instruction, candidate_path] if instruction is not None
+                        else [candidate_path])
+    if visible_path != expected_visible or write_path != [candidate_path]:
+        raise PreparationError(
+            "Harbor bridge must expose the pinned instruction and allow writes only to the task output",
+        )
+
+
 def _optimizer_visible_instruction(repo: Path, task_id: str,
                                    expected_sha256: str) -> str:
     """Resolve the task instruction from the runner's pinned materialization mode."""
