@@ -274,14 +274,17 @@ def test_full_fresh_campaign_mismatch_is_denied_before_provider_boundary():
 
 def _approved_child_record(*, deadline=None):
     from benchmarks.autonomous_v01.series_protocol_admission import validate_approved_child_continuation
+    fixture_root = Path.cwd().resolve() / "approved-child-fixture"
+    state_root = fixture_root / "state"
     continuation = {
         "approval_digest": "a" * 64, "child_campaign_id": "child-1",
         "child_spec_hash": "b" * 64, "source_sha": "c" * 40,
         "manifest_sha256": "d" * 64,
         "original_deadline_epoch": time.time() + 300 if deadline is None else deadline,
-        "state_root": "/tmp/state", "repo_path": "/tmp/repo",
-        "role_registry_path": "/tmp/roles.json", "source_campaign_db": "/tmp/state/campaigns/parent/campaign.sqlite3",
-        "child_campaign_db": "/tmp/state/campaigns/child-1/campaign.sqlite3",
+        "state_root": str(state_root), "repo_path": str(fixture_root / "repo"),
+        "role_registry_path": str(state_root / "roles.json"),
+        "source_campaign_db": str(state_root / "campaigns" / "parent" / "campaign.sqlite3"),
+        "child_campaign_db": str(state_root / "campaigns" / "child-1" / "campaign.sqlite3"),
         "source_campaign_db_sha256": "e" * 64, "child_campaign_db_sha256": "f" * 64,
         "role_registry_sha256": "1" * 64,
         "benchmark_binding": {"manifest_sha256": "d" * 64},
