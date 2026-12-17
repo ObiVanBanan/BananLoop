@@ -200,6 +200,17 @@ def test_exploration_rechecks_source_and_descriptor_before_provider_dispatch(tmp
     assert not dispatched
 
     subprocess.run(["git", "-C", str(checkout), "checkout", "--", "solution.py"], check=True)
+    alternate_runtime = tmp_path / "alternate-runtime"
+    alternate_runtime.mkdir()
+    (alternate_runtime / "public-task.json").write_text(json.dumps({
+        "task_id": task["task_id"], "task_sha256": task["task_sha256"],
+        "instruction_sha256": task["instruction_sha256"],
+    }), encoding="utf-8")
+    mismatched_runtime = {**arguments, "runtime_root": alternate_runtime}
+    with pytest.raises(single_full.SingleFullAdmissionError, match="runtime root differs"):
+        single_full.run_single_full_exploration(**mismatched_runtime)
+    assert not dispatched
+
     descriptor_path = runtime_root / "public-task.json"
     descriptor_path.write_text('{"task_id":"tampered"}\n', encoding="utf-8")
     with pytest.raises(single_full.SingleFullAdmissionError, match="pre-dispatch gate"):

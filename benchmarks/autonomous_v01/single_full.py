@@ -344,6 +344,17 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
     if deadline.remaining() <= 0 or deadline.remaining() > SINGLE_FULL_DEADLINE_SECONDS:
         raise SingleFullAdmissionError("exploration deadline is expired or exceeds the 600-second grant")
     descriptor_path = runtime / f"{task_id}.json"
+    preflight = _read_object(Path(preflight_path), "preflight")
+    try:
+        pinned_descriptor_path = Path(preflight["runtime_descriptor_path"]).resolve(strict=True)
+        supplied_descriptor_path = descriptor_path.resolve(strict=True)
+    except (KeyError, OSError) as exc:
+        raise SingleFullAdmissionError("exploration runtime descriptor pin is missing") from exc
+    if (descriptor_path.is_symlink() or supplied_descriptor_path != pinned_descriptor_path
+            or sha256_file(descriptor_path) != preflight.get("runtime_descriptor_sha256")):
+        raise SingleFullAdmissionError(
+            "exploration runtime root differs from the descriptor pinned by preflight"
+        )
     descriptor = _read_object(descriptor_path, "runtime descriptor")
     if (descriptor.get("task_id") != task_id
             or descriptor.get("task_sha256") != task.get("task_sha256")
