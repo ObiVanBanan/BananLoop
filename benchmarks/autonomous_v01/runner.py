@@ -1866,6 +1866,7 @@ class BananLoopFullBackend:
         if self.state_root.is_symlink():
             raise ValueError("Full backend campaign state root is a symlink")
         self.state_root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        child_deadline_failure: str | None = None
         if continuation:
             state_dir = self.state_root
             child_database = state_dir / "campaigns" / continuation["child_campaign_id"] / "campaign.sqlite3"
@@ -1876,8 +1877,9 @@ class BananLoopFullBackend:
                     arm_deadline_epoch=deadline_epoch,
                     original_grant_deadline_epoch=continuation["original_deadline_epoch"],
                 )
-            except (KeyError, ValueError) as exc:
-                return terminal("PROTOCOL_REJECTED", failure_reason="approved Optimization child deadline is expired")
+            except (KeyError, ValueError):
+                child_deadline_failure = "approved Optimization child deadline is expired"
+                child_deadline_epoch = deadline_epoch
         else:
             state_dir = self.state_root / arm_id
             state_dir.mkdir(mode=0o700, exist_ok=False)
@@ -1898,6 +1900,9 @@ class BananLoopFullBackend:
                     "deadline_epoch": deadline_epoch,
                     **({"source_overlay": source_overlay} if source_overlay else {}),
                     **({"evaluator_scope": evaluator_scope} if evaluator_scope else {}), **extra}
+
+        if child_deadline_failure is not None:
+            return terminal("PROTOCOL_REJECTED", failure_reason=child_deadline_failure)
 
         if not continuation:
             remaining = remaining_time()
