@@ -1721,13 +1721,26 @@ class BananLoopFullBackend:
                     or not continuation.get("child_campaign_id")):
                 raise ValueError("Full approved-child continuation differs from its immutable handoff")
             from .series_protocol_admission import validate_approved_child_continuation
-            validate_approved_child_continuation(
-                continuation,
-                approval_digest=self.series_protocol_requirement.get("approval_digest"),
-                child_campaign_id=continuation.get("child_campaign_id"),
-                child_spec_hash=continuation.get("child_spec_hash"),
-                source_sha=self.base_sha, manifest_sha256=self.manifest_sha256,
-            )
+            try:
+                validate_approved_child_continuation(
+                    continuation,
+                    approval_digest=self.series_protocol_requirement.get("approval_digest"),
+                    child_campaign_id=continuation.get("child_campaign_id"),
+                    child_spec_hash=continuation.get("child_spec_hash"),
+                    source_sha=self.base_sha, manifest_sha256=self.manifest_sha256,
+                )
+            except ValueError:
+                # Admission can succeed in the parent and the bounded pivot grant
+                # expire before this isolated worker is constructed. Defer only
+                # that already-terminal condition to run(), where the worker can
+                # persist a PROTOCOL_REJECTED receipt for the launcher. Every
+                # other stale or malformed continuation still fails construction.
+                grant_deadline = continuation.get("original_deadline_epoch")
+                if (isinstance(grant_deadline, bool)
+                        or not isinstance(grant_deadline, (int, float))
+                        or not math.isfinite(grant_deadline)
+                        or grant_deadline > time.time()):
+                    raise
 
     _kill_process = staticmethod(_terminate_arm_process)
 

@@ -76,7 +76,9 @@ def evidence(tmp_path):
                       "arms": [{"system": "bananloop_full", "deadline_seconds": runner.ARM_SECONDS}]})
     manifest = {"schema": "bananloop-autonomous-v01-experiment-manifest-v1", "model": "fixture-model",
                 "kind": "ARE_PREPARATION_ONLY", "candidate_source_sha": sha, "tasks": tasks}
-    manifest["manifest_sha256"] = runner.canonical_sha(manifest)
+    manifest["manifest_sha256"] = runner.canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    )
     mp = tmp_path / "manifest.json"
     mp.write_text(json.dumps(manifest))
     pp = tmp_path / "preflight.json"
@@ -192,6 +194,135 @@ def test_backend_source_and_model_are_bound_before_launch(tmp_path, change):
             candidate_source_sha=sha, arm_id="pair-4-bananloop_full",
             backend_config=config, arm_root=root)
     assert not root.exists()
+
+
+def test_expired_after_admission_full_worker_writes_rejection_receipt_and_skips_harbor(
+        tmp_path, monkeypatch):
+    """Exercise parent admission, delayed worker construction, receipt, and no-op cleanup."""
+    from benchmarks.autonomous_v01 import arm_watchdog, full_arm_worker
+    from benchmarks.autonomous_v01.series_protocol_admission import validate_approved_child_continuation
+
+    checkout, mp, pp, manifest, sha = evidence(tmp_path)
+    task = {
+        "task_id": "task-0", "task_sha256": "a" * 64,
+        "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
+        "adapter": {"adapter_id": "fixture-public-v1", "candidate_path": "solution.py"},
+    }
+    (checkout / "solution.py").write_text("# approved baseline\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(checkout), "add", "solution.py"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "commit", "-m", "task fixture"],
+                   check=True, capture_output=True)
+    sha = _git(checkout, "rev-parse", "HEAD")
+    manifest["candidate_source_sha"] = sha
+    manifest["tasks"][0]["task"] = task
+    manifest["manifest_sha256"] = runner.canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    )
+    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    pp.write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-preflight-v1",
+        "status": "READY_NON_RPDI_DIAGNOSTIC", "blockers": [],
+        "manifest_sha256": manifest["manifest_sha256"], "candidate_source_sha": sha,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }), encoding="utf-8")
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    (runtime / "task-0.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": "task-0",
+        "adapter_id": task["adapter"]["adapter_id"], "candidate_path": "solution.py",
+        "task_sha256": task["task_sha256"], "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": task["public_dev_image_id"],
+    }), encoding="utf-8")
+    state = tmp_path / "state"
+    source_db = state / "campaigns" / "parent" / "campaign.sqlite3"
+    child_db = state / "campaigns" / "child-1" / "campaign.sqlite3"
+    source_db.parent.mkdir(parents=True)
+    child_db.parent.mkdir(parents=True)
+    source_db.write_bytes(b"parent campaign")
+    child_db.write_bytes(b"approved child campaign")
+    (state / "campaign-registry.sqlite3").write_bytes(b"campaign registry")
+    role_registry = state / "roles.json"
+    role_registry.write_text("{}\n", encoding="utf-8")
+    approval_digest = "d" * 64
+    continuation = {
+        "approval_digest": approval_digest, "campaign_id": "parent",
+        "child_campaign_id": "child-1", "child_spec_hash": "e" * 64,
+        "source_sha": sha, "manifest_sha256": manifest["manifest_sha256"],
+        "original_deadline_epoch": time.time() + 0.6,
+        "state_root": str(state), "repo_path": str(checkout),
+        "role_registry_path": str(role_registry),
+        "source_campaign_db": str(source_db), "child_campaign_db": str(child_db),
+        "source_campaign_db_sha256": hashlib.sha256(source_db.read_bytes()).hexdigest(),
+        "child_campaign_db_sha256": hashlib.sha256(child_db.read_bytes()).hexdigest(),
+        "role_registry_sha256": hashlib.sha256(role_registry.read_bytes()).hexdigest(),
+        "benchmark_binding": {"manifest_sha256": manifest["manifest_sha256"],
+                              "candidate_path": "solution.py"},
+    }
+    continuation["benchmark_binding_sha256"] = runner.canonical_sha(continuation["benchmark_binding"])
+    continuation["continuation_sha256"] = runner.canonical_sha(continuation)
+    requirement = {
+        "authority": "DURABLE_VERIFIER_APPROVAL", "task_id": "task-0",
+        "arm_id": "task-0--bananloop_full", "source_snapshot_id": sha,
+        "protocol_id": "fixture-protocol", "protocol_version": 1,
+        "protocol_digest": "1" * 64, "approval_digest": approval_digest,
+        "evaluator_bundle_sha256": "2" * 64, "evaluator_fixture_sha256": "3" * 64,
+    }
+
+    # This is the successful parent-side handoff check. The worker starts only
+    # after its bounded child grant expires, as can happen across process IPC.
+    validate_approved_child_continuation(
+        continuation, approval_digest=approval_digest, child_campaign_id="child-1",
+        child_spec_hash="e" * 64, source_sha=sha,
+        manifest_sha256=manifest["manifest_sha256"],
+    )
+    time.sleep(max(0, continuation["original_deadline_epoch"] - time.time() + 0.05))
+
+    runtime_call_marker = tmp_path / "runtime-cli-called"
+    harbor_marker = tmp_path / "harbor-called"
+    for path, marker in ((tmp_path / "fake-python", runtime_call_marker),
+                         (tmp_path / "fake-harbor", harbor_marker)):
+        path.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+        path.chmod(0o755)
+    kwargs = config_for(tmp_path / "jobs", checkout, sha)["backend_kwargs"]
+    kwargs.update({
+        "runtime_root": str(runtime), "state_root": str(state),
+        "python_binary": str(tmp_path / "fake-python"),
+        "harbor_binary": str(tmp_path / "fake-harbor"),
+        "series_protocol_requirement": requirement,
+        "series_protocol_continuation": continuation,
+    })
+
+    def dispatch_real_worker(command, *, arm_root, deadline, **_kwargs):
+        payload = json.loads((arm_root / "worker-input.json").read_text(encoding="utf-8"))
+        restored = launch._restore_backend_path_types(payload["config"])
+        full_arm_worker.run_full_arm(
+            manifest=payload["manifest"], task=payload["task"], config=restored,
+            arm_id=payload["arm_id"], arm_root=Path(payload["arm_root"]),
+            deadline_epoch=payload["deadline_epoch"],
+        )
+        return {"status": "COMPLETED", "returncode": 0,
+                "deadline_epoch": deadline.epoch, "creator_quiescence": "PROVEN"}
+
+    monkeypatch.setattr(arm_watchdog, "run_arm_command", dispatch_real_worker)
+    arm_root = tmp_path / "expired-worker-arm"
+    record = launch.launch_full_arm(
+        manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
+        expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-0",
+        candidate_source_sha=sha, arm_id="pair-0-bananloop_full", backend_config={
+            "backend_kwargs": kwargs,
+        }, arm_root=arm_root, deadline=ArmDeadline.start(60),
+    )
+
+    worker_receipt = json.loads((arm_root / "worker-result.json").read_text(encoding="utf-8"))
+    assert worker_receipt["status"] == "PROTOCOL_REJECTED"
+    assert record["result"]["status"] == "PROTOCOL_REJECTED"
+    assert record["cleanup_status"] == "CLEANED"
+    assert record["cleanup"]["not_needed"] is True
+    assert record["harbor_inventory"]["inventory_complete"] is True
+    assert not (arm_root / "harbor-jobs").exists()
+    assert not runtime_call_marker.exists()
+    assert not harbor_marker.exists()
 
 
 def test_json_worker_config_restores_paths_for_real_backend_constructor(tmp_path):
