@@ -984,6 +984,69 @@ def test_full_backend_deadline_polling_uses_inherited_monotonic_deadline(tmp_pat
     assert status == "TIMED_OUT"
 
 
+def test_full_backend_expired_approved_child_fails_closed_before_harbor(tmp_path):
+    """Exercise the real Full dispatch path through its no-Harbor expiry gate."""
+    import subprocess
+
+    repo = tmp_path / "approved-child-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    (repo / "baseline.txt").write_text("pinned\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "baseline.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "baseline"], check=True)
+    source_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                                capture_output=True, text=True).stdout.strip()
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    state = tmp_path / "state"
+    child_db = state / "campaigns" / "child-expired" / "campaign.sqlite3"
+    child_db.parent.mkdir(parents=True)
+    child_db.write_bytes(b"approved child state")
+    task = {
+        "task_id": "budgeted-imputation-mcar50", "task_sha256": "a" * 64,
+        "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
+        "adapter": {"adapter_id": "budgeted-imputation-mcar50-public-v1",
+                    "candidate_path": "solution.py"},
+    }
+    (runtime / f"{task['task_id']}.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1",
+        "task_id": task["task_id"],
+        "adapter_id": task["adapter"]["adapter_id"],
+        "candidate_path": task["adapter"]["candidate_path"],
+        "task_sha256": task["task_sha256"],
+        "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": task["public_dev_image_id"],
+    }), encoding="utf-8")
+    harbor_marker = tmp_path / "harbor-was-called"
+    fake_harbor = tmp_path / "fake-harbor"
+    fake_harbor.write_text(f"#!/bin/sh\ntouch {harbor_marker}\n", encoding="utf-8")
+    fake_harbor.chmod(0o755)
+    backend = BananLoopFullBackend(
+        initial_repo=repo, base_sha=source_sha, runtime_root=runtime, state_root=state,
+        jobs_root=tmp_path / "jobs", manifest_sha256="d" * 64, harbor_binary=fake_harbor,
+    )
+    backend.series_protocol_continuation = {
+        "repo_path": str(repo.resolve()), "state_root": str(state.absolute()),
+        "child_campaign_id": "child-expired", "original_deadline_epoch": time.time() - 1,
+    }
+    arm_root = tmp_path / "arm"
+    arm_root.mkdir()
+    usage = UsageLedger(tmp_path / "usage.sqlite3")
+
+    result = backend.run(
+        "budgeted-imputation-mcar50--bananloop_full", task, arm_root,
+        time.time() + 3600, usage,
+    )
+
+    assert result["status"] == "PROTOCOL_REJECTED"
+    assert result["failure_reason"] == "approved Optimization child deadline is expired"
+    assert result["final_artifact"]["status"] == "PARTIAL_INVALID"
+    assert not harbor_marker.exists()
+
+
 def test_full_backend_subprocess_can_import_repository_packages_outside_repo(tmp_path, monkeypatch):
     backend = object.__new__(BananLoopFullBackend)
     inherited_pythonpath = str(tmp_path / "existing-pythonpath")
