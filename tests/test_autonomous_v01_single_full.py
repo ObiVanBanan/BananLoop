@@ -626,6 +626,10 @@ def test_full_approval_reads_real_sqlite_receipt_child_and_registry_snapshots(tm
         "source_campaign_db_sha256": hashlib.sha256(source_db.read_bytes()).hexdigest(),
         "approved_child_db": str(child_db),
         "approved_child_db_sha256": hashlib.sha256(child_db.read_bytes()).hexdigest(),
+        "campaign_registry_db": str(setup["state_root"] / "campaign-registry.sqlite3"),
+        "campaign_registry_sha256": hashlib.sha256(
+            (setup["state_root"] / "campaign-registry.sqlite3").read_bytes(),
+        ).hexdigest(),
         "campaign_id": receipt.campaign_id,
         "spec_hash": receipt.spec_hash,
         "proposal_digest": proposal_seed.proposal_digest,
@@ -649,6 +653,23 @@ def test_full_approval_reads_real_sqlite_receipt_child_and_registry_snapshots(tm
     assert proof["continuation"]["campaign_registry_sha256"] == hashlib.sha256(
         (setup["state_root"] / "campaign-registry.sqlite3").read_bytes(),
     ).hexdigest()
+    unbound_registry = dict(approval_binding)
+    unbound_registry.pop("campaign_registry_sha256")
+    with pytest.raises(series_protocol_admission.SeriesAdmissionError,
+                       match="durable campaign registry handoff pin is missing"):
+        series_protocol_admission._verify_full_approval(
+            unbound_registry, arm_id="public-task--bananloop_full", task=task,
+            source_sha=source_sha, manifest_sha256=manifest_sha,
+            runtime_descriptor=descriptor,
+        )
+    changed_registry_pin = dict(approval_binding, campaign_registry_sha256="0" * 64)
+    with pytest.raises(series_protocol_admission.SeriesAdmissionError,
+                       match="durable campaign registry handoff hash changed"):
+        series_protocol_admission._verify_full_approval(
+            changed_registry_pin, arm_id="public-task--bananloop_full", task=task,
+            source_sha=source_sha, manifest_sha256=manifest_sha,
+            runtime_descriptor=descriptor,
+        )
     with sqlite3.connect(setup["state_root"] / "campaign-registry.sqlite3") as registry_db:
         registry_db.execute(
             "UPDATE child_allocations SET parent_id='different-parent' WHERE allocation_id=?",

@@ -196,6 +196,11 @@ def _verify_full_approval_snapshot(binding: dict[str, Any], *, arm_id: str,
     child_db_path = Path(binding.get("approved_child_db", ""))
     state_root = _campaign_state_root(db_path)
     registry_path = state_root / "campaign-registry.sqlite3"
+    # Bind approval to the exact durable allocation registry as well as the
+    # parent and child databases; all three are consumed as one handoff.
+    if (binding.get("campaign_registry_db") != str(registry_path)
+            or not isinstance(binding.get("campaign_registry_sha256"), str)):
+        raise SeriesAdmissionError(f"{arm_id}: durable campaign registry handoff pin is missing")
     database_inputs = (
             (db_path, binding.get("source_campaign_db_sha256"), "source approval"),
             (child_db_path, binding.get("approved_child_db_sha256"), "approved child handoff"))
@@ -229,6 +234,8 @@ def _verify_full_approval_snapshot(binding: dict[str, Any], *, arm_id: str,
             digests.append(digest)
         registry_raw = registry_path.read_bytes()
         registry_db_sha256 = hashlib.sha256(registry_raw).hexdigest()
+        if registry_db_sha256 != binding.get("campaign_registry_sha256"):
+            raise SeriesAdmissionError(f"{arm_id}: durable campaign registry handoff hash changed")
         registry_snapshot = evidence_root / "evidence-registry.sqlite3"
         registry_snapshot.write_bytes(registry_raw)
         if os.name != "nt":
