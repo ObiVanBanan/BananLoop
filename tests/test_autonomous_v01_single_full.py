@@ -39,7 +39,10 @@ def _files(tmp_path: Path):
     checkout, sha = _checkout(tmp_path)
     task = {"task_id": "public-task", "task_sha256": "a" * 64,
             "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
-            "adapter": {"adapter_id": "public-v1", "candidate_path": "solution.py"}}
+            "adapter": {"adapter_id": "public-v1", "candidate_path": "solution.py",
+                        "public_output_path": "/app/output/solution.py",
+                        "metric_id": "quality", "metric_field": "score",
+                        "direction": "MAXIMIZE", "aggregation": "MEAN"}}
     manifest = _manifest(task, sha)
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
@@ -267,6 +270,81 @@ def test_exploration_rechecks_public_fixture_digest_before_provider_dispatch(tmp
             model="gpt-6-luna", python_binary="python", deadline=ArmDeadline.start(600),
         )
     assert not dispatched
+
+
+def test_exploration_claim_is_durable_and_denies_retry_after_unknown_dispatch(tmp_path, monkeypatch):
+    import base64
+    import io
+    import zipfile
+
+    from bananloop.evaluator_fixture import (
+        EvaluatorFixtureCaseV1, EvaluatorFixtureTierV1, EvaluatorFixtureV1,
+    )
+
+    (checkout, sha, task, manifest, manifest_path, preflight_path,
+     runtime_root, _now) = _files(tmp_path)
+    source_task = tmp_path / "public-source"
+    source_task.mkdir()
+    bundle_io = io.BytesIO()
+    with zipfile.ZipFile(bundle_io, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("evaluate.py", "# public DEV evaluator\n")
+    fixture = EvaluatorFixtureV1(
+        evaluator_bundle_base64=base64.b64encode(bundle_io.getvalue()).decode("ascii"),
+        execution_backend_id="public-evaluator", entrypoint=("python", "{evaluator}/evaluate.py"),
+        tiers=(EvaluatorFixtureTierV1(tier="dev", cases=(EvaluatorFixtureCaseV1(
+            case_id="dev-1", input_base64=base64.b64encode(b"public input").decode("ascii"),
+        ),)),),
+    )
+    fixture_path = runtime_root / "fixture.json"
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    descriptor_path = runtime_root / "public-task.json"
+    descriptor = {
+        "task_id": task["task_id"], "task_sha256": task["task_sha256"],
+        "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": task["public_dev_image_id"],
+        "source_task_root": str(source_task), "fixture_path": str(fixture_path),
+        "fixture_sha256": fixture.content_digest(),
+    }
+    descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
+    preflight = json.loads(preflight_path.read_text(encoding="utf-8"))
+    preflight["runtime_descriptor_sha256"] = hashlib.sha256(descriptor_path.read_bytes()).hexdigest()
+    preflight_path.write_text(json.dumps(preflight), encoding="utf-8")
+    monkeypatch.setattr(runner, "_read_pinned_tracked_instruction",
+                        lambda *args, **kwargs: "Public DEV instruction")
+
+    dispatched = []
+
+    def unknown_dispatch(command, **kwargs):
+        dispatched.append(command)
+        raise subprocess.TimeoutExpired(command, timeout=600)
+
+    monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", unknown_dispatch)
+    exploration_root = tmp_path / "exploration"
+    state_root = tmp_path / "state"
+    arguments = dict(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        expected_manifest_sha256=manifest["manifest_sha256"],
+        candidate_checkout=checkout, runtime_root=runtime_root,
+        task_id=task["task_id"], candidate_source_sha=sha,
+        state_root=state_root, exploration_root=exploration_root,
+        model="gpt-6-luna", python_binary="python", deadline=ArmDeadline.start(600),
+    )
+    with pytest.raises(subprocess.TimeoutExpired):
+        single_full.run_single_full_exploration(**arguments)
+    claim = exploration_root / "exploration-dispatch-claim.json"
+    assert claim.is_file()
+    assert json.loads(claim.read_text(encoding="utf-8"))["state"] == (
+        "CONSUMED_BEFORE_PROVIDER_DISPATCH_NO_REPLAY"
+    )
+    assert len(dispatched) == 1
+
+    # Simulate lost non-authority artifacts after an ambiguous result. The
+    # durable O_EXCL claim remains the replay fence.
+    (exploration_root / "benchmark-public-dev-fixture.json").unlink()
+    (exploration_root / "exploration-command.json").unlink()
+    with pytest.raises(single_full.SingleFullAdmissionError, match="already consumed"):
+        single_full.run_single_full_exploration(**arguments)
+    assert len(dispatched) == 1
 
 
 def test_durable_evidence_writer_never_overwrites_a_claim(tmp_path):

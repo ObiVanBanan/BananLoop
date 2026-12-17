@@ -422,12 +422,7 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
         "manifest_sha256": digest, "task_id": task_id,
         "deadline_epoch": deadline.epoch, "state": "CONSUMED_BEFORE_PROVIDER_DISPATCH_NO_REPLAY",
     }
-    fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o400)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump(claim_payload, stream, sort_keys=True, allow_nan=False)
-        stream.write("\n")
-        stream.flush()
-        os.fsync(stream.fileno())
+    _consume_once(claim, claim_payload)
     request_id = f"single-full-{digest[:16]}-{int(time.time() * 1000)}"
     command = [
         python_binary, "-m", "bananloop.cli", "v2", "explore",
