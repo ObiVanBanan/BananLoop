@@ -90,6 +90,21 @@ def test_harbor_agent_accepts_only_the_instruction_path_for_the_arm(tmp_path):
         visible_path=optimizer_visible_paths("candidate.py"),
         write_path=["candidate.py"], candidate_path="candidate.py",
     )
+    validate_optimizer_visible_config(
+        repo=repo, task_id="sketched-newton-cov-estimator",
+        instruction_sha256=digest, benchmark_time_only=True,
+        single_full_claim_path=None, single_full_claim_token=None,
+        instruction_required=False, visible_path=["candidate.py"],
+        write_path=["candidate.py"], candidate_path="candidate.py",
+    )
+    with pytest.raises(PreparationError, match="single Full always requires"):
+        validate_optimizer_visible_config(
+            repo=repo, task_id="sketched-newton-cov-estimator",
+            instruction_sha256=digest, benchmark_time_only=True,
+            single_full_claim_path=str(claim), single_full_claim_token="a" * 64,
+            instruction_required=False, visible_path=["candidate.py"],
+            write_path=["candidate.py"], candidate_path="candidate.py",
+        )
     alternate = repo / "other-instruction.md"
     alternate.write_bytes(instruction.read_bytes())
     with pytest.raises(PreparationError, match="pinned instruction"):

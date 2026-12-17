@@ -92,15 +92,21 @@ def validate_optimizer_visible_config(*, repo: Path, task_id: str,
                                       benchmark_time_only: bool,
                                       single_full_claim_path: Any,
                                       single_full_claim_token: Any,
+                                      instruction_required: bool = True,
                                       visible_path: Any, write_path: Any,
                                       candidate_path: str) -> None:
     """Apply Harbor's exact path contract using the arm's approved mode."""
-    instruction = optimizer_instruction_path(
-        repo=repo, task_id=task_id, instruction_sha256=instruction_sha256,
-        benchmark_time_only=benchmark_time_only,
-        single_full_claim_path=single_full_claim_path,
-        single_full_claim_token=single_full_claim_token,
-    )
+    if not instruction_required:
+        if single_full_claim_path is not None or single_full_claim_token is not None:
+            raise PreparationError("single Full always requires its approved instruction path")
+        instruction = None
+    else:
+        instruction = optimizer_instruction_path(
+            repo=repo, task_id=task_id, instruction_sha256=instruction_sha256,
+            benchmark_time_only=benchmark_time_only,
+            single_full_claim_path=single_full_claim_path,
+            single_full_claim_token=single_full_claim_token,
+        )
     expected_visible = ([instruction, candidate_path] if instruction is not None
                         else [candidate_path])
     if visible_path != expected_visible or write_path != [candidate_path]:

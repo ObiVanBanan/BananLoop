@@ -416,6 +416,7 @@ class AREBananLoopOptimizationAgent(BaseAgent):
                 benchmark_time_only=benchmark_time_only,
                 single_full_claim_path=raw.get("single_full_claim_path"),
                 single_full_claim_token=raw.get("single_full_claim_token"),
+                instruction_required=not local_json_fixture,
                 visible_path=raw["visible_path"], write_path=raw["write_path"],
                 candidate_path=expected_candidate,
             )
