@@ -400,6 +400,19 @@ def _verify_carps_cleanup(*, docker_binary: str = "docker",
         time.sleep(min(0.25, remaining))
 
 
+def _cleanup_workspace(output_root: Path) -> str:
+    """Remove only the mutable checkout root created beside the arm record."""
+    workspace_root = Path(output_root) / ".workspaces"
+    if workspace_root.is_symlink():
+        return "UNKNOWN"
+    if workspace_root.exists():
+        try:
+            shutil.rmtree(workspace_root)
+        except OSError:
+            return "UNKNOWN"
+    return "CLEANED" if not workspace_root.exists() and not workspace_root.is_symlink() else "UNKNOWN"
+
+
 def _worker(payload_path: Path) -> int:
     payload = _read(payload_path, "isolated direct worker payload")
     manifest = _read(Path(payload["manifest_path"]), "manifest")
@@ -590,17 +603,9 @@ def launch_isolated_continuation(*, parent_root: Path, manifest_path: Path,
     if container_cleanup.get("status") != "CLEANED":
         result.update(status="INTERRUPTED_UNKNOWN", usage_unknown=True,
                       cleanup_status="UNKNOWN")
-    mutable_root = arm_root / ".workspaces"
-    workspace_cleanup = "CLEANED"
-    if mutable_root.is_symlink():
-        workspace_cleanup = "UNKNOWN"
-    elif mutable_root.exists():
-        try:
-            shutil.rmtree(mutable_root)
-            if mutable_root.exists() or mutable_root.is_symlink():
-                workspace_cleanup = "UNKNOWN"
-        except OSError:
-            workspace_cleanup = "UNKNOWN"
+    # CodexDirectBackend places its mutable checkout at output_root/.workspaces,
+    # a sibling of arm/, so cleanup must target that exact run-owned directory.
+    workspace_cleanup = _cleanup_workspace(root)
     result["workspace_cleanup"] = workspace_cleanup
     if workspace_cleanup != "CLEANED":
         result.update(status="INTERRUPTED_UNKNOWN", usage_unknown=True)

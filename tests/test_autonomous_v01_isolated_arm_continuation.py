@@ -10,7 +10,7 @@ import pytest
 from benchmarks.autonomous_v01 import runner
 from benchmarks.autonomous_v01.isolated_arm_continuation import (
     AUTHORIZED_ARM_ID, ContinuationError, _atomic_new, bind_fresh_preflight,
-    _consume_global_once, _validate_authorization, verify_stopped_batch,
+    _cleanup_workspace, _consume_global_once, _validate_authorization, verify_stopped_batch,
     _verify_carps_cleanup,
 )
 
@@ -263,3 +263,29 @@ def test_cleanup_timeout_is_unknown_and_does_not_remove_unowned_container(monkey
     assert result["status"] == "UNKNOWN"
     assert result["error"] == "TASK_CONTAINER_CLEANUP_UNPROVEN"
     assert not any(call[1:3] == ["rm", "-f"] for call in calls)
+
+
+def test_workspace_cleanup_targets_backend_workspace_sibling_of_arm(tmp_path):
+    output_root = tmp_path / "isolated-run"
+    arm_root = output_root / "arm"
+    workspaces = output_root / ".workspaces"
+    workspaces.mkdir(parents=True)
+    arm_root.mkdir()
+    (workspaces / AUTHORIZED_ARM_ID).mkdir()
+    # This similarly named arm-local path is not where CodexDirectBackend writes.
+    (arm_root / ".workspaces").mkdir()
+
+    assert _cleanup_workspace(output_root) == "CLEANED"
+    assert not workspaces.exists()
+    assert (arm_root / ".workspaces").is_dir()
+
+
+def test_workspace_cleanup_fails_closed_on_symlink(tmp_path):
+    output_root = tmp_path / "isolated-run"
+    output_root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (output_root / ".workspaces").symlink_to(outside, target_is_directory=True)
+
+    assert _cleanup_workspace(output_root) == "UNKNOWN"
+    assert outside.is_dir()

@@ -1,0 +1,169 @@
+{
+  "card_state": {
+    "BL-043": "В работе; one isolated third Direct model turn completed, but no DEV score/improved artifact; original batch remains STOPPED_UNKNOWN and no paired score."
+  },
+  "chatgpt_consultation": {
+    "exact_error": "Browsers: Error: The browser access host is unavailable",
+    "required": "Orca embedded browser/chat",
+    "status": "unavailable"
+  },
+  "cleanup": {
+    "container_cleanup": {
+      "cleanup_owner": "PINNED_PUBLIC_EVALUATOR_AUTO_RM",
+      "remaining": [],
+      "status": "CLEANED",
+      "verified_at": "2026-12-18T18:53:35.984668+00:00"
+    },
+    "host_quiescence_after_workspace_removal": {
+      "checked_at": "2026-12-18T18:57:12.570755+00:00",
+      "docker_containers": [],
+      "docker_query": [
+        "docker",
+        "ps",
+        "-a",
+        "--filter",
+        "name=^/bananloop-carps-dev-"
+      ],
+      "process_matches": [],
+      "status": "QUIESCENT"
+    },
+    "initial_run_receipt_cleanup_field": "misreported CLEANED due implementation path bug; original receipt preserved unchanged; workspace subsequently removed only after process-group absence and host/docker quiescence proven",
+    "supplemental_cleanup_correction": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/workspace-cleanup-correction.json",
+    "worker_creator_quiescence": "PROVEN",
+    "worker_process_group_absent": true,
+    "workspace_removed": true
+  },
+  "confirmed_runner_defect_and_fix": {
+    "defect": "run cleanup targeted arm/.workspaces, but runner creates output_root/.workspaces; so result reported cleanup CLEANED while mutable checkout remained.",
+    "fix": "cleanup now targets only output_root/.workspaces, fails closed on symlink/removal error.",
+    "post_fix_result": "24 passed; ruff all checks passed; git diff --check passed",
+    "tests": [
+      "test_workspace_cleanup_targets_backend_workspace_sibling_of_arm",
+      "test_workspace_cleanup_fails_closed_on_symlink"
+    ]
+  },
+  "decision": "one separate, one-use isolated third-arm run was executed; original STOPPED_UNKNOWN series remains unchanged and unscored",
+  "evidence_sha256": {
+    "admission.json": "b048b7490f8feaeac448c4d36884769b407f74253fdcd2fd8545f84c748a4a91",
+    "arm/codex-events.jsonl": "907f26b29d43850c881b669558736ef92c8d176b7e7a838e766fde10eb8d799b",
+    "arm/codex-last-message.txt": "d4c07169cafc6590f787de869ccb47028e6ff0801b8416df1e3de4ecbdcfa0e5",
+    "arm/codex-stderr.log": "18bb64a8388f492c4638fe8f387229b501668a762abf30c28b986e0ce4d569de",
+    "arm/final-artifacts/select_subset.py": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+    "arm/started.json": "96d5b5679f26f4fe53099a77ca65f668ccb8c5579a4e5e60fccca8f20152ff60",
+    "arm/usage.sqlite3": "92039a62947cfbbb42c701165950edcaf5f2f651a1edddbe634033dd4ae0910b",
+    "arm/worker-result.json": "bce2fed72f48564fcadd59fb4d69629766858d4923049c78139c52bf5fdcc12e",
+    "authorization.json": "7aa02465a2129230e283264111d0eb7fc02a2c1bd295ff05ee57bb2f3a7f7a0f",
+    "consumed.json": "9c98e058d0050b19515fcee6e893f7062b1f9e03bd932fd49b55ae1a44e15fad",
+    "manifest.json": "28184833507e7b50fcf775fa145ce52d92cd12afbcd4f560e154af127aeb8334",
+    "preflight-bound.json": "526b8a39e3dff1dc1cb5fa90de00c378694911fe1e912bcfe5265114256d4eac",
+    "preflight.json": "526b8a39e3dff1dc1cb5fa90de00c378694911fe1e912bcfe5265114256d4eac",
+    "result.json": "e84f907ab7d154067209982a3a056b560b539c499c595223f9bb4064aee391d3",
+    "worker.json": "33ff2ef721ee56bf72e8d1c4d30c1436935e685343c9333dc8f03eba74d85cf7",
+    "workspace-cleanup-correction.json": "644f180da9c99bc69c67864fa2180918c65fa55ac6c6be3467fc6c707db40e4a"
+  },
+  "original_series": {
+    "archive_index_sha256": "cce9aed782409b5ceb8b6f29f2e096e2f2c98bdb62e1dc48fe29c8f7a96b52a9",
+    "dispatch_receipt_sha256": "fe6b18eeccd5b9723e7106e0371759b0cb3c0aac609a8dc43f11fcc4b0329b3f",
+    "history_mutated": false,
+    "ordinary_series_resumed": false,
+    "preserved_unknown_result_sha256": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b",
+    "preserved_unknown_status": "INTERRUPTED_UNKNOWN",
+    "preserved_unknown_usage_unknown": true,
+    "results_state_sha256": "65e76dac1cebeaf83b4bd153fad0566f0240d9e9093b770ec8f17581eadd56ca",
+    "status": "STOPPED_UNKNOWN",
+    "target_in_series_state": "NOT_LAUNCHED"
+  },
+  "preflight": {
+    "ai_judge_started": false,
+    "blockers": [],
+    "bound_preflight_sha256": "526b8a39e3dff1dc1cb5fa90de00c378694911fe1e912bcfe5265114256d4eac",
+    "catalogue_sha256": "37c224cbe9aaa251d0f9a18f980a91ae4d2a4836bc1d7efdef8e18a20f46376f",
+    "generated_at": "2026-12-18T18:52:22.957188Z",
+    "harbor_started": false,
+    "live_models_started": false,
+    "status": "READY_NON_RPDI_DIAGNOSTIC"
+  },
+  "recorded_at_utc": "2026-12-18T18:57:00Z",
+  "result": {
+    "artifact_bytes": 384,
+    "artifact_entrypoint": "benchmarks/autoresearchexam/solutions/carps/select_subset.py",
+    "artifact_sha256": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+    "artifact_violations": [],
+    "codex_returncode": 0,
+    "comparability": "not claimed; isolated run was not added to original batch/freeze; no paired score",
+    "final_artifact_status": "CAPTURED",
+    "model_last_message": "I confirmed the starting candidate is a random-subset baseline. Orca’s embedded browser was unavailable (Browsers: Error: The browser access host is unavailable), so I could not complete the required ChatGPT consultation. I haven’t yet implemented or scored a candidate, so there’s no improved deliverable to report.",
+    "model_turns_observed": 1,
+    "paired_score": null,
+    "process_execution_status": "COMPLETED",
+    "public_dev_evaluation_count": 0,
+    "public_dev_score": null,
+    "series_scoring_performed": false
+  },
+  "run": {
+    "arm_id": "carps-star-discrepancy-subset-select--codex_direct",
+    "authorization_is_audit_only": true,
+    "authorization_task_id": "task_3f854eb94861",
+    "candidate_source_sha": "290132b1f871de78d2ee9adc1f58c78b06dca1e0",
+    "deadline_seconds": 3600,
+    "dispatch_id": "ctx_6e7b076306ac",
+    "estimated_spend": "UNKNOWN",
+    "harness_commit": "d8fbfc439359d9f976678041566022674f3540dd",
+    "manifest_sha256": "5f48063f819a70f8ea8139234a8966b37871165b581dc0c0315c70a348065545",
+    "model": "gpt-6-luna",
+    "provider_enforced_spend_cap": "NONE_CONFIRMED",
+    "reasoning": "medium",
+    "root": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/run-01",
+    "status": "COMPLETED",
+    "system": "codex_direct",
+    "task_id": "carps-star-discrepancy-subset-select"
+  },
+  "schema": "bananloop-bl043-isolated-third-arm-evidence-v1",
+  "test_logs": {
+    "diff_check": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/post-cleanup-fix-diff-check.log",
+    "pytest_summary": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/post-cleanup-fix-tests-summary.log",
+    "ruff": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/post-cleanup-fix-ruff.log"
+  },
+  "trace": {
+    "codex_events": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/run-01/arm/codex-events.jsonl",
+    "last_message": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/run-01/arm/codex-last-message.txt",
+    "output_truncated": false,
+    "stderr": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/run-01/arm/codex-stderr.log",
+    "stderr_bytes": 453,
+    "stderr_truncated": false,
+    "stdout_bytes": 105186
+  },
+  "usage": {
+    "provider_billing_amount": "UNKNOWN",
+    "sqlite": {
+      "event_count": 1,
+      "events": [
+        {
+          "model_turns_observed": 1,
+          "usage": {
+            "input_tokens": 154173,
+            "output_tokens": 491
+          },
+          "usage_unknown": false
+        }
+      ]
+    },
+    "summary": {
+      "by_source": {
+        "codex_direct": {
+          "events": 1,
+          "input_tokens": 154173,
+          "model_turns_observed": 1,
+          "output_tokens": 491,
+          "unknown_usage_events": 0
+        }
+      },
+      "input_tokens": 154173,
+      "model_turns_observed": 1,
+      "observed_events": 1,
+      "output_tokens": 491,
+      "unknown_usage_events": 0
+    },
+    "usage_unknown": false
+  }
+}
