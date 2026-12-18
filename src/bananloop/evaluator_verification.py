@@ -1955,10 +1955,18 @@ def _build_protocol_review_material(
                if protocol.execution_backend_id is not None else "")
             + ("This protocol's sole declared tier is DEV. Assess its fitness for a public DEV "
                "diagnostic only; it makes no claim of validation, holdout, or independently "
-               "blinded benchmark evidence. For a single-system protocol, assess the frozen "
-               "baseline/candidate scope without requiring an unrelated Codex artifact. "
-               "If comparative fairness is claimed, require actual evidence for both systems "
-               "and do not infer equivalence from a goal or from shared source alone. "
+               "blinded benchmark evidence. For a single-system optimization protocol, "
+               "fair_comparison means comparing the frozen source baseline with candidate "
+               "snapshots under the same approved protocol, tier manifest, case count, and "
+               "per-case input digests; it does not mean comparing unrelated systems or "
+               "requiring a Codex artifact. Core's integration proof is authoritative for "
+               "whether both baseline and candidate receipts satisfy that identical scope "
+               "and a candidate can pass only when its required checks succeed. Verify those "
+               "guarantees in the supplied Core facts and source before marking "
+               "fair_comparison supported. Do not infer the guarantees from a goal, a "
+               "single-system label, or shared source alone. This check supports only the "
+               "within-campaign baseline/candidate comparison and does not establish a "
+               "paired Codex experiment or general comparative benchmark result. "
                if tuple(tier.tier for tier in protocol.tiers) == ("dev",) else "")
             + "The public_attestations are caller-supplied operator claims, not publisher-authenticated statements. "
             "Core checks any available pinned local task instruction bytes and the claimed task scope against "
@@ -2043,6 +2051,14 @@ def _build_protocol_review_material(
                 "unknown_replay": "UNKNOWN jobs are not automatically retried; only trusted receipt reconciliation can resolve them.",
                 "score_eligibility": "A score is eligible only from a completed typed execution with a verified durable queue result and frozen protocol/tier bindings.",
             },
+            **({"single_system_baseline_candidate_comparison": {
+                "scope": "frozen source snapshot baseline versus candidate snapshots within one system",
+                "baseline_and_candidate_receipts_share_campaign_protocol_approval_and_source": True,
+                "baseline_and_candidate_receipts_share_tier_manifest_case_count_and_evaluator_bundle": True,
+                "integration_compares_case_repetition_input_digests_for_both_receipts": True,
+                "promotion_requires_durable_integration_verifier_pass": True,
+                "does_not_establish_paired_codex_or_independent_benchmark_comparison": True,
+            }} if tuple(tier.tier for tier in protocol.tiers) == ("dev",) else {}),
         },
     }
 

@@ -86,11 +86,15 @@ def test_researcher_protocol_draft_instructions_preserve_private_tier_boundary()
     assert "omit protocol_draft" in INSTRUCTIONS
 
 
-def _review_material_for_source(tmp_path: Path, source: str) -> dict:
+def _review_material_for_source(tmp_path: Path, source: str, *, dev_only: bool = False) -> dict:
     protocol = _protocol().model_copy(update={
         "entrypoint": ("python", "evaluate.py"),
         "execution_backend_id": None,
     })
+    if dev_only:
+        protocol = protocol.model_copy(update={
+            "tiers": (next(tier for tier in protocol.tiers if tier.tier == "dev"),),
+        })
     bundle_path = tmp_path / "bundle.zip"
     with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr("evaluate.py", source)
@@ -137,6 +141,20 @@ def test_protocol_review_keeps_complete_cpu_sized_source_within_explicit_bound(t
 
     assert material["evaluator_source_files"] == [{"path": "evaluate.py", "content": source}]
     assert len(serialized) <= _MAX_VERIFIER_CONTEXT_CHARS
+
+
+def test_single_system_dev_review_defines_baseline_candidate_fair_comparison(tmp_path):
+    material = _review_material_for_source(
+        tmp_path, "def score(candidate, input):\n    return candidate(input)\n", dev_only=True,
+    )
+
+    comparison = material["sandbox_contract"]["single_system_baseline_candidate_comparison"]
+    assert comparison["scope"] == "frozen source snapshot baseline versus candidate snapshots within one system"
+    assert comparison["baseline_and_candidate_receipts_share_tier_manifest_case_count_and_evaluator_bundle"]
+    assert comparison["integration_compares_case_repetition_input_digests_for_both_receipts"]
+    assert comparison["promotion_requires_durable_integration_verifier_pass"]
+    assert comparison["does_not_establish_paired_codex_or_independent_benchmark_comparison"]
+    assert "fair_comparison means comparing the frozen source baseline with candidate snapshots" in material["instructions"]
 
 
 def test_protocol_review_rejects_source_above_explicit_bound_without_truncating(tmp_path):
