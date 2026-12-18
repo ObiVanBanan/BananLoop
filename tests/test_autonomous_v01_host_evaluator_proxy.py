@@ -574,6 +574,10 @@ def test_codex_direct_uses_narrow_host_evaluator_add_dir_and_no_docker_override(
     fake_codex.write_text(
         "#!/usr/bin/env python3\n"
         "import json,os,pathlib,subprocess,sys\n"
+        "prompt=sys.stdin.read()\n"
+        "assert 'Pinned DEV command: python -m benchmarks.autoresearchexam.public_dev_cli score' in prompt\n"
+        "assert 'consultation failure alone does not block this arm' in prompt\n"
+        "assert 'Do not claim a DEV score unless the host evaluator produced a feedback receipt' in prompt\n"
         "args=sys.argv[1:]; repo=pathlib.Path(args[args.index('-C')+1])\n"
         "assert '--sandbox' in args and args[args.index('--sandbox')+1]=='workspace-write'\n"
         "spool=pathlib.Path(args[args.index('--add-dir')+1]); assert spool.is_dir()\n"

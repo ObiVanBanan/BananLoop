@@ -1,0 +1,115 @@
+{
+  "card": {
+    "path": "/home/sonik/Проекты/Obsidian Vault/Проекты/BananLoop-v0.2/Задачи/BL-043 Добавить запуск 24 arms, preflight gate и полный архив.md",
+    "sha256": "db374285e883bc534dc20dec4f08e69a82f80f5009e4ae251f46315dce9eb75e",
+    "status": "В работе · P0"
+  },
+  "chatgpt_consultation": {
+    "assistant_advice_used_as_primary_evidence": false,
+    "channel": "Orca embedded browser using orca-ide CLI",
+    "chat_url": "https://chatgpt.com/c/6b257ab7-adf0-83ed-b277-10c949cbbc94",
+    "final_check_sent_and_response_read": true,
+    "initial_plan_consultation": true
+  },
+  "current_prompt_contract_correction": {
+    "change": "Permit only the project-required Orca ChatGPT consultation without private/hidden data, continue available benchmark work when consultation access fails, use only pinned public DEV command through host evaluator proxy, and prohibit score claims without feedback receipt.",
+    "does_not_establish": "The historical model's internal motive or causal role of CUA failure.",
+    "file": "benchmarks/autonomous_v01/runner.py",
+    "reason": "Reproducible conflict between the prior blanket external-service prohibition in generated Direct prompt and project AGENTS.md Orca consultation requirement."
+  },
+  "direct_run": {
+    "candidate_edit_observed": false,
+    "final_artifact_sha256": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+    "frozen_candidate_sha256": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+    "host_evaluator": {
+      "evaluation_count": 0,
+      "failure_count": 0,
+      "feedback_receipt_bytes": 0,
+      "status": "CLEAN"
+    },
+    "interpretation": {
+      "access": "The CUA browser-host error is proven; the Orca CLI browser-tab fallback was not attempted, so unavailability of every browser route is not proven.",
+      "causal_reason": "UNPROVEN: the final model message attributes the outcome to the consultation error, but no controlled evidence establishes why it chose to stop.",
+      "confirmed": "The agent ended after one turn without editing or invoking the pinned evaluator, following the recorded CUA browser-host error; the evaluator proxy received no request.",
+      "real_docker_scorer": "NOT_TESTED in historical run; offline positive control uses fake scorer callback.",
+      "runner": "No historical evaluator dispatch failure is shown; the request never reached the proxy. The generic noninteractive approval warning has no matching approval event and is not proven causal."
+    },
+    "mcp_calls": [
+      {
+        "apps": [],
+        "browsers": [],
+        "request": "await cua.getState();",
+        "response_error": "Browsers: Error: The browser access host is unavailable",
+        "tool": "cua_repl.js"
+      }
+    ],
+    "meaning": "Codex process exited 0; not a quality or DEV score result",
+    "model_turns": 1,
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/run-01",
+    "pinned_dev_score_command_invocations": 0,
+    "shell_calls": 5,
+    "shell_calls_all_read_only_and_exit_zero": true,
+    "status": "COMPLETED",
+    "usage": {
+      "input_tokens": 154173,
+      "output_tokens": 491,
+      "usage_unknown": false
+    }
+  },
+  "history": {
+    "new_arm_or_score_started": false,
+    "parent_manifest_or_receipts_modified": false,
+    "unknown_receipt_modified": false,
+    "unknown_replayed": false
+  },
+  "offline_checks": {
+    "command": ".venv/bin/python -m pytest -q tests/test_autonomous_v01_host_evaluator_proxy.py",
+    "diff_check_log": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/direct-path-diff-check-20261219-r1.log",
+    "git_diff_check": "passed",
+    "log_sha256": {
+      "diff_check": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ruff": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+      "test": "32faef56d0289369b1ac111e68ee0bb7b2ed1bcf92d3f33b75313bd0556c3e6f"
+    },
+    "result": "21 passed",
+    "ruff": "All checks passed",
+    "ruff_log": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/direct-path-ruff-20261219-r1.log",
+    "test_kind": "fake Codex process exercises actual Direct prompt and host-proxy request/feedback plumbing with a fake scorer; no Docker, model, or public evaluator is called.",
+    "test_log": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/direct-path-tests-20261219-r1.log"
+  },
+  "recorded_at": "2026-12-19",
+  "schema": "bananloop-bl043-direct-tool-choice-review-v1",
+  "scope": "offline source and receipt review; no model, paid arm, or public evaluator calls",
+  "series_reconciliation": {
+    "blocking_facts": [
+      "The first batch admission was consumed and its immutable parent series is STOPPED_UNKNOWN with stop-on-UNKNOWN.",
+      "The supplemental isolated arm is not part of the parent batch or its score and does not clear the prior UNKNOWN.",
+      "BL-045 paired/global-freeze scoring and BL-048 separated-track outcome are not evidenced by this stopped batch; they remain acceptance criteria, while fresh exact manifest, pins, preflight, and admission are prerequisites for any future campaign."
+    ],
+    "host_quiescence": "QUIESCENT",
+    "matching_docker_containers": [],
+    "matching_processes": [],
+    "next_batch_ready": false,
+    "parent_batch_status": "STOPPED_UNKNOWN",
+    "parent_root": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-one-290132b-20261218T1720Z",
+    "preserved_unknown": {
+      "arm_id": "budgeted-imputation-mcar50--codex_direct",
+      "result_sha256": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b",
+      "status": "INTERRUPTED_UNKNOWN",
+      "usage_unknown": true
+    },
+    "scoring_started": false,
+    "target_arm_id": "carps-star-discrepancy-subset-select--codex_direct",
+    "target_status": "NOT_LAUNCHED",
+    "unchanged_parent_hashes": {
+      "archive_index_sha256": "cce9aed782409b5ceb8b6f29f2e096e2f2c98bdb62e1dc48fe29c8f7a96b52a9",
+      "dispatch_receipt_sha256": "fe6b18eeccd5b9723e7106e0371759b0cb3c0aac609a8dc43f11fcc4b0329b3f",
+      "manifest_sha256": "5f48063f819a70f8ea8139234a8966b37871165b581dc0c0315c70a348065545",
+      "series_state_sha256": "65e76dac1cebeaf83b4bd153fad0566f0240d9e9093b770ec8f17581eadd56ca"
+    }
+  },
+  "source_hashes": {
+    "benchmarks/autonomous_v01/runner.py": "99eed75045270e6f718abda5ae5141e2c33089ad6ce8690a88f7765e78597fdc",
+    "tests/test_autonomous_v01_host_evaluator_proxy.py": "8d035d4b055476ef3da09985a9f7adb26b090bc9d5483c054c7f1ea720f9f40e"
+  }
+}
