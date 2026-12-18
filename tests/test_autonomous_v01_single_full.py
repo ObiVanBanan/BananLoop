@@ -29,14 +29,14 @@ def _checkout(tmp_path: Path) -> tuple[Path, str]:
     return checkout, sha
 
 
-def _manifest(task: dict, sha: str) -> dict:
+def _manifest(task: dict, sha: str, *, deadline_seconds: int = 600) -> dict:
     return single_full.build_single_full_manifest(
         task=task, source_sha=sha, model="gpt-6-luna", reasoning="medium",
-        codex_version="codex-cli 0.178.0",
+        codex_version="codex-cli 0.178.0", deadline_seconds=deadline_seconds,
     )
 
 
-def _files(tmp_path: Path):
+def _files(tmp_path: Path, *, deadline_seconds: int = 600):
     checkout, sha = _checkout(tmp_path)
     task = {"task_id": "public-task", "task_sha256": "a" * 64,
             "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
@@ -44,7 +44,7 @@ def _files(tmp_path: Path):
                         "public_output_path": "/app/output/solution.py",
                         "metric_id": "quality", "metric_field": "score",
                         "direction": "MAXIMIZE", "aggregation": "MEAN"}}
-    manifest = _manifest(task, sha)
+    manifest = _manifest(task, sha, deadline_seconds=deadline_seconds)
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     now = datetime.now(timezone.utc)
@@ -81,6 +81,32 @@ def test_manifest_freezes_one_full_dev_task_and_never_direct_or_holdout():
     assert manifest["manifest_sha256"] == runner.canonical_sha(
         {key: value for key, value in manifest.items() if key != "manifest_sha256"}
     )
+
+
+def test_one_hour_single_full_manifest_passes_fresh_gate_and_reserves_full_time(tmp_path):
+    (checkout, sha, task, manifest, manifest_path, preflight_path,
+     _runtime_root, now) = _files(tmp_path, deadline_seconds=3600)
+    assert manifest["tasks"][0]["arms"][0]["deadline_seconds"] == 3600
+    gate = single_full.validate_single_arm_gate(
+        manifest_path=manifest_path, preflight_path=preflight_path,
+        candidate_checkout=checkout, expected_manifest_sha256=manifest["manifest_sha256"],
+        task_id=task["task_id"], candidate_source_sha=sha,
+        arm_id=f"single-{task['task_id']}-bananloop_full", now=lambda: now,
+    )
+    assert gate["status"] == "GATE_PASSED"
+    assert single_full._exploration_stage_seconds(3600, 3599.8) == 600
+    assert single_full._exploration_stage_seconds(3600, 1200) == 600
+    assert single_full._exploration_stage_seconds(3600, 601) == 1
+    with pytest.raises(single_full.SingleFullAdmissionError, match="insufficient campaign time"):
+        single_full._exploration_stage_seconds(3600, 600)
+
+
+def test_single_full_manifest_rejects_unapproved_deadline_budget():
+    task = {"task_id": "public-task", "task_sha256": "a" * 64,
+            "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
+            "adapter": {"adapter_id": "public-v1", "candidate_path": "solution.py"}}
+    with pytest.raises(single_full.SingleFullAdmissionError, match="exactly 600 or 3600"):
+        _manifest(task, "d" * 40, deadline_seconds=3599)
 
 
 def test_authorized_single_full_claim_is_consumed_once(tmp_path, monkeypatch):

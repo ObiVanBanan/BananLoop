@@ -20,7 +20,10 @@ from typing import Any
 
 from . import runner
 from .arm_watchdog import ArmDeadline
-from .single_arm_gate import SINGLE_FULL_DEADLINE_SECONDS, validate_single_arm_gate
+from .single_arm_gate import (
+    SINGLE_FULL_DEADLINE_SECONDS, SUPPORTED_SINGLE_FULL_DEADLINES,
+    validate_single_arm_gate,
+)
 
 
 class SingleFullAdmissionError(ValueError):
@@ -116,8 +119,11 @@ def _consume_once(path: Path, value: dict[str, Any]) -> None:
 
 def build_single_full_manifest(*, task: dict[str, Any], source_sha: str,
                                model: str, reasoning: str,
-                               codex_version: str) -> dict[str, Any]:
-    """Freeze one Full arm, one task, one public DEV scope and a 600s cap."""
+                               codex_version: str,
+                               deadline_seconds: int = SINGLE_FULL_DEADLINE_SECONDS) -> dict[str, Any]:
+    """Freeze one Full arm with an explicit 600- or 3600-second cap."""
+    if type(deadline_seconds) is not int or deadline_seconds not in SUPPORTED_SINGLE_FULL_DEADLINES:
+        raise SingleFullAdmissionError("single Full deadline must be exactly 600 or 3600 seconds")
     if not isinstance(task, dict) or not isinstance(task.get("task_id"), str):
         raise SingleFullAdmissionError("task identity is malformed")
     if (not isinstance(source_sha, str) or len(source_sha) != 40
@@ -136,7 +142,7 @@ def build_single_full_manifest(*, task: dict[str, Any], source_sha: str,
         "task": dict(task),
         "arm_order": ["bananloop_full"],
         "arms": [{"system": "bananloop_full",
-                  "deadline_seconds": SINGLE_FULL_DEADLINE_SECONDS,
+                  "deadline_seconds": deadline_seconds,
                   "usage_policy": "OBSERVE_ONLY"}],
     }
     manifest: dict[str, Any] = {
@@ -158,6 +164,18 @@ def _exploration_goal_guidance(goal: str, task_id: str) -> str:
     if task_id == "sketched-newton-cov-estimator":
         return goal + runner.sketched_newton_timeout_guidance()
     return goal
+
+
+def _exploration_stage_seconds(deadline_budget: int, remaining_seconds: float) -> int:
+    """Reserve part of a one-hour campaign for its separately approved Full."""
+    if type(deadline_budget) is not int or deadline_budget not in SUPPORTED_SINGLE_FULL_DEADLINES:
+        raise SingleFullAdmissionError("unsupported single Full deadline")
+    reserve_for_full = 600 if deadline_budget == 3600 else 0
+    cap = min(SINGLE_FULL_DEADLINE_SECONDS, deadline_budget - 10)
+    seconds = int(min(cap, remaining_seconds - reserve_for_full))
+    if seconds <= 0:
+        raise SingleFullAdmissionError("insufficient campaign time remains for exploration and Full")
+    return seconds
 
 
 def create_single_full_preflight(*, manifest_path: Path,
@@ -292,6 +310,7 @@ def create_single_full_preflight(*, manifest_path: Path,
         "candidate_source_sha": candidate_source_sha,
         "generated_at": generated_at,
         "task_id": task_id,
+        "deadline_seconds": entries[0]["arms"][0]["deadline_seconds"],
         "runtime_descriptor_path": str(descriptor_path.resolve()),
         "runtime_descriptor_sha256": sha256_file(descriptor_path),
         "public_dev_image_id": observed_image_id,
@@ -350,6 +369,10 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
     if not isinstance(entries, list) or len(entries) != 1:
         raise SingleFullAdmissionError("exploration supports exactly one task")
     task = entries[0]["task"]
+    full_arms = entries[0].get("arms", [])
+    deadline_budget = full_arms[0].get("deadline_seconds") if len(full_arms) == 1 else None
+    if type(deadline_budget) is not int or deadline_budget not in SUPPORTED_SINGLE_FULL_DEADLINES:
+        raise SingleFullAdmissionError("exploration manifest has no supported Full deadline")
     if task.get("task_id") != task_id or manifest.get("model") != model:
         raise SingleFullAdmissionError("exploration task/model differs from frozen manifest")
     checkout, runtime = Path(candidate_checkout), Path(runtime_root)
@@ -372,8 +395,8 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
         raise SingleFullAdmissionError(
             "single Full exploration pre-dispatch gate rejected changed or stale pins"
         ) from exc
-    if deadline.remaining() <= 0 or deadline.remaining() > SINGLE_FULL_DEADLINE_SECONDS:
-        raise SingleFullAdmissionError("exploration deadline is expired or exceeds the 600-second grant")
+    if deadline.remaining() <= 0 or deadline.remaining() > deadline_budget:
+        raise SingleFullAdmissionError("exploration deadline is expired or exceeds the manifest grant")
     descriptor_path = runtime / f"{task_id}.json"
     preflight = _read_object(Path(preflight_path), "preflight")
     try:
@@ -424,7 +447,9 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
     del instruction
     candidate_path = task["adapter"]["candidate_path"]
     read_paths = sorted([candidate_path, instruction_path])
-    remaining = max(1, min(SINGLE_FULL_DEADLINE_SECONDS - 10, int(deadline.remaining())))
+    # Keep one hour for the Full phase bounded by the same campaign epoch;
+    # the protocol exploration itself remains a 600-second stage at most.
+    remaining = _exploration_stage_seconds(deadline_budget, deadline.remaining())
     binding = {
         "schema": "bananloop-autonomous-v01-pivot-binding-v1",
         "manifest_sha256": digest,
@@ -643,6 +668,11 @@ def authorize_single_full(*, manifest_path: Path, preflight_path: Path,
         now=(lambda: now) if now is not None else None,
     )
     manifest = _read_object(manifest_path, "manifest")
+    full_arms = next((entry.get("arms", []) for entry in manifest.get("tasks", [])
+                      if entry.get("task", {}).get("task_id") == task_id), [])
+    deadline_budget = full_arms[0].get("deadline_seconds") if len(full_arms) == 1 else None
+    if type(deadline_budget) is not int or deadline_budget not in SUPPORTED_SINGLE_FULL_DEADLINES:
+        raise SingleFullAdmissionError("authorization manifest has no supported Full deadline")
     match = next(entry for entry in manifest["tasks"] if entry["task"]["task_id"] == task_id)
     task = match["task"]
     from .series_protocol_admission import _verify_full_approval
@@ -662,8 +692,8 @@ def authorize_single_full(*, manifest_path: Path, preflight_path: Path,
     if (isinstance(deadline_epoch, bool) or not isinstance(deadline_epoch, (int, float))
             or not math.isfinite(float(deadline_epoch))
             or deadline_epoch <= now_utc.timestamp()
-            or deadline_epoch > now_utc.timestamp() + SINGLE_FULL_DEADLINE_SECONDS + 1):
-        raise SingleFullAdmissionError("single Full authorization requires the original absolute 600-second deadline")
+            or deadline_epoch > now_utc.timestamp() + deadline_budget + 1):
+        raise SingleFullAdmissionError("single Full authorization exceeds the manifest's absolute deadline")
     authority = {key: proof[key] for key in (
         "authority", "campaign_id", "spec_hash", "proposal_digest", "receipt_digest",
         "approval_digest", "child_campaign_id", "child_spec_hash", "protocol_id",
@@ -684,6 +714,7 @@ def authorize_single_full(*, manifest_path: Path, preflight_path: Path,
         "preflight_sha256": sha256_file(preflight_path),
         "candidate_source_sha": candidate_source_sha,
         "task_deadline_epoch": float(deadline_epoch),
+        "deadline_seconds": deadline_budget,
         "gate": gate,
         "protocol_authority": authority,
         "approved_child_continuation": proof["continuation"],
@@ -726,6 +757,13 @@ def launch_authorized_single_full(*, authorization_path: Path,
 
     authorization_path = Path(authorization_path)
     authorization = _read_object(authorization_path, "single Full authorization")
+    manifest = _read_object(Path(manifest_path), "manifest")
+    pair = next((entry for entry in manifest.get("tasks", [])
+                 if entry.get("task", {}).get("task_id") == task_id), None)
+    full_arms = pair.get("arms", []) if isinstance(pair, dict) else []
+    deadline_budget = full_arms[0].get("deadline_seconds") if len(full_arms) == 1 else None
+    if type(deadline_budget) is not int or deadline_budget not in SUPPORTED_SINGLE_FULL_DEADLINES:
+        raise SingleFullAdmissionError("launch manifest has no supported Full deadline")
     digest = authorization.get("authorization_sha256")
     if (authorization.get("schema") != "bananloop-single-full-authorization-v1"
             or authorization.get("scope") != "SINGLE_FULL_DEV"
@@ -736,6 +774,7 @@ def launch_authorized_single_full(*, authorization_path: Path,
             or authorization.get("launcher_arm_id") != launcher_arm_id
             or authorization.get("task_arm_id") != f"{task_id}--bananloop_full"
             or authorization.get("candidate_source_sha") != candidate_source_sha
+            or authorization.get("deadline_seconds") != deadline_budget
             or authorization.get("manifest_file_sha256") != sha256_file(Path(manifest_path))
             or authorization.get("preflight_sha256") != sha256_file(Path(preflight_path))):
         raise SingleFullAdmissionError("single Full authorization identity or pinned files changed")
@@ -760,7 +799,7 @@ def launch_authorized_single_full(*, authorization_path: Path,
             or not math.isfinite(float(original_deadline))
             or deadline.epoch <= datetime.now(timezone.utc).timestamp()
             or deadline.epoch != authorization.get("task_deadline_epoch")
-            or deadline.epoch > time.time() + SINGLE_FULL_DEADLINE_SECONDS + 1
+            or deadline.epoch > time.time() + deadline_budget + 1
             or deadline.epoch > original_deadline):
         raise SingleFullAdmissionError("single Full deadline/repository differs from approved child handoff")
     arm_root = Path(arm_root).absolute()

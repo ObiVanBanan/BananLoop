@@ -53,7 +53,10 @@ def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
     full_arms = [arm for arm in matches[0].get("arms", [])
                  if isinstance(arm, dict) and arm.get("system") == "bananloop_full"]
     single_full = manifest.get("kind") == "SINGLE_FULL_DEV"
-    expected_deadline = (600 if single_full else runner.ARM_SECONDS)
+    expected_deadline = (full_arms[0].get("deadline_seconds") if single_full
+                         and len(full_arms) == 1 else runner.ARM_SECONDS)
+    if single_full and expected_deadline not in {600, runner.ARM_SECONDS}:
+        raise ValueError("single Full arm deadline must be exactly 600 or 3600 seconds")
     if len(full_arms) != 1 or full_arms[0].get("deadline_seconds") != expected_deadline:
         raise ValueError("manifest does not contain exactly one supported Full arm")
     if single_full and (len(entries) != 1 or len(matches[0].get("arms", [])) != 1):

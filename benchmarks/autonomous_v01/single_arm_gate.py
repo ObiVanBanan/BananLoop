@@ -19,6 +19,7 @@ class GateError(ValueError):
 
 
 SINGLE_FULL_DEADLINE_SECONDS = 600
+SUPPORTED_SINGLE_FULL_DEADLINES = frozenset({SINGLE_FULL_DEADLINE_SECONDS, 3600})
 
 
 def _read_object(path: Path, label: str) -> dict[str, Any]:
@@ -81,9 +82,10 @@ def validate_single_arm_gate(
         raise GateError("selected arm is not the manifest Full arm")
     if single_full:
         arms = pair.get("arms")
+        deadline_seconds = arms[0].get("deadline_seconds") if isinstance(arms, list) and arms else None
         if (not isinstance(arms, list) or len(arms) != 1 or arms[0] != full_arms[0]
-                or arms[0].get("deadline_seconds") != SINGLE_FULL_DEADLINE_SECONDS):
-            raise GateError("single Full DEV manifest must contain only one 600-second Full arm")
+                or deadline_seconds not in SUPPORTED_SINGLE_FULL_DEADLINES):
+            raise GateError("single Full DEV manifest must contain one supported 600- or 3600-second Full arm")
         if not isinstance(manifest.get("model"), str) or not manifest["model"]:
             raise GateError("single Full DEV manifest model is missing")
     if manifest.get("candidate_source_sha") != candidate_source_sha:
