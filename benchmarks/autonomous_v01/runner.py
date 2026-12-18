@@ -1497,11 +1497,22 @@ class CodexDirectBackend:
         if (host_evaluator_summary is not None
                 and host_evaluator_summary.get("status") == "UNKNOWN"):
             status = "INTERRUPTED_UNKNOWN"
+        if host_evaluator_summary is None:
+            public_dev_evaluation_status = "NOT_CONFIGURED"
+        elif host_evaluator_summary.get("status") != "CLEAN":
+            public_dev_evaluation_status = "UNKNOWN"
+        elif host_evaluator_summary.get("evaluation_count") == 0:
+            public_dev_evaluation_status = "NOT_EVALUATED"
+        else:
+            public_dev_evaluation_status = "EVALUATED"
         final_artifact = self.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm_root)
         return {"status":status, "returncode":process.returncode,
                 "model_turns_observed":observed["model_turns_observed"],
                 "usage":observed["usage"],
                 "usage_unknown":observed["usage_unknown"],
+                # Process completion and artifact capture are not evidence of
+                # public DEV scoring; expose evaluator state explicitly.
+                "public_dev_evaluation_status": public_dev_evaluation_status,
                 "repo":str(repo), "codex_events":str(log), "codex_stderr":str(stderr),
                 **({"host_evaluator": host_evaluator_summary}
                    if host_evaluator_summary is not None else {}),

@@ -1,0 +1,152 @@
+{
+  "campaign": {
+    "arm_status": "COMPLETED",
+    "candidate_source_sha": "290132b1f871de78d2ee9adc1f58c78b06dca1e0",
+    "codex_returncode": 0,
+    "isolated_arm_id": "carps-star-discrepancy-subset-select--codex_direct",
+    "manifest_sha256": "5f48063f819a70f8ea8139234a8966b37871165b581dc0c0315c70a348065545",
+    "parent_batch_status": "STOPPED_UNKNOWN",
+    "parent_history_unchanged": true,
+    "task_id": "carps-star-discrepancy-subset-select"
+  },
+  "card_state": "BL-043 remains В работе; no DEV score/improved artifact, original batch remains STOPPED_UNKNOWN; no additional paid arm authorized or launched.",
+  "card_update": {
+    "path": "/home/sonik/Проекты/Obsidian Vault/Проекты/BananLoop-v0.2/Задачи/BL-043 Добавить запуск 24 arms, preflight gate и полный архив.md",
+    "reviewed_at": "2026-12-19",
+    "sha256": "7cd8c0c0c32ac1a3a1e21a8bc150b2498e21181524c5568913a65a9d2dd2fdef",
+    "status": "В работе"
+  },
+  "chatgpt_consultation": {
+    "chat_url": "https://chatgpt.com/c/6b257ab7-adf0-83ed-b277-10c949cbbc94",
+    "initial_plan_request_sent": true,
+    "used_orca_cli": true
+  },
+  "checks": {
+    "git_diff_check": "passed",
+    "offline_no_model_or_public_evaluator_run": true,
+    "pytest": "91 passed in 28.11s (runner, host evaluator proxy, isolated continuation, paired scoring)",
+    "ruff": "All checks passed"
+  },
+  "confirmed_runner_cleanup_defect_previously_fixed": {
+    "commit": "30a4fe328bdd36232774df219ff468518d0a6452",
+    "details": "The run receipt had said workspace_cleanup=CLEANED while CodexDirectBackend stored checkout at run/.workspaces and cleanup targeted arm/.workspaces. After proven process-group absence and Docker/host quiescence, the actual run-owned workspace was removed; immutable result receipt was left unchanged. Current source cleans the correct run-owned root and fails closed on symlink/removal error. See workspace-cleanup-correction.json."
+  },
+  "current_source_change": {
+    "field": "public_dev_evaluation_status",
+    "file": "benchmarks/autonomous_v01/runner.py",
+    "historical_receipts_modified": false,
+    "semantics": {
+      "EVALUATED": "proxy CLEAN, one or more evaluation requests",
+      "NOT_CONFIGURED": "no host evaluator proxy",
+      "NOT_EVALUATED": "proxy CLEAN, no score requests",
+      "UNKNOWN": "proxy status not CLEAN"
+    }
+  },
+  "evidence_paths": {
+    "diff_check_log": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/diagnosis-diff-check-20261219.log",
+    "previous_cleanup_correction": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/workspace-cleanup-correction.json",
+    "ruff_log": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/diagnosis-ruff-20261219.log",
+    "run_root": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/run-01",
+    "test_log": "/home/sonik/bananloop-benchmark-env/runs/bl043-third-arm-continuation-20261218/diagnosis-tests-20261219.log"
+  },
+  "evidence_sha256": {
+    "admission.json": "b048b7490f8feaeac448c4d36884769b407f74253fdcd2fd8545f84c748a4a91",
+    "archive/SHA256SUMS.json": "cce9aed782409b5ceb8b6f29f2e096e2f2c98bdb62e1dc48fe29c8f7a96b52a9",
+    "archive/dispatch-receipt.json": "fe6b18eeccd5b9723e7106e0371759b0cb3c0aac609a8dc43f11fcc4b0329b3f",
+    "arm/codex-events.jsonl": "907f26b29d43850c881b669558736ef92c8d176b7e7a838e766fde10eb8d799b",
+    "arm/codex-last-message.txt": "d4c07169cafc6590f787de869ccb47028e6ff0801b8416df1e3de4ecbdcfa0e5",
+    "arm/codex-stderr.log": "18bb64a8388f492c4638fe8f387229b501668a762abf30c28b986e0ce4d569de",
+    "arm/final-artifacts/select_subset.py": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+    "arm/host-evaluator-feedback.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "arm/started.json": "96d5b5679f26f4fe53099a77ca65f668ccb8c5579a4e5e60fccca8f20152ff60",
+    "arm/usage.sqlite3": "92039a62947cfbbb42c701165950edcaf5f2f651a1edddbe634033dd4ae0910b",
+    "arm/worker-result.json": "bce2fed72f48564fcadd59fb4d69629766858d4923049c78139c52bf5fdcc12e",
+    "consumed.json": "9c98e058d0050b19515fcee6e893f7062b1f9e03bd932fd49b55ae1a44e15fad",
+    "manifest.json": "28184833507e7b50fcf775fa145ce52d92cd12afbcd4f560e154af127aeb8334",
+    "result.json": "e84f907ab7d154067209982a3a056b560b539c499c595223f9bb4064aee391d3",
+    "results/series-state.json": "65e76dac1cebeaf83b4bd153fad0566f0240d9e9093b770ec8f17581eadd56ca",
+    "unknown/result.json": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b"
+  },
+  "final_independent_verification": {
+    "archive_index_sha256": "cce9aed782409b5ceb8b6f29f2e096e2f2c98bdb62e1dc48fe29c8f7a96b52a9",
+    "card_hash_matches": true,
+    "diff_check_log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "dispatch_receipt_sha256": "fe6b18eeccd5b9723e7106e0371759b0cb3c0aac609a8dc43f11fcc4b0329b3f",
+    "historical_unknown_sha256": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b",
+    "host_quiescence": "QUIESCENT",
+    "isolated_workspace_removed": true,
+    "parent_batch_still_STOPPED_UNKNOWN": true,
+    "ruff_log_sha256": "82b3e6a6c090a57601d22943bd23fca9218d1031dbe5a7b754092f9a156b4f18",
+    "series_state_sha256": "65e76dac1cebeaf83b4bd153fad0566f0240d9e9093b770ec8f17581eadd56ca",
+    "test_log_sha256": "4c4b00fabe11e61c2d3ce63867458078e4a1f27078d38de975899144d27b6b2e"
+  },
+  "not_done_and_limits": {
+    "candidate_improved": false,
+    "dev_score": null,
+    "extra_evaluator_runs": 0,
+    "extra_model_calls": 0,
+    "historical_unknown_result_sha256": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b",
+    "provider_billing_amount": "UNKNOWN",
+    "provider_enforced_spend_cap": "NONE_CONFIRMED",
+    "quality_success_claim": false,
+    "series_scoring": false,
+    "unknown_replayed": false
+  },
+  "primary_diagnosis": {
+    "access_limit": "cua.getState returned apps=[], browsers=[], errors=[Browsers: Error: The browser access host is unavailable]. Trace shows orca-ide was available for reading CLI skills, but does not show any browser-tab fallback attempt; do not claim all Orca browser paths were proved unavailable.",
+    "approval_warning": "codex-stderr contains a generic warning that human approvals are configured and noninteractive codex exec rejects approval requests. The trace has no approval request/error or failed command, so this warning is not established as causal.",
+    "candidate_baseline_sha256": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+    "captured_final_artifact_sha256": "42dd0273691db3d543538eb520e5e009064865bfbe1adc97c83e1461e5a1fcb1",
+    "classification": "Codex Direct exited normally after one observed model turn, but the trace contains no public DEV score invocation or evaluator request. The host proxy closed CLEAN with zero evaluations, zero failures, and an empty feedback receipt. The agent final message says it did not implement or score a candidate after CUA reported the Orca browser host unavailable. Thus this was an early model-turn termination following a real CUA access error, not a public evaluator failure; COMPLETED records normal process exit, not candidate quality.",
+    "completed_shell_command_count": 5,
+    "cua_calls": [
+      {
+        "arguments": {
+          "code": "await cua.getState();",
+          "title": "Checking Orca browser"
+        },
+        "returned_error": "Browsers: Error: The browser access host is unavailable",
+        "server": "cua_repl",
+        "tool": "js"
+      }
+    ],
+    "feedback_receipt_bytes": 0,
+    "final_artifact_equals_frozen_baseline": true,
+    "host_evaluator_evaluation_count": 0,
+    "host_evaluator_failure": null,
+    "host_evaluator_failure_count": 0,
+    "host_evaluator_status": "CLEAN",
+    "model_final_messages": [
+      "I’ll inspect the repository instructions and evaluator setup, then build and tune the selector against the public DEV feedback. I’ll also follow the required Orca consultation workflow if the installed Orca tools are available.",
+      "I confirmed the starting candidate is a random-subset baseline. Orca’s embedded browser was unavailable (`Browsers: Error: The browser access host is unavailable`), so I could not complete the required ChatGPT consultation.\n\nI haven’t yet implemented or scored a candidate, so there’s no improved deliverable to report."
+    ],
+    "pinned_dev_command": [
+      "python",
+      "-m",
+      "benchmarks.autoresearchexam.public_dev_cli",
+      "score",
+      "--task-id",
+      "carps-star-discrepancy-subset-select",
+      "--candidate",
+      "benchmarks/autoresearchexam/solutions/carps/select_subset.py",
+      "--source-task",
+      "/home/sonik/bananloop-benchmark-env/sources/AutoResearchExam/carps-star-discrepancy-subset-select",
+      "--image",
+      "bananloop-are-carps-public-dev:1.1.0",
+      "--image-id",
+      "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2",
+      "--timeout-seconds",
+      "3600"
+    ],
+    "proxy_request_directory_was_configured": true,
+    "public_dev_score_commands": [],
+    "runner_status_semantics": "The original receipt correctly records normal subprocess exit and separately records evaluation_count=0, but its single COMPLETED label is easy to overread. Current source now adds public_dev_evaluation_status (NOT_EVALUATED/EVALUATED/NOT_CONFIGURED/UNKNOWN) without changing the historical receipt or process status.",
+    "trace_event_count": 27
+  },
+  "recorded_at_utc": "2026-12-18T19:08:44.901056+00:00",
+  "schema": "bananloop-bl043-isolated-third-arm-diagnosis-v1",
+  "source_checksums": {
+    "benchmarks/autonomous_v01/runner.py": "141f805e79fcda06ace12b0b3b4a98332b2c5306060f5584f7e712a0f160a06e",
+    "tests/test_autonomous_v01_host_evaluator_proxy.py": "20f94f063b07a192216679c83d56da4314b8274401e53571bccbadb290e43896"
+  }
+}

@@ -605,9 +605,61 @@ def test_codex_direct_uses_narrow_host_evaluator_add_dir_and_no_docker_override(
     result = backend.run(f"{TASK_ID}--codex_direct", task, arm,
                          time.time() + 20, UsageLedger(tmp_path / "usage.sqlite3"))
     assert result["status"] == "COMPLETED"
+    assert result["public_dev_evaluation_status"] == "EVALUATED"
     assert result["host_evaluator"]["status"] == "CLEAN"
     assert result["host_evaluator"]["evaluation_count"] == 1
     receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
     assert receipt["candidate_sha256"] == hashlib.sha256(b"host-scored-bytes").hexdigest()
     assert {key: receipt[key] for key in TEST_BINDING} == TEST_BINDING
     assert receipt["arm_id"] == f"{TASK_ID}--codex_direct"
+
+
+@POSIX_QUEUE_ONLY
+def test_codex_direct_process_completion_without_dev_request_is_not_evaluation(tmp_path):
+    repo, _candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", CANDIDATE_PATH], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "candidate"], check=True)
+    base_sha = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True,
+    ).strip()
+    instruction = source / "instruction.md"
+    task["instruction_sha256"] = hashlib.sha256(instruction.read_bytes()).hexdigest()
+    runtime["dev_command"] = ["python", *runtime["dev_command"][1:]]
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    (runtime_root / f"{TASK_ID}.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": TASK_ID,
+        "task_sha256": task["task_sha256"], "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": IMAGE_ID, **runtime,
+    }), encoding="utf-8")
+    fake_codex = tmp_path / "fake-codex-no-evaluation"
+    fake_codex.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, pathlib, sys\n"
+        "args=sys.argv[1:]\n"
+        "pathlib.Path(args[args.index('--output-last-message')+1]).write_text("
+        "'No candidate changes made.\\n', encoding='utf-8')\n"
+        "print(json.dumps({'type':'turn.completed','usage':{"
+        "'input_tokens':5,'output_tokens':4}}))\n",
+        encoding="utf-8",
+    )
+    fake_codex.chmod(0o755)
+    backend = CodexDirectBackend(
+        codex_binary=str(fake_codex), model="fake-model", reasoning="medium",
+        task_instruction=instruction, dev_command=runtime["dev_command"],
+        initial_repo=repo, base_sha=base_sha, runtime_root=runtime_root,
+        host_evaluator_binding=TEST_BINDING,
+    )
+
+    result = backend.run(f"{TASK_ID}--codex_direct", task, arm,
+                         time.time() + 20, UsageLedger(tmp_path / "usage.sqlite3"))
+
+    assert result["status"] == "COMPLETED"  # Codex exited normally.
+    assert result["public_dev_evaluation_status"] == "NOT_EVALUATED"
+    assert result["host_evaluator"]["status"] == "CLEAN"
+    assert result["host_evaluator"]["evaluation_count"] == 0
+    assert result["final_artifact"]["status"] == "CAPTURED"
+    assert json.loads((arm / "host-evaluator-feedback.jsonl").read_text() or "[]") == []
