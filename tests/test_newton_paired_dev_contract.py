@@ -3,12 +3,14 @@ import hashlib
 import ast
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+import numpy as np
 from benchmarks.autoresearchexam import public_dev_cli, sketched_newton_runner
 from benchmarks.autoresearchexam.sketched_newton_runner import _BUNDLE_NAMES
 from benchmarks.autoresearchexam.public_devkit import (
@@ -139,7 +141,9 @@ def test_newton_protocol_pins_candidate_failure_and_evaluator_unknown_semantics(
     ))
     assert case["failure_semantics"] == nr.newton_dev.FAILURE_SEMANTICS
     assert case["failure_semantics"]["candidate_exit_codes"] == {
-        "5": "INVALID_ESTIMATE", "8": "CANDIDATE_TIMEOUT", "10": "CANDIDATE_EXCEPTION",
+        "5": "INVALID_ESTIMATE", "7": "NONFINITE_ESTIMATE_ERROR",
+        "8": "CANDIDATE_TIMEOUT", "9": "NO_ESTIMATE",
+        "10": "CANDIDATE_EXCEPTION", "11": "NONFINITE_ESTIMATE_MEASUREMENT",
     }
     assert case["failure_semantics"]["evaluator_failure"] == "UNKNOWN-no-score-no-automatic-retry"
     assert case["failure_semantics"]["unclassified_exit_codes"] == "UNKNOWN-no-score-no-automatic-retry"
@@ -147,8 +151,11 @@ def test_newton_protocol_pins_candidate_failure_and_evaluator_unknown_semantics(
 
 @pytest.mark.parametrize("exit_code, expected", [
     (5, "INVALID_ESTIMATE"),
+    (7, "NONFINITE_ESTIMATE_ERROR"),
+    (9, "NO_ESTIMATE"),
     (10, "CANDIDATE_EXCEPTION"),
     (8, "CANDIDATE_TIMEOUT"),
+    (11, "NONFINITE_ESTIMATE_MEASUREMENT"),
 ])
 def test_newton_scores_only_explicit_candidate_failures_after_verified_cleanup(
     tmp_path, monkeypatch, exit_code, expected,
@@ -198,7 +205,99 @@ def test_embedded_evaluator_turns_candidate_os_exit_into_classified_failure(tmp_
     assert sent == [(False, None)]
 
 
-@pytest.mark.parametrize("exit_code", [2, 6, 7, 9])
+@pytest.mark.parametrize(("target", "weights", "estimate", "child_exit", "expected"), [
+    (float("nan"), [1.0], [[1.0]], 0, 6),
+    (1e308, [1.0], [[-1e308]], 0, 7),
+    (1.0, [1.0, 1.0], [[1e308, 1e308], [1e308, 1e308]], 0, 11),
+    (1.0, [1.0], [[1.0]], 9, 9),
+])
+def test_embedded_evaluator_distinguishes_candidate_errors_from_invalid_public_target(
+    tmp_path, monkeypatch, target, weights, estimate, child_exit, expected,
+):
+    dev = sketched_newton_runner.newton_dev
+    evaluator_ast = ast.parse(dev._EVALUATOR)
+    main = next(node for node in evaluator_ast.body
+                if isinstance(node, ast.FunctionDef) and node.name == "main")
+    instance_path = tmp_path / "instance.json"
+    instance_path.write_text(json.dumps({
+        "d": len(weights), "T": 300_000, "tau": 1,
+        "seed_base": 1,
+    }))
+    xi_path = tmp_path / "xi.npy"
+    np.save(xi_path, np.eye(len(weights)) * target)
+    candidate_path = tmp_path / "candidate.py"
+    candidate_path.write_text("def estimate(stream, config): return None\n")
+
+    class Loader:
+        def exec_module(self, module):
+            module.make_config = lambda *_args: {
+                "d": len(weights), "T": 300_000, "tau": 1,
+                "w": np.asarray(weights, dtype=float),
+            }
+            module.make_stream = lambda *_args: object()
+
+    class FakeUtil:
+        @staticmethod
+        def spec_from_file_location(_name, _path):
+            return SimpleNamespace(loader=Loader())
+
+        @staticmethod
+        def module_from_spec(_spec):
+            return SimpleNamespace()
+
+    class Receiver:
+        def poll(self):
+            return True
+
+        def recv(self):
+            return True, np.asarray(estimate, dtype=float)
+
+        def close(self):
+            pass
+
+    class Sender:
+        def close(self):
+            pass
+
+    class Process:
+        exitcode = child_exit
+
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def start(self):
+            pass
+
+        def join(self, _timeout):
+            pass
+
+        def is_alive(self):
+            return False
+
+    class Context:
+        @staticmethod
+        def Pipe(*_args, **_kwargs):
+            return Receiver(), Sender()
+
+        @staticmethod
+        def Process(*args, **kwargs):
+            return Process(*args, **kwargs)
+
+    namespace = {
+        "ast": ast, "importlib": SimpleNamespace(util=FakeUtil),
+        "json": json, "math": math, "multiprocessing": SimpleNamespace(get_context=lambda _kind: Context),
+        "np": np, "Path": Path, "TASK": tmp_path,
+        "INSTANCE_PATH": instance_path, "XI_PATH": xi_path,
+        "CANDIDATE": candidate_path, "PREFIX": dev.RESULT_PREFIX,
+        "CANDIDATE_TIMEOUT_SECONDS": 90,
+        "run_candidate": lambda *_args: None,
+    }
+    exec(compile(ast.Module(body=[main], type_ignores=[]), "<embedded-newton-main>", "exec"), namespace)
+    with np.errstate(over="ignore", invalid="ignore"):
+        assert namespace["main"]() == expected
+
+
+@pytest.mark.parametrize("exit_code", [2, 6])
 def test_newton_leaves_infrastructure_and_ambiguous_exits_unscored(tmp_path, monkeypatch, exit_code):
     nr = sketched_newton_runner.newton_dev
     task_root = tmp_path / "sketched-newton-cov-estimator"

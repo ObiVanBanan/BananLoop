@@ -41,8 +41,11 @@ RESULT_PREFIX = "BANANLOOP_NEWTON_PUBLIC_DEV="
 IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 CANDIDATE_FAILURE_CODES = {
     5: "INVALID_ESTIMATE",
+    7: "NONFINITE_ESTIMATE_ERROR",
     8: "CANDIDATE_TIMEOUT",
+    9: "NO_ESTIMATE",
     10: "CANDIDATE_EXCEPTION",
+    11: "NONFINITE_ESTIMATE_MEASUREMENT",
 }
 # These are outcomes the public task itself assigns a finite error of 1.0 to
 # (the same as an all-zero estimate). They are distinct from evaluator failures:
@@ -188,6 +191,8 @@ def main():
         receiver.close()
         return 8
     if process.exitcode != 0 or not receiver.poll():
+        # A dispatched candidate run that returns no estimate is task-defined as
+        # a failed run; outer container/cleanup failures remain unclassified.
         receiver.close()
         return 9
     ok, estimate = receiver.recv()
@@ -200,10 +205,14 @@ def main():
     w = np.asarray(config["w"], dtype=np.float64)
     target = float(w @ xi @ w)
     observed = float(w @ estimate @ w)
-    if not math.isfinite(target) or target <= 0.0 or not math.isfinite(observed):
+    if not math.isfinite(target) or target <= 0.0:
         return 6
+    if not math.isfinite(observed):
+        return 11
     error = abs((observed - target) / target)
     if not math.isfinite(error):
+        # The target and observed candidate result were finite; the overflow is
+        # therefore a candidate-derived invalid measurement.
         return 7
     print(PREFIX + json.dumps({"status":"GRADED", "negative_relative_error":-error,
           "relative_error":error, "panel_count":1, "steps":int(instance["T"])},
