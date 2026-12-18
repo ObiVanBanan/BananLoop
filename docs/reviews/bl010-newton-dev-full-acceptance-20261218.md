@@ -4,7 +4,7 @@
 
 BL-010 requires two clean Harbor DEV runs of one pinned task, with terminal report, transition trace, independently recorded DEV score and no remaining child processes, plus a negative-preflight proof that prevents any series launch. Three Full arms exist in separate run directories. Runs 3 and 4 are the comparable pair: both used source `af9e51787a446a47b4315695f4049fc418ce900c`, identical manifest SHA `2b6a075767aab6371fc38c21a25caa963ba9f96bba37b229ed3634610af2e529`, same task/instruction/image/Harbor/Codex pins, separate candidate clones and state roots, and each has a fresh protocol approval.
 
-**Result: substantial acceptance evidence, but strict byte-identical evaluator-bundle pinning is NOT PROVEN.** The two independently approved evaluator archives have different SHA-256 values because their ZIP member timestamps differ. Every archive member content digest and every ZIP attribute other than timestamps matches; both Full reports and independent public DEV scores are real and their Champion score receipts verify against the corresponding SQLite campaign. The deterministic bundle writer is fixed locally and regression-tested, but the previously authorized runs cannot be retroactively rewritten, and no new paid run was started. Keep BL-010 open for review rather than presenting the byte-level pin criterion as passed.
+**Result after the read-only content audit: evaluator behavior/content is functionally equivalent, but the exact runtime pin digests are NOT identical.** Run 3 and run 4 have distinct raw ZIP SHA-256 and exact evaluator fixture/approval digests. A normalized audit of the original archives shows 19 members in the same order, matching uncompressed content SHA-256 and all recorded metadata except each member’s DOS timestamp; rewriting only those timestamps to a fixed value produces identical normalized ZIP bytes (`af3626f9…`); additionally, in-place normalization of all 19 local and 19 central DOS timestamp fields makes every other raw archive byte equal. The outer fixture metadata and public task cases also match, and the Newton runtime freshness check reads member contents (`archive.read(name)`) without consulting ZIP timestamps. The formal approval bindings nevertheless pin distinct raw bundle and fixture digests, so the exact “same pins” claim required for acceptance is not established; keep BL-010 open. No historical receipt changed and no new paid run was started.
 
 ## Comparable Full pair
 
@@ -25,7 +25,13 @@ BL-010 requires two clean Harbor DEV runs of one pinned task, with terminal repo
 | Cleanup / process group | `CLEANED`, creator quiescence proven, process group absent | same |
 | Terminal UNKNOWN / public submission | none / 0 | none / 0 |
 
-Each approval used its own unique campaign and one-use launch claim. The two archives each contain the same 18 named files with matching content hashes, CRCs, sizes and compression; only member timestamps differ (`2026-12-18 11:58:12` vs `2026-12-18 12:11:48`). The runs used separate local checkouts, run/state roots and Harbor project namespaces on the same host; this is not evidence of two independent physical machines. Full ended at the 600-second deadline and recovered the durable Champion; it does not prove that the optimizer naturally completed its research budget.
+Each approval used its own unique campaign and one-use launch claim. The two archives each contain the same 19 named files in the same order, with matching content hashes, CRCs, sizes, compression and all other recorded ZIP metadata; only member timestamps differ (`2026-12-18 11:58:12` vs `2026-12-18 12:11:48`). The runs used separate local checkouts, run/state roots and Harbor project namespaces on the same host; this is not evidence of two independent physical machines. Full ended at the 600-second deadline and recovered the durable Champion; it does not prove that the optimizer naturally completed its research budget.
+
+## Read-only evaluator content audit
+
+The original fixture JSON files differ because the embedded raw ZIP differs; their full SHA-256 and the run-specific runtime descriptor SHA-256 therefore differ too. The run 3/4 runtime descriptor JSON differs only in `fixture_path`, `overlay_path` and `fixture_sha256`; the production receipts consequently differ in descriptor and fixture hashes. The separately approved Full inputs bind different `evaluator_bundle_sha256` and `evaluator_fixture_sha256`, while manifest, task, instruction and public DEV image pins match. The normalized archive digest is posthoc evidence only; it was not the digest used by either historical approval.
+
+This distinguishes functional payload identity from exact pin identity. The archive contents and non-time ZIP metadata support functional equivalence for the recorded Newton ZIP-reading path, but do not retroactively make the original approval digests equal. If acceptance requires exact evaluator pins, next build one deterministic immutable evaluator fixture and use that exact artifact and digest in two fresh, separately approved clean Harbor runs; obtain authorization for any additional paid runs first. Detailed hashes and per-member metadata are in [the posthoc comparison evidence](evidence/bl010-run3-run4-evaluator-content-audit-20261218.json).
 
 ## Third Full
 
@@ -42,6 +48,7 @@ Also corrected the derived run 3 `cleanup.json`: the original wrapper wrote `NOT
 - Run 3: `/home/sonik/bananloop-benchmark-env/runs/single-full-af9e517-20261218-run3/` — `final-report.md`, `full-arm/result.json`, `exploration-result.json`, campaign SQLite and `evidence-index.json`.
 - Run 4: `/home/sonik/bananloop-benchmark-env/runs/single-full-af9e517-20261218-run4/` — same primary evidence set.
 - Run 6: `/home/sonik/bananloop-benchmark-env/runs/single-full-20b5e36-20261218-run6/` — separate later-source Full and evidence index.
+- Read-only run 3/4 evaluator content audit: `docs/reviews/evidence/bl010-run3-run4-evaluator-content-audit-20261218.json`.
 - Focused test output: `/home/sonik/bananloop-benchmark-env/runs/bl010-local-checks-20261218/check-output.log`.
 - Machine-readable pins, receipts, hashes and checks: [BL-010 evidence JSON](evidence/bl010-newton-dev-full-acceptance-20261218.json).
 

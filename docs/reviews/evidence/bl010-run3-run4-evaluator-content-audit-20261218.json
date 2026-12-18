@@ -1,0 +1,596 @@
+{
+  "schema": "bl010-run3-run4-evaluator-content-audit-v1",
+  "generated_at": "2026-12-18",
+  "source_runs": [
+    "/home/sonik/bananloop-benchmark-env/runs/single-full-af9e517-20261218-run3",
+    "/home/sonik/bananloop-benchmark-env/runs/single-full-af9e517-20261218-run4"
+  ],
+  "historical_receipts_modified": false,
+  "new_paid_calls": false,
+  "raw_archives": [
+    {
+      "sha256": "dbcd248a10c10311cd51296bed9fe9875f8c2bd0d33c0f2915da2f07ab8bce1d",
+      "bytes": 46772
+    },
+    {
+      "sha256": "6f175c7cf2768a8ec37854c2c1975eb1e961c7dd661af2bf94d41363f9d4e5f6",
+      "bytes": 46772
+    }
+  ],
+  "raw_archive_byte_equal": false,
+  "normalized_member_inventory": {
+    "entry_count": 19,
+    "same_order": true,
+    "all_member_content_hashes_equal": true,
+    "all_entry_metadata_equal_except_date_time": true,
+    "timestamps_run3": [
+      [
+        2026,
+        12,
+        18,
+        11,
+        58,
+        12
+      ]
+    ],
+    "timestamps_run4": [
+      [
+        2026,
+        12,
+        18,
+        12,
+        11,
+        48
+      ]
+    ],
+    "inventory_sha256": "a723ccdbf22d91b264b36a6b7e420eea12e5a9705bcc3753d4f4f6574559977c",
+    "members": [
+      {
+        "name": "are-public-sketched-newton-backend.json",
+        "content_sha256": "4f09ed73b81216518d732075bb8cb7c4922e303e38ff5ca7ef2205f710563586",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 2050,
+        "compress_size": 1078,
+        "crc32": "7575eca3",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "are_public_mcp_client.py",
+        "content_sha256": "1d5fc1705c2edd21919137d283d140fe24c8864cf0bf7641d85559c8617b3ee8",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 14621,
+        "compress_size": 3784,
+        "crc32": "6730c057",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "dev-instance-0.json",
+        "content_sha256": "7300ccc77bda12ba260acd95c8331a03501bf4716e5e5b1e119c808fb4f9ade6",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 503,
+        "compress_size": 266,
+        "crc32": "161a34fd",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "dev-xi-0.npy",
+        "content_sha256": "a50f6e83bf182f10e3e2d95a546469fd46ba7f54ffca418040f899a8eaf9dd8c",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 3328,
+        "compress_size": 1070,
+        "crc32": "66e4ce8f",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "optimization_runner.py",
+        "content_sha256": "1730000b5bc927d9b8395f26c25a2fceee0ee2ca3b7e7dfd67aa158dc9ea493a",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 28154,
+        "compress_size": 6237,
+        "crc32": "6ff3c26b",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "public-mcp-contract.json",
+        "content_sha256": "f6aba79a9d3ea6ff688a9c46e77c817acc47560b7310579bb48f2b6b2319aab5",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 2326,
+        "compress_size": 919,
+        "crc32": "3163c104",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "public-runner.py",
+        "content_sha256": "537bb3ada2a0846cf62342a4acab31e34f45b87af4171cb59aca4a3b0670fbe9",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 3803,
+        "compress_size": 1560,
+        "crc32": "7fd1397b",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "public_dev_cli.py",
+        "content_sha256": "069f2eff330220c653e52217e007f7ba66f800b7c231e142c9705f4993bed69e",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 10165,
+        "compress_size": 2500,
+        "crc32": "e641728b",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "public_devkit.py",
+        "content_sha256": "8d933e805ff88abc98685681d76ffddb182e80bb6ac55dae6da52eb6cae9c011",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 14393,
+        "compress_size": 3977,
+        "crc32": "9f8b2104",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "public_grader.py",
+        "content_sha256": "5055c81cfbe4cb40f1f27e7a6c0c2fcc3f46c8af01f76c5a7283ff777fd1fc2c",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 30815,
+        "compress_size": 6200,
+        "crc32": "c0931388",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "public_mcp_contract.py",
+        "content_sha256": "3102121d03a6d1f0ec9267ea4cf8d831846f98daae65ffbc9c1a4d5e8c74a119",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 8178,
+        "compress_size": 2250,
+        "crc32": "25a2bbc3",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "public_sketched_newton_dev.py",
+        "content_sha256": "fdc1fb2984c6d6a8aa6e0535d8f193b8ad5a2b2cba77267a8d48e04aa1d7268c",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 15883,
+        "compress_size": 5376,
+        "crc32": "54288ef4",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "sketched_newton_runner.py",
+        "content_sha256": "5bcbd7ff3d3748573c436e30ee38d667e8543bd44d287b9f38042593c382f5af",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 13933,
+        "compress_size": 3801,
+        "crc32": "5e27562f",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "task-Dockerfile",
+        "content_sha256": "3da867f38842c2553f7ab69c67dd169d3d6c0a20c04600df90b87854c50ce243",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 1846,
+        "compress_size": 864,
+        "crc32": "0dbe6add",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "task-dockerignore",
+        "content_sha256": "172c9772dd4171f99e71b3648c2da214e5e24c74d8b8166159cddfca1acb64bb",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 15,
+        "compress_size": 17,
+        "crc32": "fdd2125b",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "task-instruction.md",
+        "content_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 4470,
+        "compress_size": 2124,
+        "crc32": "10d2846e",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "task-requirements.txt",
+        "content_sha256": "cf4d1dc9a101f290fca565d8a6fb4f3ca3f1ada0912c93a81bf37f3fcdf20973",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 27,
+        "compress_size": 26,
+        "crc32": "eba29e91",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "task-selection.json",
+        "content_sha256": "071671c5d6a0bf073fb46e277c71fcea46259d0e48ee49943c4c57a26adf0316",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 7796,
+        "compress_size": 1865,
+        "crc32": "dfcf801c",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "task.toml",
+        "content_sha256": "df9b2bacf143f20d139d8cad8112ce8ee5a3902a679cf6c99b28dd77fffae9f8",
+        "date_time": [
+          2026,
+          12,
+          18,
+          11,
+          58,
+          12
+        ],
+        "compress_type": 8,
+        "create_system": 3,
+        "external_attr": 25165824,
+        "internal_attr": 0,
+        "flag_bits": 0,
+        "file_size": 1296,
+        "compress_size": 630,
+        "crc32": "3483fc01",
+        "extract_version": 20,
+        "create_version": 20,
+        "volume": 0,
+        "extra_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "comment_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ]
+  },
+  "timestamp_normalization": {
+    "normalization": "rewrite each member with date_time=(1980,1,1,0,0,0), preserving names, uncompressed data and recorded metadata",
+    "normalized_archives_equal": true,
+    "normalized_archive_sha256": [
+      "af3626f93a3fbd978b02b5b03d0f01d0b3fdb52b124a479facde9ef230c426b2",
+      "af3626f93a3fbd978b02b5b03d0f01d0b3fdb52b124a479facde9ef230c426b2"
+    ],
+    "normalized_fixture_json_equal": true,
+    "normalized_fixture_sha256": [
+      "cf9cf6644b89c732d96be0c379ca93311c6fb7c0692065e3ff410ca02f681a10",
+      "cf9cf6644b89c732d96be0c379ca93311c6fb7c0692065e3ff410ca02f681a10"
+    ]
+  },
+  "outer_fixture_fields_equal_except_embedded_bundle": true,
+  "runtime_descriptor_diff_fields": [
+    "fixture_path",
+    "fixture_sha256",
+    "overlay_path"
+  ],
+  "runtime_receipt_diff_fields": [
+    "descriptor_sha256",
+    "fixture_sha256"
+  ],
+  "runtime_descriptor_sha256": [
+    "5b099c4c281687e223cbfc7f948054c1af57d852d172de67e5fd610b1578ffd3",
+    "ef996b792619e1b6216672a27aa13da2d81d10bc95cc9c98b33ec39796b129f6"
+  ],
+  "runtime_fixture_file_sha256": [
+    "cce40bb389ed236d01b7e7d14e4b42e6a1a255ee6fb7ed680853d7d9007be797",
+    "6af6a8a09994867e8512ea9b5ec1899dd10ce7468486b7175a07e96f3d29904c"
+  ],
+  "formal_approval_binding": [
+    {
+      "evaluator_bundle_sha256": "dbcd248a10c10311cd51296bed9fe9875f8c2bd0d33c0f2915da2f07ab8bce1d",
+      "evaluator_fixture_sha256": "d21ec7ae1f0f1df6ed6fdae9e663a227a1f5f7a2039235d69917064e33179b11",
+      "manifest_sha256": "2b6a075767aab6371fc38c21a25caa963ba9f96bba37b229ed3634610af2e529",
+      "task_sha256": "df9b2bacf143f20d139d8cad8112ce8ee5a3902a679cf6c99b28dd77fffae9f8",
+      "instruction_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+      "public_dev_image_id": "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8"
+    },
+    {
+      "evaluator_bundle_sha256": "6f175c7cf2768a8ec37854c2c1975eb1e961c7dd661af2bf94d41363f9d4e5f6",
+      "evaluator_fixture_sha256": "43aebc76e8a64f0e315c8c0306ad1d5d08a44158d05ac4c6045891cc1176e02b",
+      "manifest_sha256": "2b6a075767aab6371fc38c21a25caa963ba9f96bba37b229ed3634610af2e529",
+      "task_sha256": "df9b2bacf143f20d139d8cad8112ce8ee5a3902a679cf6c99b28dd77fffae9f8",
+      "instruction_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+      "public_dev_image_id": "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8"
+    }
+  ],
+  "same_exact_bundle_pin": false,
+  "same_exact_fixture_pin": false,
+  "same_manifest_task_instruction_image_pins": true,
+  "runtime_behavior_basis": {
+    "source": "candidate/benchmarks/autonomous_v01/runner.py in both run snapshots",
+    "sha256": "e5f30eb1c0f5bf30cd06da8efdc668c2edb1d6304958fc0d2bdbd99c0248de63",
+    "line": 327,
+    "operation": "Newton runtime freshness validation compares archive.read(name) member bytes with pinned source_path.read_bytes(); this path does not inspect ZIP timestamps."
+  },
+  "decision": "Evaluator member contents and normalized archive/fixture are functionally equivalent, but the original effective bundle and fixture digest pins recorded in approvals differ; the strict identical-runtime-pin claim is therefore not established. Do not edit historical receipts or close the criterion on the strength of normalized bytes alone.",
+  "next_step": "If acceptance requires identical exact evaluator pins, build one deterministic immutable evaluator fixture once, record its bundle and fixture SHA-256, then use that identical artifact in both fresh, separately approved clean Harbor runs; obtain authorization for any additional paid runs first.",
+  "raw_timestamp_only_normalization": {
+    "operation": "In-place normalization of DOS time/date fields only: local ZIP headers (PK\\x03\\x04 offsets 10–13) and central directory headers (PK\\x01\\x02 offsets 12–15); no decompression/recompression or other byte changes.",
+    "local_headers_run3": 19,
+    "central_directory_headers_run3": 19,
+    "local_headers_run4": 19,
+    "central_directory_headers_run4": 19,
+    "all_remaining_raw_bytes_equal": true,
+    "archive_comment_bytes_equal": true,
+    "archive_comment_length_run3": 0,
+    "archive_comment_length_run4": 0
+  }
+}
