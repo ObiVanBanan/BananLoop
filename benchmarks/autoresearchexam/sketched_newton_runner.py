@@ -123,8 +123,9 @@ class AREPublicSketchedNewtonEvaluatorRunner(AREPublicEvaluatorRunner):
             "schema": "autoresearchexam-public-sketched-newton-aggregate-v1",
             "task_id": TASK_ID, "task_version": TASK_VERSION, "tier": tier,
             "candidate_path": CANDIDATE_PATH, "public_output_path": PUBLIC_OUTPUT_PATH,
-                "metric_field": METRIC_FIELD, "metric_direction": METRIC_DIRECTION,
-                "metric_transform": "task_score = -absolute_relative_variance_error",
+            "metric_field": METRIC_FIELD, "metric_direction": METRIC_DIRECTION,
+            "metric_transform": "task_score = -absolute_relative_variance_error",
+            "failure_semantics": newton_dev.FAILURE_SEMANTICS,
             "metric_aggregation": METRIC_AGGREGATION,
             "task_selection_sha256": newton_dev.SELECTION_SHA256,
             "task_sha256": newton_dev.TASK_SHA256,
@@ -196,6 +197,7 @@ class AREPublicSketchedNewtonEvaluatorRunner(AREPublicEvaluatorRunner):
                     "metric_field": METRIC_FIELD, "metric_direction": METRIC_DIRECTION,
                     "metric_aggregation": METRIC_AGGREGATION,
                     "metric_transform": "task_score = -absolute_relative_variance_error",
+                    "failure_semantics": newton_dev.FAILURE_SEMANTICS,
                     "task_selection_sha256": newton_dev.SELECTION_SHA256,
                     "task_sha256": newton_dev.TASK_SHA256,
                     "instruction_sha256": newton_dev.INSTRUCTION_SHA256,
@@ -209,6 +211,7 @@ class AREPublicSketchedNewtonEvaluatorRunner(AREPublicEvaluatorRunner):
                     "public_dev_image_id": self.dev_image_id,
                     "public_dev_scope": {"instance": "dev0", "steps": 300_000, "replications": 1},
                     "validation_metric_semantics": VALIDATION_METRIC_SEMANTICS,
+                    "failure_semantics": newton_dev.FAILURE_SEMANTICS,
                     "aggregate_case_ids": {"dev": DEV_CASE_ID, "validation": VALIDATION_CASE_ID},
                 }
                 if manifest != expected or contract["contract_sha256"] != self.contract_sha256:

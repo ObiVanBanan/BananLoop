@@ -44,6 +44,18 @@ CANDIDATE_FAILURE_CODES = {
     8: "CANDIDATE_TIMEOUT",
     10: "CANDIDATE_EXCEPTION",
 }
+# These are outcomes the public task itself assigns a finite error of 1.0 to
+# (the same as an all-zero estimate). They are distinct from evaluator failures:
+# only the task runner's explicit candidate-result codes are scored, and only
+# after the evaluator/container cleanup receipt proves the dispatched work stopped.
+FAILURE_SEMANTICS = {
+    "candidate_failure": (
+        "public-task-error-1.0; score-task-score-minus-1-after-verified-cleanup"
+    ),
+    "candidate_exit_codes": {str(code): category for code, category in CANDIDATE_FAILURE_CODES.items()},
+    "evaluator_failure": "UNKNOWN-no-score-no-automatic-retry",
+    "unclassified_exit_codes": "UNKNOWN-no-score-no-automatic-retry",
+}
 
 
 class PublicNewtonDevError(RuntimeError):

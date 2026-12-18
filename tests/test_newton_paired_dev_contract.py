@@ -129,6 +129,22 @@ def test_newton_scorer_uses_90_second_candidate_cap_inside_120_second_wall(tmp_p
     assert observed["raise_on_nonzero"] is True
 
 
+def test_newton_protocol_pins_candidate_failure_and_evaluator_unknown_semantics():
+    nr = sketched_newton_runner
+    case = json.loads(nr.AREPublicSketchedNewtonEvaluatorRunner.aggregate_case_input(
+        tier="dev", task_id=nr.TASK_ID, task_version=nr.TASK_VERSION,
+        contract_sha256="f" * 64,
+        dev_image_id=nr.AREPublicSketchedNewtonEvaluatorRunner.default_dev_image_id,
+        dev_cell_count=1,
+    ))
+    assert case["failure_semantics"] == nr.newton_dev.FAILURE_SEMANTICS
+    assert case["failure_semantics"]["candidate_exit_codes"] == {
+        "5": "INVALID_ESTIMATE", "8": "CANDIDATE_TIMEOUT", "10": "CANDIDATE_EXCEPTION",
+    }
+    assert case["failure_semantics"]["evaluator_failure"] == "UNKNOWN-no-score-no-automatic-retry"
+    assert case["failure_semantics"]["unclassified_exit_codes"] == "UNKNOWN-no-score-no-automatic-retry"
+
+
 @pytest.mark.parametrize("exit_code, expected", [
     (5, "INVALID_ESTIMATE"),
     (10, "CANDIDATE_EXCEPTION"),
@@ -182,7 +198,7 @@ def test_embedded_evaluator_turns_candidate_os_exit_into_classified_failure(tmp_
     assert sent == [(False, None)]
 
 
-@pytest.mark.parametrize("exit_code", [2, 9])
+@pytest.mark.parametrize("exit_code", [2, 6, 7, 9])
 def test_newton_leaves_infrastructure_and_ambiguous_exits_unscored(tmp_path, monkeypatch, exit_code):
     nr = sketched_newton_runner.newton_dev
     task_root = tmp_path / "sketched-newton-cov-estimator"
