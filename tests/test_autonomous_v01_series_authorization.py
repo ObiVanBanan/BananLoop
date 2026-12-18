@@ -1486,6 +1486,81 @@ def test_full_dispatcher_uses_manifest_pair_id_at_supervised_gate(prepared, monk
     assert calls == []
 
 
+def test_full_series_dispatch_uses_tracked_commit_instruction_mode(prepared, monkeypatch):
+    """The series child binds its instruction to the candidate commit."""
+    import hashlib
+    from benchmarks.autonomous_v01 import full_arm_launch, production_series, runner, series_protocol_admission
+
+    receipt = _write_receipt(prepared)
+    state_root = prepared["tmp_path"] / "used"
+    continuation = {
+        "repo_path": str(prepared["repo"]),
+        "state_root": str(state_root / "child-state"),
+        "child_campaign_id": "approved-child",
+    }
+    handoff_sha = "a" * 64
+    protocol_arm = {
+        "arm_id": f"{prepared['manifest']['tasks'][0]['task']['task_id']}--bananloop_full",
+        "task_id": prepared["manifest"]["tasks"][0]["task"]["task_id"],
+        "authority": "DURABLE_VERIFIER_APPROVAL",
+        "continuation": continuation,
+        "protocol_id": "public-dev-v1", "protocol_version": 1,
+        "protocol_digest": "b" * 64, "proposal_digest": "c" * 64,
+        "receipt_digest": "d" * 64, "approval_digest": "e" * 64,
+        "evaluator_bundle_sha256": "f" * 64,
+        "evaluator_fixture_sha256": "1" * 64,
+        "source_snapshot_id": prepared["manifest"]["candidate_source_sha"],
+    }
+    handoff = {
+        "handoff_sha256": handoff_sha,
+        "manifest_sha256": prepared["manifest"]["manifest_sha256"],
+        "preflight_sha256": hashlib.sha256(prepared["preflight_path"].read_bytes()).hexdigest(),
+        "arm_bindings": [protocol_arm],
+    }
+    monkeypatch.setattr(series_protocol_admission, "verify_series_protocol_handoff", lambda **_kwargs: handoff)
+    monkeypatch.setattr(series_protocol_admission, "require_supported_full_protocol_continuation", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(production_series, "_validate_launcher_infrastructure", lambda **_kwargs: None)
+    monkeypatch.setattr(runner, "validate_task_runtime_descriptors", lambda *_args: [])
+    task = prepared["manifest"]["tasks"][0]["task"]
+    admitted = {
+        "launch_id": "launch-test", "source_commit": prepared["manifest"]["candidate_source_sha"],
+        "manifest_sha256": prepared["manifest"]["manifest_sha256"],
+        "preflight_sha256": handoff["preflight_sha256"],
+    }
+    monkeypatch.setattr(production_series, "revalidate_consumed_owner_authorization",
+                        lambda **_kwargs: admitted)
+    state_root.mkdir()
+    (state_root / "launch-test.json").write_text(json.dumps(admitted), encoding="utf-8")
+    handoff_dir = state_root / "series-protocol-handoffs"
+    handoff_dir.mkdir()
+    (handoff_dir / f"{handoff_sha}.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-series-protocol-handoff-consumed-v1",
+        "handoff_sha256": handoff_sha,
+        "manifest_sha256": handoff["manifest_sha256"],
+        "batch_index": 1,
+    }), encoding="utf-8")
+    captured = {}
+
+    def fake_launch(**kwargs):
+        captured.update(kwargs["backend_config"]["backend_kwargs"])
+        return {"result": {"status": "COMPLETED"}, "cleanup_status": "CLEANED"}
+
+    monkeypatch.setattr(full_arm_launch, "launch_full_arm", fake_launch)
+    dispatcher = production_series.real_arm_dispatcher(
+        codex_binary="codex", candidate_checkout=prepared["repo"],
+        runtime_root=prepared["runtime"], state_root=state_root,
+        jobs_root=prepared["tmp_path"] / "jobs", harbor_binary=prepared["harbor"],
+        python_binary="python3", model="gpt-6-luna", reasoning="medium",
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+        result_root=prepared["tmp_path"] / "results", archive_root=prepared["tmp_path"] / "archive",
+        batch_index=1, series_protocol_handoff_path=prepared["tmp_path"] / "handoff.json",
+    )
+    dispatcher(task, "bananloop_full", prepared["tmp_path"] / "arm", runner.time.time() + 60,
+               None, prepared["repo"], prepared["manifest_path"], prepared["preflight_path"])
+    assert captured["continuation_instruction_mode"] == "TRACKED_COMMIT"
+
+
 def test_real_dispatcher_rejects_external_descriptor_pin_drift_before_launcher(prepared, monkeypatch):
     from benchmarks.autonomous_v01 import production_series, runner
 

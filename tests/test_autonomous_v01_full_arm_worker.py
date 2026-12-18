@@ -32,6 +32,7 @@ def _inputs(tmp_path):
     }
     continuation["continuation_sha256"] = runner.canonical_sha(continuation)
     config["backend_kwargs"]["series_protocol_continuation"] = continuation
+    (tmp_path / "task-a.json").write_text("{}\n", encoding="utf-8")
     return manifest, task, config
 
 
@@ -52,6 +53,37 @@ def test_runs_fake_backend_and_atomically_persists_usage_and_result(tmp_path, mo
     assert saved == record
     assert record["usage"]["input_tokens"] == 3
     assert record["status"] == "FAKE_COMPLETE"
+
+
+def test_materializes_pinned_review_attestation_only_during_full_backend(tmp_path, monkeypatch):
+    import hashlib
+
+    manifest, task, config = _inputs(tmp_path)
+    attestation = b'{"schema":"public-dev-review-v1"}\n'
+    source = tmp_path / "review-source.json"
+    source.write_bytes(attestation)
+    runtime = tmp_path / f"{task['task_id']}.json"
+    runtime.write_text(json.dumps({
+        "protocol_review_attestation_path": str(source),
+        "protocol_review_attestation_sha256": hashlib.sha256(attestation).hexdigest(),
+    }), encoding="utf-8")
+    target = tmp_path / ".benchmark-protocol-review-attestation.json"
+
+    class FakeBackend:
+        def __init__(self, **_kwargs):
+            pass
+
+        def run(self, *_args):
+            assert target.is_file() and target.read_bytes() == attestation
+            return {"status": "FAKE_COMPLETE", "final_artifact": {"status": "EMPTY", "files": []}}
+
+    monkeypatch.setattr(runner, "BananLoopFullBackend", FakeBackend)
+    result = full_arm_worker.run_full_arm(
+        manifest=manifest, task=task, config=config, arm_id="are-01-bananloop_full",
+        arm_root=tmp_path / "arm", deadline_epoch=runner.time.time() + 60,
+    )
+    assert result["status"] == "FAKE_COMPLETE"
+    assert not target.exists()
 
 
 def test_rejects_task_manifest_mismatch_before_backend_creation(tmp_path, monkeypatch):

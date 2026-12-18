@@ -30,6 +30,49 @@ def _atomic_json(path: Path, value: dict[str, Any]) -> None:
             pass
 
 
+def _materialize_protocol_review_attestation(repo: Path, runtime_descriptor: dict[str, Any]) -> tuple[Path, int, int] | None:
+    """Materialize the pinned review bytes after the outer clean-checkout gate."""
+    attestation = runner._read_protocol_review_attestation(runtime_descriptor)
+    if attestation is None:
+        return None
+    target = repo / ".benchmark-protocol-review-attestation.json"
+    if target.is_symlink():
+        raise ValueError("Full protocol review attestation path is unsafe")
+    if target.exists():
+        if not target.is_file() or target.read_bytes() != attestation:
+            raise ValueError("Full protocol review attestation path collides with different content")
+        return None
+    try:
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except FileExistsError as exc:
+        raise ValueError("Full protocol review attestation path changed during materialization") from exc
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(attestation)
+            stream.flush()
+            os.fsync(stream.fileno())
+            identity = os.fstat(stream.fileno())
+    except BaseException:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        raise
+    return target, identity.st_dev, identity.st_ino
+
+
+def _remove_materialized_protocol_review_attestation(
+        materialized: tuple[Path, int, int] | None) -> None:
+    if materialized is None:
+        return
+    path, device, inode = materialized
+    current = path.lstat()
+    if path.is_symlink() or current.st_dev != device or current.st_ino != inode:
+        raise ValueError("Full protocol review attestation changed before cleanup")
+    path.unlink()
+
+
 def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
                  config: dict[str, Any], arm_id: str, arm_root: Path,
                  deadline_epoch: float) -> dict[str, Any]:
@@ -186,7 +229,19 @@ def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
     usage_path = Path(config.get("usage_path", root / "observed-usage.sqlite3"))
     backend = runner.BananLoopFullBackend(**backend_kwargs)
     ledger = runner.UsageLedger(usage_path)
-    result = backend.run(arm_id, task, root, float(deadline_epoch), ledger)
+    materialized_attestation = None
+    runtime_root = Path(backend_kwargs["runtime_root"]).expanduser()
+    runtime_descriptor_path = runtime_root / f"{task['task_id']}.json"
+    if runtime_descriptor_path.is_symlink() or not runtime_descriptor_path.is_file():
+        raise ValueError("Full worker runtime descriptor is missing or unsafe")
+    runtime_descriptor = runner.read_json(runtime_descriptor_path)
+    materialized_attestation = _materialize_protocol_review_attestation(
+        Path(backend_kwargs["initial_repo"]).expanduser(), runtime_descriptor,
+    )
+    try:
+        result = backend.run(arm_id, task, root, float(deadline_epoch), ledger)
+    finally:
+        _remove_materialized_protocol_review_attestation(materialized_attestation)
     if not isinstance(result, dict) or not isinstance(result.get("status"), str):
         raise ValueError("Full backend returned an invalid result")
     # single_arm consumes worker-result.json as a result object and requires

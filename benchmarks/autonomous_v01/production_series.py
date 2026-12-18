@@ -324,6 +324,10 @@ def real_arm_dispatcher(*, codex_binary: str, candidate_checkout: Path,
             "jobs_root": str(jobs_root / arm_id), "manifest_sha256": _read_manifest(manifest_file)["manifest_sha256"],
             "model": model, "python_binary": python_binary, "harbor_binary": str(harbor_binary),
             "series_protocol_continuation": continuation,
+            # Series continuations bind the instruction to the immutable
+            # candidate commit. The Full worker's default is the legacy
+            # materialized overlay, which is not valid for this binding.
+            "continuation_instruction_mode": "TRACKED_COMMIT",
         }
         kwargs["series_protocol_requirement"] = {
             key: protocol_arm[key] for key in (

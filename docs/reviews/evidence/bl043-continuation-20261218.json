@@ -1,0 +1,579 @@
+{
+  "schema": "bl043-continuation-review-v1",
+  "observed_at_local": "2026-12-18",
+  "repository_head": "290132b1f871de78d2ee9adc1f58c78b06dca1e0",
+  "conclusion": "OPEN_NOT_READY_FOR_PRODUCTION_SERIES",
+  "new_live_or_paid_calls": false,
+  "unknowns_replayed": false,
+  "historical_receipts_modified": false,
+  "current_preflight": {
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-continuation-review-20261218-current-preflight.json",
+    "sha256": "a44f53881cb56645ddd6fc5f9b3a2a7b1aa4a165b3271b153e51da30ae5bd42f",
+    "status": "PREP_BLOCKED",
+    "blockers": [
+      "budgeted-imputation-mcar50: invalid task runtime descriptor: DEV-only overlay files or environment are unsafe",
+      "carps-star-discrepancy-subset-select: invalid task runtime descriptor: DEV-only overlay files or environment are unsafe",
+      "cpu-decoder-graph-executor: invalid task runtime descriptor: DEV-only overlay files or environment are unsafe",
+      "cpu-llm-decode-throughput: invalid task runtime descriptor: DEV-only overlay files or environment are unsafe",
+      "dctabeval-aeac-pooled-cat-statistics: invalid task runtime descriptor: DEV-only overlay files or environment are unsafe",
+      "label-efficient-risk-estimator: invalid task runtime descriptor: DEV-only overlay files or environment are unsafe",
+      "shortest-valid-ci-l2-ece: invalid task runtime descriptor: DEV-only overlay files or environment are unsafe",
+      "sketched-newton-cov-estimator: invalid task runtime descriptor: evaluator fixture bundle runtime sources differ from this checkout; rebuild the fixture",
+      "sopcc-online-chance-constrained-policy: invalid task runtime descriptor: descriptor does not match the frozen catalogue pins"
+    ],
+    "live_models_started": false,
+    "harbor_started": false
+  },
+  "current_offline_fake_dry_run": {
+    "root": "/home/sonik/bananloop-benchmark-env/runs/bl043-offline-dry-290132b-20261218/series",
+    "manifest_sha256": "fd5b442927a9512d9803e83efbc17ae9370c72dadf1313d26e3b58e5cd01d338",
+    "status": "OFFLINE_FAKE_COMPLETE",
+    "arm_count": 24,
+    "arm_states": {
+      "COMPLETED": 24
+    },
+    "model_calls": 0,
+    "harbor_evaluations": 0,
+    "ai_judge_calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "manifest_sha256_file": "a5d6eb22d8e1bf6a28bf75fcc002c4a803448cb40dd797f627fa1a171ef1a839",
+    "summary_sha256": "cbaf5e0ba0375bc4c748831318c873475545c4e6c3c57a3051bb18bae254ef89",
+    "archive_index_sha256": "f885fe06bd18152d8575df6a8b70226175060beec4485990402c6816b71f5c48",
+    "archive_file_count_indexed": 122,
+    "archive_actual_file_count": 122,
+    "archive_missing_or_mismatched": [],
+    "archive_unindexed_extra_files": [],
+    "archive_index_result": "PASS"
+  },
+  "historical_nine_arm_run": {
+    "root": "/home/sonik/bananloop-benchmark-env/runs/bl043-nine-arm-recovery-543cb3d-20261210",
+    "run_receipt_sha256": "6be96b77887fea020e2b348245dd2cf4d599d721a941f4d6409b36f5980345ef",
+    "run_receipt_status": "THREE_BATCHES_TERMINAL_ARCHIVED_NO_GLOBAL_SCORE",
+    "archive_index_sha256": "cdf67eca6317299a1601015cd3375090f2fbb208c739fd0629c3eb0f843d108f",
+    "archive_index_verified": true,
+    "archived_state_counts": {
+      "NOT_LAUNCHED": 15,
+      "PROTOCOL_REJECTED": 2,
+      "COMPLETED": 5,
+      "CHAMPION_RECOVERY_FAILED": 2
+    },
+    "current_mutable_results_state_counts": {
+      "NOT_LAUNCHED": 13,
+      "PROTOCOL_REJECTED": 3,
+      "COMPLETED": 5,
+      "CHAMPION_RECOVERY_FAILED": 2,
+      "INTERRUPTED_UNKNOWN": 1
+    },
+    "archived_vs_mutable_state_differences": {
+      "dctabeval-aeac-pooled-cat-statistics--bananloop_full": {
+        "archived": {
+          "reason": "BATCH_NOT_REQUESTED",
+          "status": "NOT_LAUNCHED"
+        },
+        "mutable_results": {
+          "batch_index": 4,
+          "result_sha256": "5dbfc9163d61c1cc61690d1a017daf5fba21f9f4224479873a4ae1ca0e68b9d9",
+          "status": "PROTOCOL_REJECTED",
+          "usage": {
+            "by_source": {
+              "bananloop_full_exploration": {
+                "events": 1,
+                "input_tokens": 50292,
+                "model_turns_observed": 2,
+                "output_tokens": 1546,
+                "unknown_usage_events": 0
+              }
+            },
+            "input_tokens": 50292,
+            "model_turns_observed": 2,
+            "observed_events": 1,
+            "output_tokens": 1546,
+            "unknown_usage_events": 0
+          },
+          "usage_unknown": false
+        }
+      },
+      "label-efficient-risk-estimator--bananloop_full": {
+        "archived": {
+          "reason": "BATCH_NOT_REQUESTED",
+          "status": "NOT_LAUNCHED"
+        },
+        "mutable_results": {
+          "reason": "INTERRUPTED_UNKNOWN",
+          "status": "NOT_LAUNCHED"
+        }
+      },
+      "label-efficient-risk-estimator--codex_direct": {
+        "archived": {
+          "reason": "BATCH_NOT_REQUESTED",
+          "status": "NOT_LAUNCHED"
+        },
+        "mutable_results": {
+          "batch_index": 4,
+          "result_sha256": "8b8b307c33910228c4d55115bd34760026db528883ea85f9abf04961e204f058",
+          "status": "INTERRUPTED_UNKNOWN",
+          "usage": {
+            "input_tokens": 2616640,
+            "output_tokens": 14929
+          },
+          "usage_unknown": false
+        }
+      }
+    },
+    "no_replay_or_rewrite": true,
+    "preexisting_interrupted_unknowns": {
+      "dispatched_unknown": {
+        "label-efficient-risk-estimator--codex_direct": {
+          "batch_index": 4,
+          "result_sha256": "8b8b307c33910228c4d55115bd34760026db528883ea85f9abf04961e204f058",
+          "status": "INTERRUPTED_UNKNOWN",
+          "usage": {
+            "input_tokens": 2616640,
+            "output_tokens": 14929
+          },
+          "usage_unknown": false
+        }
+      },
+      "not_launched_marked_interrupted": {
+        "label-efficient-risk-estimator--bananloop_full": {
+          "reason": "INTERRUPTED_UNKNOWN",
+          "status": "NOT_LAUNCHED"
+        }
+      }
+    },
+    "unknown_usage_full_arms": [
+      "cpu-decoder-graph-executor--bananloop_full",
+      "cpu-llm-decode-throughput--bananloop_full"
+    ],
+    "unknown_usage_full_arms_were_replayed": false,
+    "mutable_results_state_sha256": "1ef153f3c23713b114cce09cc66a060624e9690aa2dcd5ee66f8e809b6ec3807",
+    "archived_state_sha256": "fa62e30c43d3fe4495f70f5cf1a4d5bb45ef110622393370adde21b3be9f5a87",
+    "archived_index_sha256_file": "cdf67eca6317299a1601015cd3375090f2fbb208c739fd0629c3eb0f843d108f"
+  },
+  "dec17_prepared_series": {
+    "manifest_path": "/home/sonik/bananloop-benchmark-env/runs/bl041-043-series-protocol-5b4717f-20261217/manifest.json",
+    "manifest_sha256": "795129e4d25e2d88f4f9301959ae2c25ad8d284740bc8b3be4fce48f9f6fe8aa",
+    "manifest_canonical_sha256": "547f90806cd50b67c8c0be304b714f2f5528a8f13dd6e57a46aebc15176e6362",
+    "bound_preflight_path": "/home/sonik/bananloop-benchmark-env/runs/bl041-043-series-protocol-5b4717f-20261217/bound-preflight.json",
+    "bound_preflight_sha256": "a9375b14c1ebfc4fc454ead310e431d181ddd9007f0611b7d5eaaef35c2538fa",
+    "bound_preflight_status": "READY_NON_RPDI_DIAGNOSTIC",
+    "launch_authorized": false,
+    "admission_review_path": "/home/sonik/bananloop-benchmark-env/runs/bl041-043-series-protocol-5b4717f-20261217/admission-review.json",
+    "admission_review_sha256": "875990644cccca01ec41fa8d2fb955163ffe49fafebb16c2d9081854e4992681",
+    "admission_review_status": "HOLD_UNSUPPORTED_FULL_APPROVAL_HANDOFF",
+    "no_new_handoff_or_authorization": true,
+    "dec17_manifest_sha256": "795129e4d25e2d88f4f9301959ae2c25ad8d284740bc8b3be4fce48f9f6fe8aa",
+    "dec17_preflight_sha256": "a9375b14c1ebfc4fc454ead310e431d181ddd9007f0611b7d5eaaef35c2538fa",
+    "dec17_admission_sha256": "875990644cccca01ec41fa8d2fb955163ffe49fafebb16c2d9081854e4992681"
+  },
+  "bl010_dependency_evidence": {
+    "pair_report": "/home/sonik/bananloop-benchmark-env/runs/bl010-exact-pins-pair-290132b-20261218/final-report.md",
+    "runs": [
+      {
+        "report": "/home/sonik/bananloop-benchmark-env/runs/bl010-exact-pins-pair-290132b-20261218/run1-clean/final-report.md",
+        "sha256": "ca5b0dc3cba686c69436a5590f8e2e0f39e4b42b90a26e7907ac65fa4f44f29d",
+        "deadline_seconds": 600,
+        "model": "gpt-6-luna",
+        "reasoning": "medium",
+        "score": -0.12109217202855091,
+        "status": "DEADLINE_FINALIZED",
+        "worker_status": "DEADLINE_DRAINING",
+        "cleanup": "CLEANED"
+      },
+      {
+        "report": "/home/sonik/bananloop-benchmark-env/runs/bl010-exact-pins-pair-290132b-20261218/run2/final-report.md",
+        "sha256": "0a3346d4e87d6077e180575c794c2cf1f5a49bafc3df9d4622050622a25ec289",
+        "deadline_seconds": 600,
+        "model": "gpt-6-luna",
+        "reasoning": "medium",
+        "score": -0.11984058275694924,
+        "status": "DEADLINE_FINALIZED",
+        "worker_status": "DEADLINE_DRAINING",
+        "cleanup": "CLEANED"
+      }
+    ]
+  },
+  "targeted_checks": {
+    "command": "PYTHONPATH=src:. .venv/bin/python -m pytest -q -o addopts= tests/test_autonomous_v01_dry_run_cli.py tests/test_autonomous_v01_single_arm_gate.py tests/test_autonomous_v01_paired_scoring.py tests/test_autonomous_v01_series_authorization.py tests/test_autonomous_v01_series_protocol_admission.py",
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-continuation-review-20261218/targeted-tests-clean-checkout.log",
+    "sha256": "6fc5ca5402e28b18ebc7b149a002f17de2e69dc2da819ae555c7c7c65ac206ed",
+    "result": "95 passed, 1 skipped in 20.21s",
+    "run_from": "temporary clean detached worktree at current HEAD; working tree had preexisting documentation changes",
+    "initial_dirty_worktree_attempt": {
+      "result": "31 passed, 65 fixture setup errors",
+      "cause": "trusted runner requires a clean checkout and rejects untracked review evidence in the shared working tree",
+      "disposition": "reran identical suite in a temporary clean detached worktree; 95 passed, 1 skipped"
+    },
+    "git_diff_check": "passed",
+    "additional_runtime_rebuild_tests": {
+      "command": "PYTHONPATH=src:. /home/sonik/bananloop-benchmark-env/harbor-venv/bin/python -m pytest -q tests/test_are_public_fixture_builder.py tests/test_prepare_sopcc_runtime.py tests/test_are_sopcc_fixture.py tests/test_autonomous_v01_bound_preflight.py",
+      "run_from": "temporary clean detached worktree at source SHA 290132b1f871de78d2ee9adc1f58c78b06dca1e0",
+      "result": "16 passed; pytest exit 0"
+    }
+  },
+  "dependency_statuses": {
+    "BL-010": "Готово по исходным критериям; pair report linked above",
+    "BL-016": "pilot blocker outcome recorded; deadline-finalized/worker-draining, not successful natural Full",
+    "BL-040": "Готово",
+    "BL-041": "Готово",
+    "BL-042": "Готово",
+    "BL-045": "Далее · P0; open. Paired comparison/global scoring is post-run; pre-run gates are manifest/scorer/freeze barrier.",
+    "BL-048": "Далее · P1–P2; open. Non-RPDI/OBSERVE_ONLY track separation is pre-run; actual report confirmation is post-run.",
+    "BL-043": "В работе; exact old batch handoff/admission remains HOLD; fresh matching preflight alone does not satisfy expired authorization or missing Full child."
+  },
+  "limitation": "The user explicitly authorized a production series in batches. This offline preparation task did not launch a batch, issue or consume authorization, or replay UNKNOWN. The new isolated runtime is diagnostic only; BL-045 and BL-048 remain open, and the 17 Dec historical manifest remains launch_authorized=false with admission review HOLD_UNSUPPORTED_FULL_APPROVAL_HANDOFF.",
+  "sanitized_runtime_rebuild": {
+    "runtime_root": "/home/sonik/bananloop-benchmark-env/runs/bl043-continuation-review-20261218/safe-task-runtime",
+    "overlay_build_report_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-continuation-review-20261218/safe-overlay-build.json",
+    "overlay_build_report_sha256": "9390bcc63cbf6166a526c493d3e5013c046fc9dc41624b1e181bc3bb425994be",
+    "tasks_rebuilt": 12,
+    "private_grader_context_absent_from_rebuilt_environments": true,
+    "preflight_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-continuation-review-20261218/safe-runtime-preflight.json",
+    "preflight_sha256": "6e176aecf8a69f9502d1ae2f101bf3ecbdcf3c66c6d0d329f50e4ad98286b468",
+    "preflight_status": "PREP_BLOCKED",
+    "remaining_blockers": [
+      "budgeted-imputation-mcar50: invalid task runtime descriptor: evaluator fixture and Harbor configuration use different MCP contracts",
+      "carps-star-discrepancy-subset-select: invalid task runtime descriptor: evaluator fixture and Harbor configuration use different MCP contracts",
+      "cpu-decoder-graph-executor: invalid task runtime descriptor: evaluator fixture and Harbor configuration use different MCP contracts",
+      "cpu-llm-decode-throughput: invalid task runtime descriptor: evaluator fixture and Harbor configuration use different MCP contracts",
+      "dctabeval-aeac-pooled-cat-statistics: invalid task runtime descriptor: evaluator fixture and Harbor configuration use different MCP contracts",
+      "label-efficient-risk-estimator: invalid task runtime descriptor: evaluator fixture and Harbor configuration use different MCP contracts",
+      "shortest-valid-ci-l2-ece: invalid task runtime descriptor: evaluator fixture and Harbor configuration use different MCP contracts",
+      "sketched-newton-cov-estimator: invalid task runtime descriptor: evaluator fixture bundle runtime sources differ from this checkout; rebuild the fixture",
+      "sopcc-online-chance-constrained-policy: invalid task runtime descriptor: descriptor does not match the frozen catalogue pins"
+    ],
+    "live_models_started": false,
+    "harbor_started": false,
+    "original_runtime_descriptors_modified": false,
+    "meaning": "All 12 overlays were regenerated using the existing local-public-dev-only builder into a new isolated runtime root; the follow-up preflight exposed evaluator/Harbor MCP contract drift for seven task fixtures, plus the existing Newton fixture and SOPCC descriptor pin mismatches."
+  },
+  "source_state_after_work": {
+    "source_head": "290132b1f871de78d2ee9adc1f58c78b06dca1e0",
+    "source_files_changed": false,
+    "temporary_test_worktree": "/tmp/bl043-runtime-rebuild-290132b",
+    "temporary_test_worktree_clean": true,
+    "active_series_runner_or_harbor_process": false,
+    "test_file_changed": true,
+    "test_file": "tests/test_autonomous_v01_series_protocol_admission.py",
+    "temporary_test_worktree_removed": true
+  },
+  "final_report_path": "/home/sonik/orca/workspaces/BananLoop/bl041-043-are-luna/docs/reviews/bl043-continuation-review-20261218.md",
+  "final_report_sha256": "0715b30a86956d314e65c9d5ced8a1c62723d350ced777a29184ae4e6ec68369",
+  "isolated_runtime_rebuild": {
+    "runtime_root": "/home/sonik/bananloop-benchmark-env/runs/bl043-runtime-rebuild-290132b-20261218/runtime-final",
+    "runtime_pre_sopcc_root": "/home/sonik/bananloop-benchmark-env/runs/bl043-runtime-rebuild-290132b-20261218/runtime-pre-sopcc",
+    "builder_results_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-runtime-rebuild-290132b-20261218/builder-results.json",
+    "builder_results_sha256": "9efe14805aca160f5451f9a7e8e381d7c17760463d9a93e48bd14f02b62549d2",
+    "sopcc_producer_log": "/home/sonik/bananloop-benchmark-env/runs/bl043-runtime-rebuild-290132b-20261218/sopcc-producer.log",
+    "runtime_production_receipt_sha256": "cf89dd07d56e9436ff59e26e8a8670f0972efb2a63cf11eb3d0189fff74b5510",
+    "source_sha": "290132b1f871de78d2ee9adc1f58c78b06dca1e0",
+    "public_task_source_revision": "23c0d92e11af1dea821f972b5f0a739060958002",
+    "sopcc_image_tag": "bananloop-are-sopcc-public-dev:2026-12-05-retry",
+    "sopcc_image_id": "sha256:05b5860b99eb49e4d40b3d9053e0a5179793d79e9184bfcddf006f9b247f3f4b",
+    "validated_task_count": 12,
+    "strict_embedded_contracts_byte_matched": 9,
+    "mcp_contract_cases_corrected": 7,
+    "newton_bundle_current": true,
+    "sopcc_descriptor_generated_by_pinned_producer": true,
+    "preflight_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-runtime-rebuild-290132b-20261218/fresh-preflight.json",
+    "preflight_sha256": "82c355da66a97f90315e999a722a1bd68ba1b12eaf37cc557283a0932923e968",
+    "preflight_status": "READY_NON_RPDI_DIAGNOSTIC",
+    "preflight_blockers": [],
+    "arms": 24,
+    "call_limit_policy": "OBSERVE_ONLY",
+    "provider_calls": 0,
+    "private_grader_calls": 0,
+    "harbor_started": false,
+    "live_models_started": false,
+    "ai_judge_started": false,
+    "production_series_started": false,
+    "unknowns_replayed": false,
+    "details": "Seven fixtures rebuilt with source-owned task-specific builders and strict normalized contracts; Newton fixture rebuilt; SOPCC fixture/descriptor produced by prepare_sopcc_runtime.produce from exact frozen catalogue, provenance and patched image pins. Output descriptors and fixtures are isolated and do not overwrite source runtime pins."
+  },
+  "series_permission_note": "Prior user permission and the later batch-only constraint are recognized. Primary grant artifact covers one exact batch and has expired; it is not transferable to a changed manifest/source. No additional call, execution or new permission was inferred.",
+  "latest_preflight": {
+    "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-admission-continuation-20261218/bound-preflight-6a.json",
+    "sha256": "dab804b874e1798f365b1460f2f917f73eafe883e023b0ee1315ec8496bf4396",
+    "status": "READY_NON_RPDI_DIAGNOSTIC",
+    "blockers": [],
+    "runtime_root": "/home/sonik/bananloop-benchmark-env/runs/bl041-043-luna-nextbatch-20261216/runtime-build/runtime",
+    "manifest_sha256": "8584248780551ebcf71074d74257cb3afac0979dc1e4b0454a14ce3f56039531",
+    "candidate_source_sha": "6a732329015ca003b179cc1407391bc28456516c",
+    "authorization_current": false,
+    "batch_dispatchable": false
+  },
+  "historical_inputs_reverified": {
+    "run_receipt_sha256": "6be96b77887fea020e2b348245dd2cf4d599d721a941f4d6409b36f5980345ef",
+    "mutable_state_sha256": "1ef153f3c23713b114cce09cc66a060624e9690aa2dcd5ee66f8e809b6ec3807",
+    "archived_state_sha256": "fa62e30c43d3fe4495f70f5cf1a4d5bb45ef110622393370adde21b3be9f5a87",
+    "dec17_manifest_file_sha256": "795129e4d25e2d88f4f9301959ae2c25ad8d284740bc8b3be4fce48f9f6fe8aa",
+    "dec17_preflight_sha256": "a9375b14c1ebfc4fc454ead310e431d181ddd9007f0611b7d5eaaef35c2538fa",
+    "dec17_admission_sha256": "875990644cccca01ec41fa8d2fb955163ffe49fafebb16c2d9081854e4992681",
+    "unchanged": true
+  },
+  "batch_handoff_admission_followup": {
+    "previous_admission_review": {
+      "path": "/home/sonik/bananloop-benchmark-env/runs/bl041-043-series-protocol-5b4717f-20261217/admission-review.json",
+      "sha256": "875990644cccca01ec41fa8d2fb955163ffe49fafebb16c2d9081854e4992681",
+      "status": "HOLD_UNSUPPORTED_FULL_APPROVAL_HANDOFF",
+      "cause": "First batch Full arm has no exact durable APPROVE continuation bound to this manifest/source/task/evaluator; old verifier/child data cannot be rebound.",
+      "decision_point": "before grant consumption, owner prompt, provider/evaluator calls or arm dispatch"
+    },
+    "implementation_review": {
+      "source_module": "benchmarks/autonomous_v01/series_protocol_admission.py",
+      "support_commits": [
+        "4b8d772",
+        "743ce9d",
+        "e7de945"
+      ],
+      "path_present": true,
+      "path": "create_series_protocol_handoff -> verify_series_protocol_handoff -> _verify_full_approval -> require_supported_full_protocol_continuation -> consumed one-batch launcher",
+      "semantics": "Full arms use the exact approved child campaign and inherited deadline; missing/stale/expired/mismatched bindings reject before dispatch. No verified source defect found to fix in the implementation.",
+      "test_added": "tests/test_autonomous_v01_series_protocol_admission.py::test_full_approval_is_carried_through_batch_handoff_before_dispatch",
+      "test_result": "28 passed; pytest exit 0",
+      "test_log_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-admission-continuation-20261218/batch-admission-tests.log",
+      "test_log_sha256": "a4ba55c7ec7daeede2ecfea3dda9a793665ee142066911215af4f033a9e8412a"
+    },
+    "exact_prior_batch_grant": {
+      "grant_path": "/home/sonik/bananloop-benchmark-env/runs/bl041-043-luna-nextbatch-20261216/authorization/chat-grant/authorization.json",
+      "grant_sha256": "880e16d1c17e81a53cf1b16cc743d0cfc4c50522d888f413b81c69a1460efb6f",
+      "owner_receipt_path": "/home/sonik/bananloop-benchmark-env/runs/bl041-043-luna-nextbatch-20261216/authorization/chat-grant/receipt.json",
+      "owner_receipt_sha256": "f00025ceebdc3dac10f78bc77ddaf11840e42c2c924879ccf1eb7b4f387f4038",
+      "scope": "one exact batch 1 only",
+      "authorized_arm_ids": [
+        "carps-star-discrepancy-subset-select--bananloop_full",
+        "carps-star-discrepancy-subset-select--codex_direct",
+        "cpu-decoder-graph-executor--codex_direct"
+      ],
+      "manifest_sha256": "8584248780551ebcf71074d74257cb3afac0979dc1e4b0454a14ce3f56039531",
+      "manifest_file_sha256": "02638ddb6c638b7b0c8e71bdcea6011cbc57d6a17b6557339f7f7fee309c9e7a",
+      "candidate_source_sha": "6a732329015ca003b179cc1407391bc28456516c",
+      "seconds_per_arm": 3600,
+      "usage_policy": "OBSERVE_ONLY",
+      "stop_on_unknown": true,
+      "requires_existing_exact_verifier_approve": true,
+      "receipt_expires_at": "2026-12-18T05:18:35Z",
+      "current_as_of": "2026-12-18T17:10:29Z",
+      "expired": true,
+      "transfer_to_17dec_manifest_permitted": false
+    },
+    "bound_preflight_for_prior_manifest": {
+      "path": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-admission-continuation-20261218/bound-preflight-6a.json",
+      "sha256": "dab804b874e1798f365b1460f2f917f73eafe883e023b0ee1315ec8496bf4396",
+      "status": "READY_NON_RPDI_DIAGNOSTIC",
+      "blockers": [],
+      "manifest_sha256": "8584248780551ebcf71074d74257cb3afac0979dc1e4b0454a14ce3f56039531",
+      "candidate_source_sha": "6a732329015ca003b179cc1407391bc28456516c",
+      "generated_at": "2026-12-18T17:08:36.188705Z",
+      "live_models_started": false,
+      "harbor_started": false,
+      "ai_judge_started": false,
+      "limitation": "offline preflight only; the user grant has expired and the exact Full approval continuation is still absent"
+    },
+    "execution_outcome": {
+      "batch_prepared_for_dispatch": false,
+      "reason": "expired exact batch owner receipt plus missing exact Full approval continuation; no safe way to create or transfer either without unapproved model calls or altered bindings",
+      "provider_calls": 0,
+      "researcher_calls": 0,
+      "verifier_calls": 0,
+      "harbor_evaluations": 0,
+      "arms_started": 0,
+      "state_results_archive_roots_written": false,
+      "unknowns_replayed": false,
+      "historical_receipts_modified": false
+    }
+  },
+  "dependency_cycle_review": {
+    "BL-045": {
+      "status": "open",
+      "before_dispatch": "paired manifest/scorer pins and global freeze/scoring barrier must be valid",
+      "post_run": "actual paired scores, comparison, frozen final artifacts, final archive/global scoring",
+      "cycle_resolved": "post-run score comparison is not a prerequisite for launching first correctly admitted batch"
+    },
+    "BL-048": {
+      "status": "open",
+      "before_dispatch": "preserve non-RPDI diagnostic scope, OBSERVE_ONLY, no RPDI-14/holdout, exact separated logs/state roots",
+      "post_run": "verify actual reports and artifacts remained in the separate track",
+      "cycle_resolved": "the pre-run isolation guards can be verified before dispatch; outcome evidence comes after runs"
+    }
+  },
+  "card_updates": {
+    "BL-043": "remain В работе; no batch dispatch, exact grant expired and exact Full handoff absent",
+    "BL-045": "remain open; pre-run scorer/freeze gate, post-run comparison is not a precondition",
+    "BL-048": "remain open; maintain non-RPDI separation before dispatch, verify actual run separation after completion",
+    "board_availability": "No editable task card in repository; GitHub search returned no BL-043/045 issue; no Drive-backed Space connected. Updated local review/evidence instead."
+  },
+  "batch_1_dispatch_and_repair_followup": {
+    "campaign_root": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-one-290132b-20261218T1720Z",
+    "new_evidence_only": true,
+    "historical_receipts_modified": false,
+    "manifest_sha256": "5f48063f819a70f8ea8139234a8966b37871165b581dc0c0315c70a348065545",
+    "candidate_source_sha": "290132b1f871de78d2ee9adc1f58c78b06dca1e0",
+    "preflight": {
+      "status": "READY_NON_RPDI_DIAGNOSTIC",
+      "blockers": [],
+      "sha256": "b2d17d776c02aeb1cf98c03413f1d654c51bbda72902b6d3f34e5a94a64f3f56",
+      "bound_manifest_sha256": "5f48063f819a70f8ea8139234a8966b37871165b581dc0c0315c70a348065545"
+    },
+    "batch_authorization": {
+      "batch_index": 1,
+      "max_arms": 3,
+      "one_use": true,
+      "user_permission": "prior explicit series permission, later limited to batches; this task authorized one batch only",
+      "owner_receipt_sha256": "27c074e9ef80754dbf8e01cad65c0c4fa1ca995bea83355fa055b4e78c88c143",
+      "handoff_sha256": "583c616aa67c9413c233b572c5ddc0d9f838e9a26ddb166dc231ad4b6a0d8899",
+      "status": "consumed once; no later batch launched"
+    },
+    "batch_outcome": {
+      "status": "STOPPED_UNKNOWN",
+      "planned_arms": 3,
+      "dispatched_arms": 2,
+      "terminal_arms": 2,
+      "scoring_started": false,
+      "scores": null,
+      "unlaunched_arms": 22,
+      "remaining_batch1_arm": "carps-star-discrepancy-subset-select--codex_direct"
+    },
+    "arm_outcomes": {
+      "budgeted-imputation-mcar50--bananloop_full": {
+        "status": "FAILED_CONTINUATION_INSTRUCTION_PIN",
+        "classification": "known failure, not UNKNOWN",
+        "provider_calls": 0,
+        "observed_usage_events": 0,
+        "tokens": {
+          "input": 0,
+          "output": 0
+        },
+        "cleanup_status": "CLEANED",
+        "artifact_status": "CAPTURED",
+        "arm_receipt_sha256": "b64b4906b999f750a470982c4ef9b8693150cecd741776ae33f08a804e5961f2",
+        "launch_receipt_sha256": "b9458c2b99720bf57913208386b381ed7fccf9acad8495420f6e594d2d160e67"
+      },
+      "budgeted-imputation-mcar50--codex_direct": {
+        "status": "INTERRUPTED_UNKNOWN",
+        "failure_reason_recorded": "SeriesAdmissionError (exception type only)",
+        "usage_unknown": true,
+        "result_sha256": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b",
+        "started_sha256": "65bf856d079e5ddd529d7b928faac14d5cdfc4a99f8fad7d90762a735654cd91",
+        "trace_available": false,
+        "cleanup_status": "not established by arm receipt; no process matching campaign remained and no related Docker container was listed; UNKNOWN preserved",
+        "replayed": false
+      },
+      "carps-star-discrepancy-subset-select--codex_direct": {
+        "status": "NOT_LAUNCHED"
+      }
+    },
+    "failure_diagnosis": {
+      "Full": {
+        "proven_by": "frozen Full worker-input.json backend_config, pinned full_arm_worker.py and runner.py source",
+        "cause": "production_series.real_arm_dispatcher omitted continuation_instruction_mode=TRACKED_COMMIT; full_arm_worker sets this mode only for SINGLE_FULL_DEV manifests, not ARE series; the tracked approved instruction therefore entered legacy overlay branch and returned FAILED_CONTINUATION_INSTRUCTION_PIN.",
+        "source_file": "benchmarks/autonomous_v01/production_series.py"
+      },
+      "Direct": {
+        "diagnosis": "only SeriesAdmissionError type is persisted; exact message and trace are absent. No precise root cause can be proved from available immutable receipts.",
+        "UNKNOWN_preserved": true
+      }
+    },
+    "fixes": {
+      "tracked_instruction_mode": "series Full backend kwargs now explicitly pass TRACKED_COMMIT",
+      "attestation_overlay": "Full worker stages only digest-verified review bytes after the outer clean-checkout gate and removes only its own file after the supervised backend run; unsafe collisions/symlinks reject.",
+      "historical_pin_unchanged": true
+    },
+    "offline_tests": {
+      "command": "pytest tests/test_autonomous_v01_series_authorization.py tests/test_autonomous_v01_full_arm_worker.py tests/test_autonomous_v01_series_protocol_admission.py tests/test_autonomous_v01_full_arm_launch.py tests/test_autonomous_v01_full_arm_series.py tests/test_autonomous_v01_runner.py",
+      "result": "161 passed, 1 skipped in 46.55s",
+      "pytest_exit": 0,
+      "log_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-one-290132b-20261218T1720Z/offline-repair-tests.log",
+      "log_sha256": "0bdeadbc5c3607ab9ae45cf24a3d569043f60bbb2b89d7f3cce50ecda4a614a1"
+    },
+    "resource_cleanup": {
+      "full_launch": "CLEANED; cleanup receipt reports creator quiescence PROVEN and no containers found",
+      "campaign_processes": "none observed after stop",
+      "related_docker_containers": "none observed",
+      "usage_sqlite_sha256": "2e8143b89c6bd9234b6b67a1e705543d4520d30418961eac5289897c64f0ed0c",
+      "usage_sqlite_events": 0,
+      "note": "global zero usage does not clear direct arm usage_unknown=true",
+      "archive_index_validated_read_only": true
+    },
+    "primary_receipt_hashes": {
+      "batch_dispatch": "fe6b18eeccd5b9723e7106e0371759b0cb3c0aac609a8dc43f11fcc4b0329b3f",
+      "batch_freeze": "ee48bea6b0d9c23de0e870e17ac538b8ac873a3cecfbe0c18cd1b2264be71719",
+      "archive_index": "cce9aed782409b5ceb8b6f29f2e096e2f2c98bdb62e1dc48fe29c8f7a96b52a9"
+    },
+    "card_state": {
+      "BL-043": "remain В работе; Direct exception cause unprovable and third arm has no one-arm continuation admission; UNKNOWN preserved",
+      "BL-045": "remain open; no paired comparison/global score",
+      "BL-048": "remain open; only one incomplete diagnostic batch; no subsequent batch"
+    },
+    "next_step": "Do not relaunch the batch or retry the UNKNOWN. Implement and test a separate one-arm continuation admission bound to immutable prior evidence, or continue with a newly and explicitly authorized batch after checking the review; pair scoring remains unavailable.",
+    "offline_fix_sources": {
+      "production_series_sha256": "920f6f65aa9671cd3cf042c1e6a88ddfdd99a5b99668a7acfd45cd1f92e068a9",
+      "series_authorization_tests_sha256": "83d03a5fa34f5164ebe344b8004dfb50e2c3a0965f335180ea35807a33330c19"
+    },
+    "chatgpt_consultation_final_check": {
+      "browser": "Orca built-in browser",
+      "result": "unavailable",
+      "exact_error": "Browsers: Error: The browser access host is unavailable"
+    },
+    "source_checkout_of_historical_campaign": {
+      "candidate_source_sha": "290132b1f871de78d2ee9adc1f58c78b06dca1e0",
+      "historical_campaign_files_unchanged": true,
+      "source_worktree_repair_applies_to_future_campaigns_only": true
+    },
+    "ci": {
+      "ruff_command": "ruff check .",
+      "ruff_result": "All checks passed",
+      "ruff_exit": 0,
+      "full_ubuntu_pytest": "1872 passed, 3 skipped, 3 failed in 495.49s; failures are three BL-006 wrapper tests because local ignored workspace .codex directory exists and the tests require no project-local Codex config.",
+      "clean_checkout_recheck": "All three affected BL-006 tests passed (3 passed) in clean temporary checkout without .codex.",
+      "full_pytest_log_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-one-290132b-20261218T1720Z/full-ci-pytest.log",
+      "full_pytest_log_sha256": "962a09e4b7339950aa6e74e6f6e0fd63ab04ed39504f1ff5bec85f9ebed6f08f",
+      "bl006_recheck_worktree_removed": true
+    },
+    "direct_unknown_forensic_check": {
+      "primary_files": [
+        "results/budgeted-imputation-mcar50--codex_direct/started.json",
+        "results/budgeted-imputation-mcar50--codex_direct/result.json"
+      ],
+      "direct_started_sha256": "65bf856d079e5ddd529d7b928faac14d5cdfc4a99f8fad7d90762a735654cd91",
+      "direct_result_sha256": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b",
+      "batch_dispatch_sha256": "fe6b18eeccd5b9723e7106e0371759b0cb3c0aac609a8dc43f11fcc4b0329b3f",
+      "series_state_sha256": "65e76dac1cebeaf83b4bd153fad0566f0240d9e9093b770ec8f17581eadd56ca",
+      "arm_directory_contents": [
+        "started.json",
+        "result.json"
+      ],
+      "stderr": "campaign execution.stderr.log exists and is 0 bytes; Direct arm has no stdout/stderr/trace files",
+      "catch_behavior": "run_authorized_batch persists only type(exc).__name__ as failure_reason; original exception message/stack was not persisted",
+      "exact_exception_cause": "not recoverable from persisted primary records; do not infer or rename UNKNOWN",
+      "process_check": "no campaign Codex/runner process found after run; the only grep result was the inspection shell",
+      "docker_check": "no container with Full arm project label bl-23c921db83bbb7c161c1bfdb8e; visible exited containers belong to unrelated older campaigns",
+      "full_cleanup": "CLEANED; creator_quiescence PROVEN per Full launch cleanup receipt",
+      "direct_cleanup": "not proven by arm receipt; no relevant process/container currently visible, but UNKNOWN remains",
+      "global_usage_events": 0,
+      "usage_unknown": true,
+      "replayed": false
+    },
+    "unlaunched_third_arm_gate": {
+      "arm_id": "carps-star-discrepancy-subset-select--codex_direct",
+      "current_status": "NOT_LAUNCHED",
+      "decision": "not dispatched; no supported safe single-arm continuation path exists",
+      "technical_reasons": [
+        "run_authorized_batch enforces exactly the three frozen ordered arm IDs",
+        "the exact series handoff has been consumed once in the state ledger",
+        "the per-manifest/batch launch slot is one-use and the batch-01 attempt root already exists",
+        "initial batch admission requires new result/archive roots; the existing roots cannot be used to create another initial admission",
+        "the recorded authorization sets stop_on_unknown=true"
+      ],
+      "replay_or_bypass": "none",
+      "safe_future_requirement": "Add an explicit one-arm continuation admission that binds the immutable parent batch freeze and both existing arm receipts, asserts the requested arm is exactly NOT_LAUNCHED, excludes the UNKNOWN arm, and writes a separate attempt/usage/cleanup record without mutating batch-01 receipts."
+    },
+    "full_fix_independent_review": {
+      "result": "corrected staging location: Full worker after the clean-checkout launcher gate; TRACKED_COMMIT is passed by the series dispatcher",
+      "source_review": "Full worker input, production_series dispatcher, full_arm_worker, runner continuation checks and full_arm_launch clean-checkout gate reviewed",
+      "regression": "dispatcher passes TRACKED_COMMIT; fake worker backend observes exact attestation bytes during run and file is absent after return",
+      "provider_calls_during_tests": 0
+    }
+  }
+}
