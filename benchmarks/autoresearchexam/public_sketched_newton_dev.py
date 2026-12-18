@@ -56,6 +56,14 @@ FAILURE_SEMANTICS = {
         "public-task-error-1.0; score-task-score-minus-1-after-verified-cleanup"
     ),
     "candidate_exit_codes": {str(code): category for code, category in CANDIDATE_FAILURE_CODES.items()},
+    # Exit 8 is emitted only by the evaluator harness after the dispatched
+    # candidate subprocess exceeds its 90s cap. The enclosing 120s container
+    # wall timeout raises PublicDevkitTimeoutError and is deliberately
+    # re-raised below as an evaluator UNKNOWN, never mapped to candidate code 8.
+    "candidate_timeout": (
+        "inner-candidate-subprocess-only; exit-8; score-1.0-after-verified-cleanup"
+    ),
+    "evaluator_timeout": "outer-container-wall-timeout; UNKNOWN-no-score-no-automatic-retry",
     "evaluator_failure": "UNKNOWN-no-score-no-automatic-retry",
     "unclassified_exit_codes": "UNKNOWN-no-score-no-automatic-retry",
 }

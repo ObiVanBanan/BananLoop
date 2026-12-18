@@ -147,6 +147,12 @@ def test_newton_protocol_pins_candidate_failure_and_evaluator_unknown_semantics(
     }
     assert case["failure_semantics"]["evaluator_failure"] == "UNKNOWN-no-score-no-automatic-retry"
     assert case["failure_semantics"]["unclassified_exit_codes"] == "UNKNOWN-no-score-no-automatic-retry"
+    assert case["failure_semantics"]["candidate_timeout"] == (
+        "inner-candidate-subprocess-only; exit-8; score-1.0-after-verified-cleanup"
+    )
+    assert case["failure_semantics"]["evaluator_timeout"] == (
+        "outer-container-wall-timeout; UNKNOWN-no-score-no-automatic-retry"
+    )
 
 
 @pytest.mark.parametrize("exit_code, expected", [
