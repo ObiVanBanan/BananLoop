@@ -1,10 +1,12 @@
 """The two local Newton adapters forward the same public DEV inputs."""
 import hashlib
 import ast
+import io
 import importlib
 import json
 import math
 import os
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -12,6 +14,7 @@ from unittest.mock import patch
 import pytest
 import numpy as np
 from benchmarks.autoresearchexam import public_dev_cli, sketched_newton_runner
+from benchmarks.autoresearchexam.build_sketched_newton_fixture import _build_bundle
 from benchmarks.autoresearchexam.sketched_newton_runner import _BUNDLE_NAMES
 from benchmarks.autoresearchexam.public_devkit import (
     PublicDevkitNonzeroExitError, PublicDevkitTimeoutError,
@@ -29,6 +32,18 @@ def test_newton_fixture_and_optimizer_context_keep_public_instruction_pinned():
     assert optimizer_visible_paths(sketched_newton_runner.CANDIDATE_PATH) == [
         ".benchmark-task-instruction.md", sketched_newton_runner.CANDIDATE_PATH,
     ]
+
+
+def test_newton_evaluator_bundle_is_byte_reproducible_across_build_times():
+    contents = {"z.py": b"candidate-independent runtime\n", "a.json": b"{\"public\":true}\n"}
+    first = _build_bundle(contents)
+    second = _build_bundle(dict(reversed(list(contents.items()))))
+    assert first == second
+    with zipfile.ZipFile(io.BytesIO(first)) as archive:
+        assert [item.filename for item in archive.infolist()] == ["a.json", "z.py"]
+        assert all(item.date_time == (1980, 1, 1, 0, 0, 0) for item in archive.infolist())
+        assert archive.read("a.json") == contents["a.json"]
+        assert archive.read("z.py") == contents["z.py"]
 
 
 def test_newton_direct_and_full_forward_same_scoring_inputs(tmp_path, monkeypatch):

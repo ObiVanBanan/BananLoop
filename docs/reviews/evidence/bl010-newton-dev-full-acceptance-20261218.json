@@ -1,0 +1,273 @@
+{
+  "chatgpt_orca_error": "Browsers: Error: The browser access host is unavailable",
+  "evaluated_card": "BL-010",
+  "generated_at": "2026-12-18",
+  "historical_receipts_modified": false,
+  "local_checks": {
+    "output_log": "/home/sonik/bananloop-benchmark-env/runs/bl010-local-checks-20261218/check-output.log",
+    "output_log_sha256": "0ab867f36614b594af179ff1fd82dc01e475392d7324fc66604f8c5dc4714948",
+    "pytest_command": [
+      "uv",
+      "run",
+      "pytest",
+      "-v",
+      "tests/test_newton_paired_dev_contract.py",
+      "tests/test_prepare_newton_runtime.py",
+      "tests/test_autonomous_v01_single_arm_gate.py",
+      "tests/test_are_optimization_runner.py",
+      "tests/test_autonomous_v01_series_authorization.py::test_blocked_preflight_can_only_produce_review_request_not_signable_approval",
+      "tests/test_autonomous_v01_series_authorization.py::test_blocked_preflight_stops_operational_series_before_any_launch"
+    ],
+    "pytest_exit_code": 0,
+    "pytest_summary": "============================== 62 passed in 2.58s ==============================",
+    "ruff_command": [
+      "uv",
+      "run",
+      "ruff",
+      "check",
+      "benchmarks/autoresearchexam/build_sketched_newton_fixture.py",
+      "tests/test_newton_paired_dev_contract.py",
+      "tests/test_autonomous_v01_series_authorization.py"
+    ],
+    "ruff_exit_code": 0,
+    "schema": "bl010-local-check-evidence-v1",
+    "source_sha_before_commit": "20b5e36e3d0c154b287ce50c1572d6e57f4ece1c"
+  },
+  "negative_preflight": {
+    "proven_properties": [
+      "blocked preflight raises before dispatch callback",
+      "zero launcher calls",
+      "no launch-consumption receipt",
+      "no result or archive root created"
+    ],
+    "result": "PASS",
+    "test": "test_blocked_preflight_stops_operational_series_before_any_launch",
+    "test_log": "/home/sonik/bananloop-benchmark-env/runs/bl010-local-checks-20261218/check-output.log",
+    "test_log_sha256": "0ab867f36614b594af179ff1fd82dc01e475392d7324fc66604f8c5dc4714948"
+  },
+  "new_paid_runs_started": false,
+  "repeated_pair": {
+    "effective_bundle_member_contents_equal": true,
+    "member_hashes": {
+      "are-public-sketched-newton-backend.json": "4f09ed73b81216518d732075bb8cb7c4922e303e38ff5ca7ef2205f710563586",
+      "are_public_mcp_client.py": "1d5fc1705c2edd21919137d283d140fe24c8864cf0bf7641d85559c8617b3ee8",
+      "dev-instance-0.json": "7300ccc77bda12ba260acd95c8331a03501bf4716e5e5b1e119c808fb4f9ade6",
+      "dev-xi-0.npy": "a50f6e83bf182f10e3e2d95a546469fd46ba7f54ffca418040f899a8eaf9dd8c",
+      "optimization_runner.py": "1730000b5bc927d9b8395f26c25a2fceee0ee2ca3b7e7dfd67aa158dc9ea493a",
+      "public-mcp-contract.json": "f6aba79a9d3ea6ff688a9c46e77c817acc47560b7310579bb48f2b6b2319aab5",
+      "public-runner.py": "537bb3ada2a0846cf62342a4acab31e34f45b87af4171cb59aca4a3b0670fbe9",
+      "public_dev_cli.py": "069f2eff330220c653e52217e007f7ba66f800b7c231e142c9705f4993bed69e",
+      "public_devkit.py": "8d933e805ff88abc98685681d76ffddb182e80bb6ac55dae6da52eb6cae9c011",
+      "public_grader.py": "5055c81cfbe4cb40f1f27e7a6c0c2fcc3f46c8af01f76c5a7283ff777fd1fc2c",
+      "public_mcp_contract.py": "3102121d03a6d1f0ec9267ea4cf8d831846f98daae65ffbc9c1a4d5e8c74a119",
+      "public_sketched_newton_dev.py": "fdc1fb2984c6d6a8aa6e0535d8f193b8ad5a2b2cba77267a8d48e04aa1d7268c",
+      "sketched_newton_runner.py": "5bcbd7ff3d3748573c436e30ee38d667e8543bd44d287b9f38042593c382f5af",
+      "task-Dockerfile": "3da867f38842c2553f7ab69c67dd169d3d6c0a20c04600df90b87854c50ce243",
+      "task-dockerignore": "172c9772dd4171f99e71b3648c2da214e5e24c74d8b8166159cddfca1acb64bb",
+      "task-instruction.md": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+      "task-requirements.txt": "cf4d1dc9a101f290fca565d8a6fb4f3ca3f1ada0912c93a81bf37f3fcdf20973",
+      "task-selection.json": "071671c5d6a0bf073fb46e277c71fcea46259d0e48ee49943c4c57a26adf0316",
+      "task.toml": "df9b2bacf143f20d139d8cad8112ce8ee5a3902a679cf6c99b28dd77fffae9f8"
+    },
+    "runs": [
+      "single-full-af9e517-20261218-run3",
+      "single-full-af9e517-20261218-run4"
+    ],
+    "same_candidate_source_sha": true,
+    "same_effective_bundle_sha256": false,
+    "same_manifest_sha256": true,
+    "same_task_instruction_image_and_tool_pins": true,
+    "strict_byte_exact_pins_conclusion": "NOT_PROVEN: effective evaluator bundle digests differ despite identical archive entry names, contents, compression, CRCs, sizes and attributes; only ZIP member timestamps differ.",
+    "zip_member_metadata_run3_date": [
+      2026,
+      12,
+      18,
+      11,
+      58,
+      12
+    ],
+    "zip_member_metadata_run4_date": [
+      2026,
+      12,
+      18,
+      12,
+      11,
+      48
+    ],
+    "zip_metadata_diff_only_timestamps": true
+  },
+  "runs": [
+    {
+      "campaign_id": "c-6d24c3934959f54966eddf2e8d83bfc9",
+      "candidate_clean": true,
+      "candidate_head": "af9e51787a446a47b4315695f4049fc418ce900c",
+      "champion_snapshot_id": "9152ba7bb094a81f1996386cef0ad531618a33ca",
+      "cleanup_status": "CLEANED",
+      "codex_version": "codex-cli 0.179.0",
+      "creator_quiescence": "PROVEN",
+      "deadline_outcome": "DEADLINE_REACHED",
+      "dev_receipt_count": 5,
+      "directory": "/home/sonik/bananloop-benchmark-env/runs/single-full-af9e517-20261218-run3",
+      "effective_evaluator_bundle_sha256": "dbcd248a10c10311cd51296bed9fe9875f8c2bd0d33c0f2915da2f07ab8bce1d",
+      "evidence": {
+        "cleanup": "02d5a707d78699b745502601ae2a88918bb1cf49db9a0da6cd5155ffdb4dcf60",
+        "dev_receipts_db": "4a7ba85523d0c7db96d42f97f2295394392042977b56ed7e0472cc1bc1fbd2fd",
+        "evidence_index": "f60cfedfbc785f2139742733f92c8431e79af51b7904f4e8ea4a26573804a3b0",
+        "exploration_result": "c79e2ad72c3334ffa5decf425ce7e7e2484106f03d1b5b0585c0644be74a3f7a",
+        "full_result": "1f112505e9f912592c64f5a19f12fd6863103234e02352e6da364ee5ae3de334",
+        "manifest": "ca4a1583b12e4690593dafdea7264ae2ec8f10561c9ac1386d9a0e3733567da6",
+        "preflight": "6ed3a5084a4b96f7384517b1b95025474560000994a59015ae3be78bd06ad304",
+        "run_report": "58297d069aca8122f77b31032383f612f59105478c58f1019795f7ccd9af5ba5"
+      },
+      "final_artifact_sha256": "8ed1d579695f720978df37460756fb743da0667925099a9a70ced8c58e0e06c5",
+      "fixture_sha256": "cce40bb389ed236d01b7e7d14e4b42e6a1a255ee6fb7ed680853d7d9007be797",
+      "full_result_status": "DEADLINE_FINALIZED",
+      "harbor_inventory": "KNOWN",
+      "harbor_version": "0.25.0",
+      "instruction_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+      "integration_decisions": {
+        "FAIL": 0,
+        "PASS": 4
+      },
+      "manifest_sha256": "2b6a075767aab6371fc38c21a25caa963ba9f96bba37b229ed3634610af2e529",
+      "preflight": "READY_SINGLE_FULL_DEV",
+      "process_group_absent": true,
+      "protocol_approval_digest": "865d958b994858df295ff83422610e93ec1b6fbdfc2d128897786fcf0c834b05",
+      "public_dev_image_id": "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8",
+      "public_dev_score": -0.12109217202855091,
+      "public_submission_count": 0,
+      "result_status": "CHAMPION_RECOVERED",
+      "runtime_descriptor_sha256": "5b099c4c281687e223cbfc7f948054c1af57d852d172de67e5fd610b1578ffd3",
+      "score_receipt_digest": "ef84badbfcb27e7d935b43a7aeefb8f3db652aa6ad51d6e006dacfb6526da1f9",
+      "source_sha": "af9e51787a446a47b4315695f4049fc418ce900c",
+      "task_sha256": "df9b2bacf143f20d139d8cad8112ce8ee5a3902a679cf6c99b28dd77fffae9f8",
+      "terminal_unknown_attempts": [],
+      "usage": {
+        "exploration": 57687,
+        "full_input_tokens": 13453,
+        "full_output_tokens": 5157,
+        "full_turns": 9,
+        "usage_unknown": false
+      },
+      "worker_result_status": "DEADLINE_DRAINING"
+    },
+    {
+      "campaign_id": "c-3982649dc40175e4f9815259367bc1d8",
+      "candidate_clean": true,
+      "candidate_head": "af9e51787a446a47b4315695f4049fc418ce900c",
+      "champion_snapshot_id": "0b8d30849204c0d4593c3de94cbd3f4abffbc2ba",
+      "cleanup_status": "CLEANED",
+      "codex_version": "codex-cli 0.179.0",
+      "creator_quiescence": "PROVEN",
+      "deadline_outcome": "DEADLINE_REACHED",
+      "dev_receipt_count": 7,
+      "directory": "/home/sonik/bananloop-benchmark-env/runs/single-full-af9e517-20261218-run4",
+      "effective_evaluator_bundle_sha256": "6f175c7cf2768a8ec37854c2c1975eb1e961c7dd661af2bf94d41363f9d4e5f6",
+      "evidence": {
+        "cleanup": "c50b0f9bd4d60da418f8030acd569994097f661ff4a87d82618cee7091bf8206",
+        "dev_receipts_db": "96f5a4c5a39f15031299dd21bbec6d32dd0bc7b7c05a8ac875cb144456bd2962",
+        "evidence_index": "7a4eaefcef7a300964200543f11f9c2173c1e828784889de407609cb7986ef39",
+        "exploration_result": "368830879d8120025dd88f9551bfb260ae7ad8ec5927e3479ba3daf09044130c",
+        "full_result": "41e0093e6b6f53f837aab1cbee23fd748a83228983b789640e1f275b5cd82d15",
+        "manifest": "ca4a1583b12e4690593dafdea7264ae2ec8f10561c9ac1386d9a0e3733567da6",
+        "preflight": "36487010033a9453f7865041713088e41070f2c00348aef272745c8e6159976c",
+        "run_report": "e8db7c8a303f39e9ff147ebd1237907008a4b24eca6e35284d923c3584970543"
+      },
+      "final_artifact_sha256": "d7a75c9d9dd5d34b23cdc5dab8406a2e9f25f967fbde2c22ef45471f0b66ff99",
+      "fixture_sha256": "6af6a8a09994867e8512ea9b5ec1899dd10ce7468486b7175a07e96f3d29904c",
+      "full_result_status": "DEADLINE_FINALIZED",
+      "harbor_inventory": "KNOWN",
+      "harbor_version": "0.25.0",
+      "instruction_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+      "integration_decisions": {
+        "FAIL": 4,
+        "PASS": 2
+      },
+      "manifest_sha256": "2b6a075767aab6371fc38c21a25caa963ba9f96bba37b229ed3634610af2e529",
+      "preflight": "READY_SINGLE_FULL_DEV",
+      "process_group_absent": true,
+      "protocol_approval_digest": "11e6b39d2bf28fa0bc0c831d963fb5d18cb015bd94e35dfc731f2a57c24a1598",
+      "public_dev_image_id": "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8",
+      "public_dev_score": -0.12077222234450614,
+      "public_submission_count": 0,
+      "result_status": "CHAMPION_RECOVERED",
+      "runtime_descriptor_sha256": "ef996b792619e1b6216672a27aa13da2d81d10bc95cc9c98b33ec39796b129f6",
+      "score_receipt_digest": "2008ac220d90a2c4678986bdf06ca2de96c518ec92f1efb51368d893588c5bb1",
+      "source_sha": "af9e51787a446a47b4315695f4049fc418ce900c",
+      "task_sha256": "df9b2bacf143f20d139d8cad8112ce8ee5a3902a679cf6c99b28dd77fffae9f8",
+      "terminal_unknown_attempts": [],
+      "usage": {
+        "exploration": 57915,
+        "full_input_tokens": 18595,
+        "full_output_tokens": 5184,
+        "full_turns": 13,
+        "usage_unknown": false
+      },
+      "worker_result_status": "DEADLINE_DRAINING"
+    },
+    {
+      "campaign_id": "c-89e460bbf660391b633a5e384c699b8c",
+      "candidate_clean": true,
+      "candidate_head": "20b5e36e3d0c154b287ce50c1572d6e57f4ece1c",
+      "champion_snapshot_id": "a5167b03a1cb3d9bed1dbf145e1654db1c94b635",
+      "cleanup_status": "CLEANED",
+      "codex_version": "codex-cli 0.179.0",
+      "creator_quiescence": "PROVEN",
+      "deadline_outcome": "DEADLINE_REACHED",
+      "dev_receipt_count": 7,
+      "directory": "/home/sonik/bananloop-benchmark-env/runs/single-full-20b5e36-20261218-run6",
+      "effective_evaluator_bundle_sha256": "92096ea10e9d42620df4f8de022f9ff0808dc9e7c2f00d71e053c1f5482776cc",
+      "evidence": {
+        "cleanup": "2487c18de439f815c07da52776b513fe8c6b8ebc31af4f290b0b4044fef2c896",
+        "dev_receipts_db": "697a58c40ca81bc1f0b73fd7213463f631c2ecfb0d916c0632a2eb871bdfbadf",
+        "evidence_index": "fda85ba7e269eb8ae7239d0c2ee6457c25dd32e133815ae39d09743415dfdf18",
+        "exploration_result": "4c63b9b12335aec455ebec9fa923cd10bd0647b4d11f94f18718823bd698b500",
+        "full_result": "5ccbcc834947c9cb4308b57647dd99b4c783f3dc9c4488f8a566575c984ad0c7",
+        "manifest": "f233a2e89348bedb174ed8e328cd1c722a781b4cf8d1b591590f3290b0489b64",
+        "preflight": "b96b3245cbe841c0fb0c2db12c19534a1ac3f07eb7e4f4d281410cc3b652971b",
+        "run_report": "b7a50b0227164462b84092e76aa81cc2082717b4debe8fea8099ff608f7d913d"
+      },
+      "final_artifact_sha256": "184fac076bc7286e1ef76eab915e69104034d34a0e77392bfdb8cbfa26aad988",
+      "fixture_sha256": "b60a219acca11edd9497e8ceea40e5daf96843648ecf2a6b8db3e78149d7281f",
+      "full_result_status": "DEADLINE_FINALIZED",
+      "harbor_inventory": "KNOWN",
+      "harbor_version": "0.25.0",
+      "instruction_sha256": "1e843187ae1ca642747afec357b4f931b0fb8eeaf077e15b9545a157a2b4a2da",
+      "integration_decisions": {
+        "FAIL": 1,
+        "PASS": 5
+      },
+      "manifest_sha256": "bacc43a4e54e39f136584c99006bb512c6830375d7b335d4ffdb6fa9534b1e30",
+      "preflight": "READY_SINGLE_FULL_DEV",
+      "process_group_absent": true,
+      "protocol_approval_digest": "0036ceec9220e39efc4e94e809e81804671a364cd217aa7dc562778302828bc4",
+      "public_dev_image_id": "sha256:50b2c2cf5ae3009161edcd000c6485d1f0c99445cb8de86d3c410552aab750c8",
+      "public_dev_score": -0.2215133571724253,
+      "public_submission_count": 0,
+      "result_status": "CHAMPION_RECOVERED",
+      "runtime_descriptor_sha256": "b8563a9f8bf37275126de418271470f73bd7d9a232b1eb51c6a96681cd1e9ddf",
+      "score_receipt_digest": "e07b5ec977749049a1e48a869fd267599eca3c3e0f7b96e4a62840422da1b201",
+      "source_sha": "20b5e36e3d0c154b287ce50c1572d6e57f4ece1c",
+      "task_sha256": "df9b2bacf143f20d139d8cad8112ce8ee5a3902a679cf6c99b28dd77fffae9f8",
+      "terminal_unknown_attempts": [],
+      "usage": {
+        "exploration": {},
+        "full_input_tokens": 19272,
+        "full_output_tokens": 7906,
+        "full_turns": 13,
+        "usage_unknown": false
+      },
+      "worker_result_status": "DEADLINE_DRAINING"
+    }
+  ],
+  "schema": "bl010-newton-full-evidence-v1",
+  "source_changes": {
+    "changes": [
+      "Newton fixture ZIP members now use a fixed timestamp and canonical metadata",
+      "regression test asserts byte-identical bundle output",
+      "negative PREP_BLOCKED test exercises the operational series boundary"
+    ],
+    "commit_pending": false,
+    "commit_status": "Committed after historical run evidence was captured; no historical receipts changed."
+  }
+}

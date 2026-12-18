@@ -1585,6 +1585,38 @@ def test_blocked_preflight_can_only_produce_review_request_not_signable_approval
         authorization_signing_payload(request)
 
 
+def test_blocked_preflight_stops_operational_series_before_any_launch(prepared):
+    from benchmarks.autonomous_v01.production_series import run_authorized_series
+
+    # Model the negative preflight at the operational boundary: an approval
+    # captured for READY bytes must not start a batch after preflight turns
+    # blocked, and no output/claim roots may be created as a side effect.
+    receipt = _write_receipt(prepared)
+    preflight = json.loads(prepared["preflight_path"].read_text())
+    preflight["status"] = "PREP_BLOCKED"
+    preflight["blockers"] = ["negative-preflight-test"]
+    prepared["preflight_path"].write_text(json.dumps(preflight))
+    dispatches = []
+
+    with pytest.raises(SeriesAdmissionError, match="preflight is not READY"):
+        run_authorized_series(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            authorization_path=receipt, trust_policy_path=prepared["trust_policy_path"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=prepared["tmp_path"] / "used",
+            result_root=prepared["tmp_path"] / "results",
+            archive_root=prepared["tmp_path"] / "archive",
+            dispatch_arm=lambda *args: dispatches.append(args),
+            scorer=lambda *_args: pytest.fail("scoring must not start after blocked preflight"),
+        )
+
+    assert dispatches == []
+    assert not (prepared["tmp_path"] / "used" / "are-test-20261208.json").exists()
+    assert not (prepared["tmp_path"] / "results").exists()
+    assert not (prepared["tmp_path"] / "archive").exists()
+
+
 def test_missing_external_trust_anchor_cannot_make_signable_request(prepared):
     request = build_authorization_request(
         manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],

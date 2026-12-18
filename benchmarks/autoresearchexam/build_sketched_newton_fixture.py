@@ -61,6 +61,19 @@ def _canonical(value: Any) -> bytes:
                       ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
+def _build_bundle(contents: dict[str, bytes]) -> bytes:
+    """Build a content-addressable bundle independent of wall-clock ZIP dates."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name, raw in sorted(contents.items()):
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            archive.writestr(info, raw, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    return buffer.getvalue()
+
+
 def build_fixture(*, repo: Path, source_task: Path, mcp_contract: Path,
                   out: Path, dev_image: str, dev_image_id: str) -> dict[str, Any]:
     repo, source_task, mcp_contract = (p.expanduser() for p in (repo, source_task, mcp_contract))
@@ -142,11 +155,7 @@ def build_fixture(*, repo: Path, source_task: Path, mcp_contract: Path,
                 BACKEND_MANIFEST: _canonical(manifest)}
     if set(contents) != _BUNDLE_NAMES:
         raise ValueError("Newton evaluator bundle contents differ from the backend allowlist")
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, raw in sorted(contents.items()):
-            archive.writestr(name, raw)
-    bundle = buffer.getvalue()
+    bundle = _build_bundle(contents)
     encode = lambda raw: base64.b64encode(raw).decode("ascii")
     fixture = EvaluatorFixtureV1.model_validate({
         "schema_version": 1,
