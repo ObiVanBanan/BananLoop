@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -578,7 +579,19 @@ def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champio
         "runtime_root": str(runtime_root), "state_root": str(state_root),
         "jobs_root": str(arm_root / "harbor-jobs"), "harbor_binary": "/bin/false",
         "manifest_sha256": manifest["manifest_sha256"],
+        "series_protocol_continuation": {"child_campaign_id": campaign_id},
     }}
+    # Match the production layout: parent and approved child DBs share
+    # state/campaigns rather than living below state/<arm_id>/campaigns.
+    parent_root = state_root / "campaigns" / "parent-campaign"
+    parent_root.mkdir(parents=True)
+    with sqlite3.connect(parent_root / "campaign.sqlite3") as connection:
+        connection.execute(
+            "CREATE TABLE graph_campaign_identity (id INTEGER PRIMARY KEY, campaign_id TEXT)"
+        )
+        connection.execute(
+            "INSERT INTO graph_campaign_identity(id,campaign_id) VALUES(1,'parent-campaign')"
+        )
     def sleep(seconds):
         assert calls == ["cleanup"]
         # The launcher cannot export until the original deadline is reached.
@@ -598,7 +611,7 @@ def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champio
         deadline = ArmDeadline(time.time(), time.monotonic())
 
     def worker(_command, *, arm_root, deadline, **_kwargs):
-        campaign_root = state_root / arm_id / "campaigns" / campaign_id
+        campaign_root = state_root / "campaigns" / campaign_id
         campaign_root.mkdir(parents=True)
         if corrupt_state:
             (campaign_root / "campaign.sqlite3").write_text("not a SQLite recovery DB")
@@ -612,6 +625,7 @@ def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champio
         if mode == "drained":
             (arm_root / "worker-result.json").write_text(json.dumps({
                 "status": "DEADLINE_DRAINING", "arm_id": arm_id, "task_id": "task-4",
+                "child_campaign_id": campaign_id,
                 "manifest_sha256": manifest["manifest_sha256"], "deadline_epoch": deadline.epoch,
                 "usage_unknown": False,
                 "harbor_bridge_receipt": {"bananloop_status": "DEADLINE_DRAINING"},
@@ -625,6 +639,7 @@ def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champio
             bridge_status = "DEADLINE_REACHED" if mode == "cooperative" else "ALL_NODES_COMPLETE"
             (arm_root / "worker-result.json").write_text(json.dumps({
                 "status": "COMPLETED", "arm_id": arm_id, "task_id": "task-4",
+                "child_campaign_id": campaign_id,
                 "manifest_sha256": manifest["manifest_sha256"],
                 "deadline_epoch": deadline.epoch,
                 "usage_unknown": False,
@@ -698,6 +713,13 @@ def test_launcher_owns_deadline_selection_from_sqlite_for_both_stop_modes(
     assert record["result"]["selected_snapshot_id"] == champion
     assert record["result"]["selection_source"] == "EXTERNAL_LAUNCHER_SQLITE_RECOVERY"
     assert record["result"]["final_artifact_source"] == "VERIFIED_CHAMPION"
+    campaign_root = tmp_path / "state" / "campaigns"
+    child_id = "campaign-launch-deadline"
+    assert (campaign_root / "parent-campaign" / "campaign.sqlite3").is_file()
+    assert (campaign_root / child_id / "campaign.sqlite3").is_file()
+    assert record["result"]["champion_recovery"]["database"] == str(
+        campaign_root / child_id / "campaign.sqlite3",
+    )
     assert record["cleanup_status"] == "CLEANED"
     assert _git(Path(record["result"]["champion_recovery"]["materialized_path"]),
                 "rev-parse", "HEAD") == champion

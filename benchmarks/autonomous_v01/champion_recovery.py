@@ -98,42 +98,45 @@ def _inherited_protocol_approves_baseline(conn: sqlite3.Connection, campaign_id:
         return False
 
 
-def locate_campaign(child_state_root: Path) -> tuple[Path, str]:
-    """Find the single child campaign DB owned by this external Full arm."""
-    state_root = child_state_root.absolute()
-    if state_root.is_symlink() or not state_root.is_dir():
-        raise ChampionRecoveryError("arm campaign state root is missing or unsafe")
+def locate_campaign(state_root: Path, campaign_id: str) -> tuple[Path, str]:
+    """Resolve one approved child DB from the shared ``state/campaigns`` tree.
+
+    Campaign state is stored as ``state_root/campaigns/<campaign_id>`` and may
+    contain both parent and child databases. Recovery must therefore use the
+    exact child identity bound by the approved continuation instead of assuming
+    a per-arm subdirectory or scanning for a sole database.
+    """
+    state_root = Path(state_root).absolute()
+    if (state_root.is_symlink() or not state_root.is_dir()
+            or not isinstance(campaign_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", campaign_id)):
+        raise ChampionRecoveryError("arm campaign state root or child identity is missing or unsafe")
     campaigns = state_root / "campaigns"
     if campaigns.is_symlink() or not campaigns.is_dir():
         raise ChampionRecoveryError("arm campaign registry is missing or unsafe")
-    matches: list[tuple[Path, str]] = []
-    for campaign_root in sorted(campaigns.iterdir()):
-        if campaign_root.is_symlink() or not campaign_root.is_dir():
-            continue
-        database = campaign_root / "campaign.sqlite3"
-        if database.is_symlink() or not database.is_file():
-            continue
-        try:
-            with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True,
-                                         timeout=1)) as conn:
-                tables = {r[0] for r in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'")}
-                if not {"champion_state", "graph_campaign_identity"} <= tables:
-                    continue
-                row = conn.execute(
-                    "SELECT campaign_id FROM graph_campaign_identity WHERE id=1").fetchone()
-                if row is None or row[0] != campaign_root.name:
-                    raise ChampionRecoveryError("campaign folder and SQLite identity differ")
-                matches.append((campaign_root, str(row[0])))
-        except ChampionRecoveryError:
-            raise
-        except sqlite3.Error as exc:
-            raise ChampionRecoveryError("campaign registry contains an unreadable database") from exc
-    if len(matches) != 1:
-        raise ChampionRecoveryError(
-            "arm state must contain exactly one Champion campaign database"
-        )
-    return matches[0]
+    campaign_root = campaigns / campaign_id
+    if (campaign_root.is_symlink() or not campaign_root.is_dir()
+            or campaign_root.resolve().parent != campaigns.resolve()):
+        raise ChampionRecoveryError("approved child campaign root is missing or unsafe")
+    database = campaign_root / "campaign.sqlite3"
+    if database.is_symlink() or not database.is_file():
+        raise ChampionRecoveryError("approved child campaign database is missing or unsafe")
+    try:
+        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True,
+                                     timeout=1)) as conn:
+            tables = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "graph_campaign_identity" not in tables:
+                raise ChampionRecoveryError("child campaign database lacks its identity table")
+            row = conn.execute(
+                "SELECT campaign_id FROM graph_campaign_identity WHERE id=1").fetchone()
+            if row is None or row[0] != campaign_id:
+                raise ChampionRecoveryError("campaign folder and SQLite identity differ")
+    except ChampionRecoveryError:
+        raise
+    except sqlite3.Error as exc:
+        raise ChampionRecoveryError("approved child campaign database is unreadable") from exc
+    return campaign_root, campaign_id
 
 
 def resolve_champion(child_root: Path, campaign_id: str, *,

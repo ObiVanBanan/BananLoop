@@ -318,7 +318,17 @@ def launch_full_arm(*, manifest_path: Path, preflight_path: Path,
                 configured_state_root = Path(kwargs["state_root"]).expanduser().absolute()
                 if configured_state_root.is_symlink() or Path(arm_id).name != arm_id:
                     raise ChampionRecoveryError("arm campaign state root or ID is unsafe")
-                child_root, campaign_id = locate_campaign(configured_state_root / arm_id)
+                continuation = (kwargs.get("approved_child_continuation")
+                                or kwargs.get("series_protocol_continuation"))
+                campaign_id = (continuation.get("child_campaign_id")
+                               if isinstance(continuation, dict) else None)
+                if (not isinstance(campaign_id, str)
+                        or (result.get("child_campaign_id") is not None
+                            and result.get("child_campaign_id") != campaign_id)):
+                    raise ChampionRecoveryError(
+                        "Full result does not bind the approved child campaign identity"
+                    )
+                child_root, campaign_id = locate_campaign(configured_state_root, campaign_id)
                 diagnostics: dict[str, Any] = {}
                 snapshot_id, outcome = resolve_champion(
                     child_root, campaign_id, diagnostics=diagnostics,
