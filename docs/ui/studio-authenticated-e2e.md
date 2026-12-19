@@ -22,3 +22,20 @@ Desktop UI and mobile 390×844 were inspected; mobile error state was visible, b
 Node bridge tests: 19 passed. Frontend build and 19 node tests passed; the five mount tests pass with `NODE_OPTIONS=--no-webstorage` on Node 26 (without it Node 26 exposes incompatible localStorage). The focused Python suite reported 32 passed and one failure: `tests/test_api.py::test_research_knowledge_read_model_is_public_bounded_and_redacted` timed out awaiting an invalid-scope response; a targeted rerun also failed with timeout and a server-side BrokenPipe when trying to return HTTP 400. The Studio-specific Python tests passed on the targeted rerun (14 passed). This failure remains unresolved. Windows smoke (BL-035), cancellation and child-process inventory were not run: this execution host is Linux and no Windows execution environment was provided.
 
 Remaining: safely isolate the real app-server MCP configuration without disabling its verification; obtain a real authenticated turn; provision a real evaluator and supported campaign assets; run success and interrupted UI campaigns with browser trace, run ID, events and API comparison; verify desktop/mobile and exact-SHA Windows cancellation. Studio currently creates an empty workspace and has no evaluator/import workflow, so it cannot establish a completed real benchmark campaign by itself.
+
+## Follow-up — isolated modern app-server
+
+Codex CLI 0.179.0 rejected the old restricted read sandbox on `turn/start` (`workspaceWrite.readOnlyAccess is no longer supported`). A separately configured Codex home with ChatGPT login and the following named permissions profile allowed a real isolated model turn. Do not copy credentials into a repository; create a private Codex home and use `codex login --device-auth` there.
+
+```toml
+[permissions.bananloop_studio.filesystem]
+":workspace_roots" = "read"
+[permissions.bananloop_studio.network]
+enabled = false
+```
+
+Start Studio with `CODEX_HOME` pointing at that private home. The bridge checks the effective config for the exact workspace-root read-only/no-network policy and disabled MCP/tools, requests the named profile, and verifies the returned profile, roots, and approval mode before starting a turn. Global configuration is untouched. The test instance used an isolated temporary authentication copy which must be removed after the run.
+
+A live browser sent a planning message and received an authenticated Codex answer and draft, then launched Full Auto using the UI: `c-906a27544a120fc19bd49591da609a1e` / request `ui-fb3c99aba84c44e59ef07edde310fd79`. The API campaign index and Mission Control both showed RESERVED while bootstrap was running; no evaluator or data existed in this managed empty workspace. This is a genuine planning turn and bootstrap attempt, not a successful evaluated campaign. A successful and interrupted campaign and final UI/API comparison remain outstanding.
+
+The previously failing research knowledge test passed with a distinct `--basetemp`; the full focused suite passed with the repository `isolate_home` pytest plugin and a unique temp root (33 passed). Concurrent tests sharing the default pytest paths and persistent `~/.bananloop/projects` can collide; the prior timeout's precise cause was not conclusively established, so no production timeout fix is claimed. Bridge tests: 20 passed.

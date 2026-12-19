@@ -82,6 +82,7 @@ export function createCodexChat({
   let buffer = '';
   let nextId = 1;
   let threadId;
+  let useIsolatedProfile = false;
   let state = 'new';
   let cleaned = false;
   let activeTurn = null;
@@ -265,7 +266,7 @@ export function createCodexChat({
       cleanupWorkDir();
     });
     try {
-      await request('initialize', { clientInfo: { name: 'bananloop_operator', title: 'BananLoop Operator', version: '0.1.0' } });
+      await request('initialize', { clientInfo: { name: 'bananloop_operator', title: 'BananLoop Operator', version: '0.1.0' }, capabilities: { experimentalApi: true } });
       send({ method: 'initialized', params: {} });
       const configResult = await request('config/read', { includeLayers: false });
       const config = configResult.config;
@@ -290,8 +291,24 @@ export function createCodexChat({
         && config.features?.hooks === false
         && toolsDisabled;
       if (!safeConfig) throw new Error('Codex app-server safety configuration is unavailable');
-      const params = { cwd, approvalPolicy: 'never', sandbox: 'read-only', ephemeral: true, ...(model ? { model } : {}) };
+      const profile = config.permissions?.bananloop_studio;
+      const filesystem = profile?.filesystem;
+      const network = profile?.network;
+      const noOtherValues = (value, allowed) => value && typeof value === 'object' && !Array.isArray(value)
+        && Object.entries(value).every(([key, item]) => allowed.includes(key) || item === null);
+      useIsolatedProfile = !!profile && profile.extends == null && profile.workspace_roots == null
+        && profile.credentials == null && filesystem?.[':workspace_roots'] === 'read'
+        && noOtherValues(filesystem, [':workspace_roots']) && network?.enabled === false
+        && noOtherValues(network, ['enabled'])
+        && noOtherValues(profile, ['description', 'extends', 'workspace_roots', 'filesystem', 'network', 'credentials']);
+      const params = { cwd, approvalPolicy: 'never', ...(useIsolatedProfile ? { permissions: 'bananloop_studio' } : { sandbox: 'read-only' }), ephemeral: true, ...(model ? { model } : {}) };
       const base = await request('thread/start', params);
+      if (useIsolatedProfile && (base.activePermissionProfile?.id !== 'bananloop_studio'
+        || base.activePermissionProfile?.extends !== null || base.approvalPolicy !== 'never'
+        || !Array.isArray(base.runtimeWorkspaceRoots) || base.runtimeWorkspaceRoots.length !== 1
+        || resolve(base.runtimeWorkspaceRoots[0]) !== cwd)) {
+        throw new Error('Codex app-server safety configuration is unavailable');
+      }
       if (typeof base.thread?.id !== 'string' || !base.thread.id || base.thread.ephemeral !== true
         || !Array.isArray(base.instructionSources) || base.instructionSources.length !== 0) {
         throw new Error('Codex app-server returned an invalid or non-isolated thread');
@@ -343,11 +360,11 @@ export function createCodexChat({
         input: [{ type: 'text', text: clean }],
         cwd,
         approvalPolicy: 'never',
-        sandboxPolicy: {
+        ...(useIsolatedProfile ? { permissions: 'bananloop_studio' } : { sandboxPolicy: {
           type: 'workspaceWrite', writableRoots: [],
           readOnlyAccess: { type: 'restricted', includePlatformDefaults: false, readableRoots: [cwd] },
           networkAccess: false,
-        },
+        } }),
         ...(structured ? { outputSchema: OPERATOR_CHAT_OUTPUT_SCHEMA } : {}),
         ...(model ? { model } : {}),
       }).then(result => {

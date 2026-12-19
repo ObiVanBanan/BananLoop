@@ -36,9 +36,10 @@ class FakeChild extends EventEmitter {
       features: { apps: false, shell_tool: this.mode === 'unsafe' ? true : false, unified_exec: false, multi_agent: false,
         remote_plugin: false, browser_use: false, computer_use: false, shell_snapshot: false,
         memories: false, goals: false, hooks: false },
+      ...(this.mode === 'profile' ? {permissions: {bananloop_studio: {filesystem: {':workspace_roots': 'read'}, network: {enabled: false}}}} : {}),
     } } });
     else if (message.method === 'thread/start') {
-      this.emitJson({ id: message.id, result: { thread: { id: 'thread-ephemeral', ephemeral: true }, instructionSources: [] } });
+      this.emitJson({ id: message.id, result: { thread: { id: 'thread-ephemeral', ephemeral: true }, instructionSources: [], ...(this.mode === 'profile' ? { activePermissionProfile: {id: 'bananloop_studio', extends: null}, approvalPolicy: 'never', runtimeWorkspaceRoots: [message.params.cwd] } : {}) } });
       this.emitJson({ method: 'thread/started', params: { thread: { id: 'thread-ephemeral', ephemeral: true } } });
     }
     else if (message.method === 'turn/start') {
@@ -50,7 +51,7 @@ class FakeChild extends EventEmitter {
           : this.mode === 'structured' ? '{"intent":"pause","message":"Proposal only."}'
             : 'Hello\u001b[31m there\u001b[0m';
         this.emitJson({ method: 'item/agentMessage/delta', params: { delta } });
-        this.emitJson({ method: 'turn/completed', params: { turn: { id: 'turn-fake', status: ['complete', 'tool', 'oversize', 'structured', 'legacy-tools-config', 'legacy-null-tools', 'unsafe-image'].includes(this.mode) ? 'completed' : this.mode } } });
+        this.emitJson({ method: 'turn/completed', params: { turn: { id: 'turn-fake', status: ['complete', 'profile', 'tool', 'oversize', 'structured', 'legacy-tools-config', 'legacy-null-tools', 'unsafe-image'].includes(this.mode) ? 'completed' : this.mode } } });
       }, 15);
     } else if (message.method === 'turn/interrupt') this.emitJson({ id: message.id, result: {} });
   }
@@ -74,6 +75,18 @@ function fixture(mode = 'complete', env, mcpServers = [{ name: 'disabled', enabl
   });
   return { client, launches, get child() { return child; } };
 }
+
+test('uses the verified restricted permission profile on modern app-server', async () => {
+  const f = fixture('profile');
+  await f.client.connect();
+  assert.equal((await f.client.sendMessage('hello')).status, 'completed');
+  const thread = f.child.requests.find(request => request.method === 'thread/start');
+  const turn = f.child.requests.find(request => request.method === 'turn/start');
+  assert.equal(thread.params.permissions, 'bananloop_studio');
+  assert.equal(turn.params.permissions, 'bananloop_studio');
+  assert.equal(turn.params.sandboxPolicy, undefined);
+  f.client.close();
+});
 
 test('uses documented JSONL handshake and streams a sanitized completed turn', async () => {
   const f = fixture();
