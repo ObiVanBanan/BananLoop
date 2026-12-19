@@ -36,10 +36,10 @@ class FakeChild extends EventEmitter {
       features: { apps: false, shell_tool: this.mode === 'unsafe' ? true : false, unified_exec: false, multi_agent: false,
         remote_plugin: false, browser_use: false, computer_use: false, shell_snapshot: false,
         memories: false, goals: false, hooks: false },
-      ...(this.mode === 'profile' ? {permissions: {bananloop_studio: {filesystem: {':workspace_roots': 'read'}, network: {enabled: false}}}} : {}),
+      ...(['profile', 'profile-wrong-root', 'profile-unsafe-network'].includes(this.mode) ? {permissions: {bananloop_studio: {filesystem: {':workspace_roots': 'read'}, network: {enabled: this.mode === 'profile-unsafe-network'}}}} : {}),
     } } });
     else if (message.method === 'thread/start') {
-      this.emitJson({ id: message.id, result: { thread: { id: 'thread-ephemeral', ephemeral: true }, instructionSources: [], ...(this.mode === 'profile' ? { activePermissionProfile: {id: 'bananloop_studio', extends: null}, approvalPolicy: 'never', runtimeWorkspaceRoots: [message.params.cwd] } : {}) } });
+      this.emitJson({ id: message.id, result: { thread: { id: 'thread-ephemeral', ephemeral: true }, instructionSources: [], ...(['profile', 'profile-wrong-root'].includes(this.mode) ? { activePermissionProfile: {id: 'bananloop_studio', extends: null}, approvalPolicy: 'never', runtimeWorkspaceRoots: [this.mode === 'profile-wrong-root' ? '/wrong' : message.params.cwd] } : {}) } });
       this.emitJson({ method: 'thread/started', params: { thread: { id: 'thread-ephemeral', ephemeral: true } } });
     }
     else if (message.method === 'turn/start') {
@@ -86,6 +86,18 @@ test('uses the verified restricted permission profile on modern app-server', asy
   assert.equal(turn.params.permissions, 'bananloop_studio');
   assert.equal(turn.params.sandboxPolicy, undefined);
   f.client.close();
+});
+
+test('rejects a mismatched runtime root and never selects a network-enabled profile', async () => {
+  const wrongRoot = fixture('profile-wrong-root');
+  await assert.rejects(wrongRoot.client.connect(), /safety configuration/);
+  wrongRoot.client.close();
+  const network = fixture('profile-unsafe-network');
+  await network.client.connect();
+  const thread = network.child.requests.find(request => request.method === 'thread/start');
+  assert.equal(thread.params.permissions, undefined);
+  assert.equal(thread.params.sandbox, 'read-only');
+  network.client.close();
 });
 
 test('uses documented JSONL handshake and streams a sanitized completed turn', async () => {
