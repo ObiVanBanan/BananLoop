@@ -1,0 +1,130 @@
+{
+  "authorization": {
+    "approved_batch_indices": [
+      1
+    ],
+    "authorization_task": "task_dfdf1cbc548a",
+    "authorized_manifest_sha256": "5f48063f819a70f8ea8139234a8966b37871165b581dc0c0315c70a348065545",
+    "chat_grant_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-one-290132b-20261218T1720Z/authorization/chat-grant/authorization.json",
+    "chat_grant_sha256": "ca24181d5842a8e494a0ce7fd0705bf242c766ada94fd836d5ece5b927b00d7b",
+    "estimated_spend": "UNKNOWN",
+    "model": "gpt-6-luna",
+    "new_manifest_or_campaign_is_not_covered_by_this_grant": true,
+    "owner_receipt_sha256": "6b4e40c97ad79d1a8e3e55491dde046ebd13c464498729bd9828bf35464f9c4a",
+    "provider_enforced_spend_cap": "NONE_CONFIRMED",
+    "seconds_per_arm": 3600,
+    "separate_continuation_claim": {
+      "claim_file_sha256": "b45df7f327cc7d8c71766059d853a29e5f405005c8b02b946fdebb6d401f260f",
+      "key_sha256": "96d944b2f908a9abf7201d6ee88ddd3eaa324d12d9e01005f4503fe1d6935e80",
+      "status": "CONSUMED_BEFORE_DISPATCH",
+      "target_arm_id": "carps-star-discrepancy-subset-select--codex_direct"
+    },
+    "status": "CONSUMED_AND_BOUND_TO_BATCH_1_ONLY",
+    "stop_on_unknown": true
+  },
+  "consultation": {
+    "advice_treated_as_primary_evidence": false,
+    "channel": "Orca embedded ChatGPT browser via orca-ide",
+    "chat_url": "https://chatgpt.com/c/6b257ab7-adf0-83ed-b277-10c949cbbc94",
+    "final_check_received": true,
+    "initial_plan_received": true
+  },
+  "history": {
+    "batch_1_arm_statuses": {
+      "budgeted-imputation-mcar50--bananloop_full": "FAILED_CONTINUATION_INSTRUCTION_PIN",
+      "budgeted-imputation-mcar50--codex_direct": "INTERRUPTED_UNKNOWN",
+      "carps-star-discrepancy-subset-select--codex_direct": "NOT_LAUNCHED"
+    },
+    "isolated_supplemental_direct": {
+      "arm_id": "carps-star-discrepancy-subset-select--codex_direct",
+      "evaluation_count": 0,
+      "global_claim_sha256": "b45df7f327cc7d8c71766059d853a29e5f405005c8b02b946fdebb6d401f260f",
+      "global_claim_status": "CONSUMED_BEFORE_DISPATCH",
+      "score": null,
+      "status": "COMPLETED",
+      "usage_unknown": false
+    },
+    "manifest_sha256": "5f48063f819a70f8ea8139234a8966b37871165b581dc0c0315c70a348065545",
+    "no_new_arm_dispatched": true,
+    "no_unknown_operation_replayed": true,
+    "parent_dispatch_status": "STOPPED_UNKNOWN",
+    "parent_dispatched_arms": 2,
+    "parent_root": "/home/sonik/bananloop-benchmark-env/runs/bl043-batch-one-290132b-20261218T1720Z",
+    "parent_scoring_started": false,
+    "preserved_unknown": {
+      "arm_id": "budgeted-imputation-mcar50--codex_direct",
+      "result_sha256": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b",
+      "status": "INTERRUPTED_UNKNOWN",
+      "usage_unknown": true
+    }
+  },
+  "integrity": {
+    "archive_dispatch_receipt_sha256": "fe6b18eeccd5b9723e7106e0371759b0cb3c0aac609a8dc43f11fcc4b0329b3f",
+    "archive_index_sha256": "cce9aed782409b5ceb8b6f29f2e096e2f2c98bdb62e1dc48fe29c8f7a96b52a9",
+    "history_modified": false,
+    "isolated_claim_sha256": "b45df7f327cc7d8c71766059d853a29e5f405005c8b02b946fdebb6d401f260f",
+    "manifest_sha256": "28184833507e7b50fcf775fa145ce52d92cd12afbcd4f560e154af127aeb8334",
+    "series_state_sha256": "65e76dac1cebeaf83b4bd153fad0566f0240d9e9093b770ec8f17581eadd56ca",
+    "unknown_result_sha256": "09bc01607b15018c407494b4ed48451f5e51b274a5afe583e3e84e9202d3586b"
+  },
+  "kanban_update": {
+    "board_column": "Заблокировано",
+    "current_status": "Заблокировано",
+    "paths": {
+      "card": "/home/sonik/Проекты/Obsidian Vault/Проекты/BananLoop-v0.2/Задачи/BL-043 Добавить запуск 24 arms, preflight gate и полный архив.md",
+      "kanban": "/home/sonik/Проекты/Obsidian Vault/Проекты/BananLoop-v0.2/BananLoop v0.2 — Канбан.md",
+      "summary": "/home/sonik/Проекты/Obsidian Vault/Проекты/BananLoop-v0.2/Сводка задач.md"
+    },
+    "sha256": {
+      "card": "27ad2394af7bbdd0fd273962b1a8d658bcf84f8f07c88ca55e78c9e206f941fb",
+      "kanban": "512385eb04564c5eb778ac108821f1c1ec0c94e50aef2b5029972b84ca88188d",
+      "summary": "399f4137e1c863d9fe05e0f6dcbc3b1058bf1636f8bd47d130240d6fb3e0e9da"
+    }
+  },
+  "offline_checks": {
+    "cleanup": "temporary detached worktree removed",
+    "command": ".venv/bin/python -m pytest -q tests/test_autonomous_v01_host_evaluator_proxy.py tests/test_autonomous_v01_series_authorization.py -k 'unknown or no_dev_request or host_evaluator or chat_authorization'",
+    "execution_checkout": "/tmp/bl043-cleancheck-task-2ceb79",
+    "execution_head": "2e9b72e77d836c60469a5c2cf86c41d7a605dbbe",
+    "initial_dirty_workspace_attempt": "3 setup errors from trusted_runner_binding rejecting existing untracked evidence; clean detached worktree rerun passed, no project files changed by the attempt",
+    "result": "24 passed"
+  },
+  "outcome": {
+    "new_admission": "NOT_CREATED_OR_CONSUMED",
+    "new_manifest": "NOT_CREATED",
+    "new_paid_calls": 0,
+    "new_scores": 0,
+    "next_step": "Keep the stopped parent intact; any independent new campaign requires exact fresh manifest and explicit scope covering a restart after UNKNOWN, then its own preflight and one-use admission.",
+    "readiness": "HOLD_NOT_SAFE_TO_DISPATCH",
+    "usage_or_cleanup_for_new_runs": "NOT_APPLICABLE_NO_RUN_STARTED"
+  },
+  "quiescence": {
+    "checked_at_utc": "2026-12-19T17:56:36Z",
+    "docker_containers": [],
+    "docker_query": [
+      "docker",
+      "ps",
+      "-a",
+      "--filter",
+      "name=^/bananloop-carps-dev-"
+    ],
+    "process_matches": [],
+    "status": "QUIESCENT"
+  },
+  "recorded_at_utc": "2026-12-19T17:56:36Z",
+  "review_commit": "2e9b72e77d836c60469a5c2cf86c41d7a605dbbe",
+  "schema": "bananloop-bl043-next-batch-readiness-v1",
+  "scope": "read-only history, authorization, source-gate, and quiescence review; no new run or evaluator call",
+  "source_gate": {
+    "batch_resume_rule": "batch_index > 1 requires all earlier arms terminal and their result receipts hash-valid; UNKNOWN, INTERRUPTED_UNKNOWN, STOPPED_UNKNOWN, DISPATCH_UNKNOWN and INDETERMINATE are rejected",
+    "file": "benchmarks/autonomous_v01/series_authorization.py",
+    "frozen_batch_2_ids": [
+      "carps-star-discrepancy-subset-select--bananloop_full",
+      "cpu-decoder-graph-executor--bananloop_full",
+      "cpu-decoder-graph-executor--codex_direct"
+    ],
+    "no_fresh_manifest_or_admission_created": true,
+    "reason": "Any new manifest/campaign would need its own exact authorization and a policy decision that explicitly covers a fresh campaign after the stopped UNKNOWN; this task references prior scope and does not provide an exact new campaign binding.",
+    "source_result": "Existing batch 2 is not admissible because batch 1 contains an immutable INTERRUPTED_UNKNOWN result; starting a new campaign to reset the batch index would bypass that stop and would not inherit the consumed exact grant."
+  }
+}
