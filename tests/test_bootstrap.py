@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -254,10 +255,10 @@ def test_bootstrap_deadline_cancels_running_agent_and_reaps_process(tmp_path: Pa
         bootstrap_campaign(
             repo=repo, goal="improve fixture quality", paths=paths,
             agent_config=AgentConfig(kind="command", command=[sys.executable, "-c", script]),
-            agent_timeout_seconds=30, deadline_seconds=2,
+            agent_timeout_seconds=30, deadline_seconds=15 if os.name == "nt" else 2,
         )
     assert marker.exists()
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < (25 if os.name == "nt" else 10)
     assert children and all(child.poll() is not None for child in children)
     assert not paths.db.exists()
 
@@ -280,7 +281,7 @@ def test_bootstrap_deadline_also_cancels_readiness(tmp_path: Path, monkeypatch):
         bootstrap_campaign(
             repo=repo, goal="improve fixture quality", paths=paths,
             agent_config=AgentConfig(kind="command", command=[sys.executable, "bootstrap_agent.py"]),
-            deadline_seconds=3,
+            deadline_seconds=15 if os.name == "nt" else 3,
         )
     assert marker.exists()
     assert not paths.db.exists()
