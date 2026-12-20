@@ -1802,6 +1802,8 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                         experiment_catalog=experiment_catalog,
                     ),
                     max_iterations=iterations,
+                    idea_breadth=getattr(args, "idea_breadth", None),
+                    idea_max_depth=getattr(args, "idea_max_depth", None),
                 )
             else:
                 result = {

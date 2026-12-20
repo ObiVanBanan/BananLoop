@@ -1319,6 +1319,53 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 "candidate_snapshot_id"
             ]
             assert final_report["optimization_report"]["integration_evidence"][-1]["decision"] == "PASS"
+            trace = final_report["optimization_report"]["decision_trace"]
+            durable_candidates = {node["node_id"] for node in child_graph.scheduling_snapshot()["nodes"]
+                                  if node["payload"].get("candidate_snapshot_id") is not None}
+            assert {item["node_id"] for item in trace} == durable_candidates
+            assert len(trace) == len(durable_candidates) == 1
+            assert trace[0]["decision"] == "ACCEPTED"
+            assert trace[0]["trace_status"] == "INCOMPLETE_ALTERNATIVES"
+            assert trace[0]["research_decision"]["status"] == "UNAVAILABLE"
+            assert trace[0]["evaluation_receipts"] and trace[0]["integration_evidence"]
+            assert any(row["metric"] is not None and row["budget_proofs"]
+                       for row in trace[0]["evaluation_receipts"] if row["tier"] == "dev")
+
+            def validate_refs(items):
+                for item in items:
+                    for ref in item["evidence_refs"]:
+                        if ref.startswith("evaluator://receipt/"):
+                            assert child_graph.conn.execute(
+                                "SELECT 1 FROM evaluator_run_receipts WHERE campaign_id=? AND receipt_digest=?",
+                                (child_id, ref.rsplit("/", 1)[-1]),
+                            ).fetchone(), ref
+                        elif ref.startswith("integration://receipt/"):
+                            assert child_graph.conn.execute(
+                                "SELECT 1 FROM evaluator_integration_receipts WHERE campaign_id=? AND receipt_digest=?",
+                                (child_id, ref.rsplit("/", 1)[-1]),
+                            ).fetchone(), ref
+                        elif ref.startswith("artifact://sha256/"):
+                            digest = ref.rsplit("/", 1)[-1]
+                            found = False
+                            for row in child_queue.conn.execute(
+                                "SELECT job_id FROM worker_jobs WHERE campaign_id=? AND state='COMPLETED'",
+                                (entry.campaign_id,),
+                            ).fetchall():
+                                source_result = child_queue.get_result(row[0])
+                                for artifact in source_result["result"].get("artifacts", ()):
+                                    if artifact.get("sha256") == digest:
+                                        path = (state_root / "rpdi05" / "artifacts" /
+                                                f"{row[0]}-f{source_result['fence']}" / artifact["path"])
+                                        found = path.is_file() and not path.is_symlink() and (
+                                            hashlib.sha256(path.read_bytes()).hexdigest() == digest)
+                            assert found, ref
+                        else:
+                            raise AssertionError(f"unsupported reference {ref}")
+            validate_refs(trace)
+            broken = json.loads(json.dumps(trace))
+            broken[0]["evidence_refs"][0] = "evaluator://receipt/" + "0" * 64
+            with pytest.raises(AssertionError):
+                validate_refs(broken)
             comparison = final_report["optimization_report"]["baseline_candidate_delta"]
             assert comparison["status"] == "VERIFIED"
             assert comparison["tier"] == "validation"

@@ -254,6 +254,12 @@ def make_researcher_invoke(
             available_experiments = [
                 dict(item) for item in experiment_catalog if item["id"] not in completed_ids
             ]
+            tree_experiment_id = request.get("tree_experiment_id")
+            if tree_experiment_id is not None:
+                available_experiments = [item for item in available_experiments
+                                         if item["id"] == tree_experiment_id]
+                if not available_experiments:
+                    raise V2RuntimeError("the branch experiment is unavailable or already completed")
             if not available_experiments:
                 raise V2RuntimeError("registered experiment catalog is exhausted")
             public_input["registered_experiments"] = available_experiments
@@ -716,6 +722,7 @@ class V2ResearchRuntime:
         self.state_root = Path(state_root)
         self.role_registry = role_registry
         self._convergence_reason: str | None = None
+        self._tree_policy: tuple[int, int] | None = None
         self.adapter = EvidenceOnlyAttemptAdapter(
             graph=graph, queue=queue, campaign_id=campaign_id,
             state_root=state_root, role_registry=role_registry,
@@ -742,6 +749,13 @@ class V2ResearchRuntime:
         finally:
             budget.close()
         return HybridScheduler(self.graph).plan(budget=snapshot)
+
+    def idea_tree(self):
+        """Access bounded branches backed by this runtime's graph and ledger."""
+        from .research_tree import ResearchTree
+
+        return ResearchTree(graph=self.graph, queue=self.queue, campaign_id=self.campaign_id,
+                            state_root=self.state_root)
 
     def pause(self, *, reason: str = "owner requested pause") -> dict[str, Any]:
         return self.queue.set_campaign_control(self.campaign_id, "PAUSED", reason=reason)
@@ -822,6 +836,7 @@ class V2ResearchRuntime:
         self, *, visible_paths: list[str] | tuple[str, ...],
         invoke: Callable[..., dict[str, Any]], max_iterations: int | None = 10,
         worker_id: str = "v2-research", lease_seconds: int = 300,
+        idea_breadth: int | None = None, idea_max_depth: int | None = None,
     ) -> dict[str, Any]:
         """Advance a bounded sequence of Exploration nodes and persist each next step.
 
@@ -833,6 +848,9 @@ class V2ResearchRuntime:
                 or not isinstance(max_iterations, int) or not 1 <= max_iterations <= 1000)):
             raise V2RuntimeError("max_iterations must be an integer from 1 to 1000")
         self.plan()  # Validate the persisted Full spec and pinned roles before any graph mutation.
+        if idea_breadth is not None and idea_max_depth is None:
+            idea_max_depth = 2
+        self._tree_policy = self.idea_tree().policy(breadth=idea_breadth, max_depth=idea_max_depth)
         completed: list[dict[str, Any]] = []
         pending = self._pending_human_decision()
         if pending is not None:
@@ -931,6 +949,12 @@ class V2ResearchRuntime:
             and isinstance(node["payload"].get("completion_evidence"), dict)
             and node["payload"]["completion_evidence"].get("human_decision_request") is not None
         ]
+        stops_table = self.graph.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_branch_stops'"
+        ).fetchone()
+        branch_stops = ([json.loads(row[0]) for row in self.graph.conn.execute(
+            "SELECT stop_json FROM research_branch_stops ORDER BY parent_id")]
+                        if stops_table else [])
         spec = self.graph.campaign_spec()
         report = {
             "schema_version": 1,
@@ -952,6 +976,7 @@ class V2ResearchRuntime:
                 "No verified scientific conclusion is asserted; Exploration findings are unverified PUBLIC_DEV evidence."
             ),
             "completed_experiments": evidence_nodes,
+            "research_branch_stops": branch_stops,
             "human_decision_requests": human_decision_requests,
             "graph_revision": snapshot["graph_revision"],
             "as_of": utc_now(),
@@ -995,6 +1020,32 @@ class V2ResearchRuntime:
                     or evidence.get("human_decision_request") is not None
                     or not isinstance(evidence.get("job_id"), str)
                     or not isinstance(evidence.get("next_experiment"), str)):
+                continue
+            # Explicit portfolio branches are bounded leaves until an operator
+            # forks them, and a forked parent must not also acquire the legacy
+            # automatic sequential follow-up.
+            branches = [node for node in snapshot["nodes"]
+                        if node["payload"].get("parent_node_id") == parent["node_id"]
+                        and "portfolio_candidate_id" in node["payload"]]
+            if branches:
+                if any((parent["node_id"], branch["node_id"], "REQUIRES") not in edges
+                       for branch in branches):
+                    raise V2RuntimeError("persisted idea branch is missing its prerequisite edge")
+                continue
+            if self._tree_policy is not None:
+                breadth, max_depth = self._tree_policy
+                if int(parent["payload"].get("tree_depth", 0)) < max_depth:
+                    from .research_tree import InsufficientResearchBranches
+
+                    tree = self.idea_tree()
+                    try:
+                        tree.fork_selected_portfolio(parent["node_id"], breadth=breadth, max_depth=max_depth)
+                    except InsufficientResearchBranches:
+                        tree.record_branch_stop(parent["node_id"], reason="INSUFFICIENT_DISTINCT_PORTFOLIO")
+                else:
+                    self.idea_tree().record_branch_stop(parent["node_id"], reason="MAX_DEPTH")
+                continue
+            if "portfolio_candidate_id" in parent["payload"]:
                 continue
             job_id = evidence["job_id"]
             child_id = "explore-next-" + hashlib.sha256(job_id.encode()).hexdigest()[:32]

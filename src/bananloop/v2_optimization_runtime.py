@@ -1041,7 +1041,11 @@ class V2OptimizationCandidateAdapter:
             "source_snapshot_id": result["source_snapshot_id"],
             "candidate_snapshot_id": candidate_id,
             "hypothesis_id": result["hypothesis_id"],
+            "hypothesis": parent["payload"].get("hypothesis"),
             "candidate_rationale": result["rationale"],
+            "changed_paths": result["changed_paths"],
+            "evidence_refs": list(parent["payload"].get("evidence_refs", ())),
+            "research_source": parent["payload"].get("research_source"),
             "parent_node_id": node_id,
             "candidate_limitations": result["limitations"],
             "candidate_iteration": 1 + sum(
@@ -1415,6 +1419,7 @@ class V2OptimizationRuntime:
                             "hypothesis_id": task_payload["hypothesis_id"],
                             "hypothesis": task_payload["hypothesis"],
                             "evidence_refs": [evidence_ref],
+                            "research_source": candidate_payload.get("research_source"),
                             "dev_summary": dev_summary,
                             "owner_approved_task": False,
                             "candidate_iteration": next_iteration,
@@ -2035,13 +2040,22 @@ class V2OptimizationRuntime:
         snapshot = self.graph.scheduling_snapshot()
         nodes = []
         for node in snapshot["nodes"]:
-            transition = node["payload"].get("last_phase_transition", {})
+            payload = node["payload"]
+            transition = payload.get("last_phase_transition", {})
             nodes.append({
                 "node_id": node["node_id"], "phase": node["phase"],
                 "status": node["status"],
-                "candidate_snapshot_id": node["payload"].get("candidate_snapshot_id"),
+                "candidate_snapshot_id": payload.get("candidate_snapshot_id"),
+                "source_snapshot_id": payload.get("source_snapshot_id"),
+                "hypothesis_id": payload.get("hypothesis_id"),
+                "hypothesis": payload.get("hypothesis"),
+                "rationale": payload.get("candidate_rationale"),
+                "changed_paths": list(payload.get("changed_paths", ())),
+                "candidate_iteration": payload.get("candidate_iteration"),
+                "research_source": payload.get("research_source"),
                 "guard": transition.get("guard"),
-                "evidence_refs": list(transition.get("evidence_refs", ())),
+                "evidence_refs": list(dict.fromkeys((*payload.get("evidence_refs", ()),
+                                                     *transition.get("evidence_refs", ())))),
             })
         spec = self.graph.campaign_spec()
         from .champion_promotion import ChampionPromotionError, ChampionPromotionService
@@ -2069,10 +2083,18 @@ class V2OptimizationRuntime:
             receipt = json.loads(row["receipt_json"])
             if receipt.get("tier") not in {"dev", "validation"}:
                 continue
+            from .trusted_evaluator import EvaluatorRunReceiptV1
+            durable_receipt = EvaluatorRunReceiptV1.model_validate(receipt)
             evaluation_receipts.append({
                 "receipt_digest": row["receipt_digest"],
                 "candidate_snapshot_id": row["candidate_snapshot_id"],
                 "tier": receipt["tier"], "result_digest": receipt["result_digest"],
+                "metric": (self.trusted_evaluator.public_dev_metric_summary(durable_receipt)
+                           if receipt["tier"] == "dev" else None),
+                "budget_proofs": [{"receipt_digest": proof.receipt_digest,
+                                   "actual_amount": proof.actual_amount,
+                                   "actual_usage": proof.actual_usage}
+                                  for proof in durable_receipt.budget_proofs],
             })
         integration_evidence = [
             {"evidence_digest": row["evidence_digest"], "decision": row["decision"],
@@ -2084,12 +2106,37 @@ class V2OptimizationRuntime:
                 "WHERE campaign_id=? ORDER BY rowid", (self.campaign_id,),
             )
         ]
+        decision_trace = []
+        for item in nodes:
+            candidate_id = item.get("candidate_snapshot_id")
+            if candidate_id is None:
+                continue
+            receipts = [row for row in evaluation_receipts if row["candidate_snapshot_id"] == candidate_id]
+            receipt_ids = {row["receipt_digest"] for row in receipts}
+            evaluations = [row for row in integration_evidence
+                           if row["candidate_run_receipt_digest"] in receipt_ids]
+            # Core integration evidence alone is not independent verification.
+            decision = ("ACCEPTED" if item["guard"] == "VERIFIED_RESULT" else
+                        "REJECTED" if item["guard"] == "REGRESSION_FAILED" else "PENDING")
+            refs = list(item["evidence_refs"])
+            refs.extend("evaluator://receipt/" + row["receipt_digest"] for row in receipts)
+            source = item.get("research_source")
+            if isinstance(source, dict) and isinstance(source.get("portfolio_sha256"), str):
+                refs.append("artifact://sha256/" + source["portfolio_sha256"])
+            complete = all((item["hypothesis_id"], item["rationale"], item["source_snapshot_id"], refs))
+            decision_trace.append({**item, "decision": decision, "evidence_refs": list(dict.fromkeys(refs)),
+                                   "evaluation_receipts": receipts, "integration_evidence": evaluations,
+                                   "trace_status": ("INCOMPLETE_ALTERNATIVES" if complete
+                                                    else "UNAVAILABLE_LEGACY_FIELDS"),
+                                   "research_decision": {"status": "UNAVAILABLE", "alternatives": [],
+                                       "unavailable_reason": "Researcher alternatives are not persisted in this campaign contract"}})
         provider_calls = _provider_call_summaries(self.graph.conn)
         report = {
             "schema_version": 1, "campaign_id": self.campaign_id,
             "mode": "OPTIMIZATION", "goal": spec.goal,
             "status": result["status"], "graph_revision": snapshot["graph_revision"],
             "steps": result.get("steps", []), "nodes": nodes,
+            "decision_trace": decision_trace,
             "evaluation_receipts": evaluation_receipts,
             "baseline_candidate_delta": baseline_candidate_delta,
             "integration_evidence": integration_evidence,
