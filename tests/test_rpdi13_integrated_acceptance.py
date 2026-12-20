@@ -1325,8 +1325,14 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert {item["node_id"] for item in trace} == durable_candidates
             assert len(trace) == len(durable_candidates) == 1
             assert trace[0]["decision"] == "ACCEPTED"
-            assert trace[0]["trace_status"] == "INCOMPLETE_ALTERNATIVES"
-            assert trace[0]["research_decision"]["status"] == "UNAVAILABLE"
+            assert trace[0]["trace_status"] == "AVAILABLE"
+            original_decision = trace[0]["research_decision"]
+            assert original_decision["status"] == "AVAILABLE"
+            assert original_decision["portfolio_sha256"] == task.source_artifact_sha256
+            assert original_decision["selected_hypothesis_id"] == task.hypothesis_id
+            assert {item["id"] for item in original_decision["alternatives"]} == {
+                item["id"] for item in selected_portfolio["candidates"]}
+            assert original_decision["selection_reason"] == selected_portfolio["core_selection"]["reason"]
             assert trace[0]["evaluation_receipts"] and trace[0]["integration_evidence"]
             assert any(row["metric"] is not None and row["budget_proofs"]
                        for row in trace[0]["evaluation_receipts"] if row["tier"] == "dev")
@@ -1366,6 +1372,39 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             broken[0]["evidence_refs"][0] = "evaluator://receipt/" + "0" * 64
             with pytest.raises(AssertionError):
                 validate_refs(broken)
+            from bananloop.research_tree import ResearchTree, ResearchTreeError
+
+            receipt_row = child_graph.conn.execute(
+                "SELECT receipt_digest FROM evaluator_integration_receipts WHERE campaign_id=? AND decision='PASS'",
+                (child_id,),
+            ).fetchone()
+            tree = ResearchTree(graph=graph, queue=queue, campaign_id=entry.campaign_id,
+                                state_root=state_root)
+            record_args = parser().parse_args([
+                "graph", "record-evaluation", "--repo", str(repo), "--campaign-id", entry.campaign_id,
+                "--research-node-id", task.source_node_id, "--child-campaign-id", child_id,
+                "--receipt-digest", receipt_row[0],
+            ])
+            assert record_args.func(record_args) == 0
+            cli_record = json.loads(capsys.readouterr().out)
+            verified = tree.record_evaluation(task.source_node_id, child_id, receipt_row[0])
+            assert cli_record == verified
+            assert verified["classification"] == "SEALED_VALIDATION"
+            assert verified["decision"] == "PASS"
+            assert verified["research_job_id"] == task.source_job_id
+            assert tree.record_evaluation(task.source_node_id, child_id, receipt_row[0]) == verified
+            with pytest.raises(ResearchTreeError):
+                tree.record_evaluation(task.source_node_id, child_id, "0" * 64)
+            with pytest.raises(ResearchTreeError):
+                tree.record_evaluation("missing-node", child_id, receipt_row[0])
+            reopened = GraphRepository.open(str(database), campaign_id=entry.campaign_id)
+            try:
+                restored = ResearchTree(graph=reopened, queue=queue, campaign_id=entry.campaign_id,
+                                        state_root=state_root)
+                assert restored.record_evaluation(task.source_node_id, child_id, receipt_row[0]) == verified
+                assert reopened.conn.execute("SELECT COUNT(*) FROM research_verified_evaluations").fetchone()[0] == 1
+            finally:
+                reopened.close()
             comparison = final_report["optimization_report"]["baseline_candidate_delta"]
             assert comparison["status"] == "VERIFIED"
             assert comparison["tier"] == "validation"

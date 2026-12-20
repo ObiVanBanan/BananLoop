@@ -748,7 +748,19 @@ class V2ResearchRuntime:
             snapshot = budget.snapshot(self.campaign_id)
         finally:
             budget.close()
-        return HybridScheduler(self.graph).plan(budget=snapshot)
+        from .research_strategy import ResearchStrategy
+
+        graph_snapshot = self.graph.scheduling_snapshot()
+        eligible = tuple(node["node_id"] for node in graph_snapshot["nodes"]
+                         if node["phase"] == "EXPLORATION"
+                         and node["status"] in {"PENDING", "READY"} and node["ready"])
+        blocked = ResearchStrategy(self.idea_tree()).blocked(eligible)
+        plan = HybridScheduler(self.graph).plan(budget=snapshot, excluded_node_ids=set(blocked))
+        if not blocked:
+            return plan
+        reason = ("BRANCHES_CONVERGED" if not plan.candidates and plan.reason == "DEPENDENCIES_BLOCKED"
+                  else plan.reason)
+        return SchedulerPlan(plan.candidates, reason, plan.graph_revision, plan.blocked_nodes)
 
     def idea_tree(self):
         """Access bounded branches backed by this runtime's graph and ledger."""
@@ -837,6 +849,8 @@ class V2ResearchRuntime:
         invoke: Callable[..., dict[str, Any]], max_iterations: int | None = 10,
         worker_id: str = "v2-research", lease_seconds: int = 300,
         idea_breadth: int | None = None, idea_max_depth: int | None = None,
+        idea_stagnation_patience: int | None = None, idea_min_improvement: float | None = None,
+        idea_probe_limit: int | None = None,
     ) -> dict[str, Any]:
         """Advance a bounded sequence of Exploration nodes and persist each next step.
 
@@ -851,6 +865,17 @@ class V2ResearchRuntime:
         if idea_breadth is not None and idea_max_depth is None:
             idea_max_depth = 2
         self._tree_policy = self.idea_tree().policy(breadth=idea_breadth, max_depth=idea_max_depth)
+        from .research_strategy import ResearchStrategy
+
+        if idea_stagnation_patience is not None:
+            if idea_min_improvement is None:
+                idea_min_improvement = 0.0
+            if idea_probe_limit is None:
+                idea_probe_limit = 1
+        ResearchStrategy(self.idea_tree()).policy(
+            patience=idea_stagnation_patience, min_improvement=idea_min_improvement,
+            probe_limit=idea_probe_limit,
+        )
         completed: list[dict[str, Any]] = []
         pending = self._pending_human_decision()
         if pending is not None:
@@ -955,6 +980,12 @@ class V2ResearchRuntime:
         branch_stops = ([json.loads(row[0]) for row in self.graph.conn.execute(
             "SELECT stop_json FROM research_branch_stops ORDER BY parent_id")]
                         if stops_table else [])
+        strategy_table = self.graph.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_strategy_events'"
+        ).fetchone()
+        strategy_events = ([json.loads(row[0]) for row in self.graph.conn.execute(
+            "SELECT event_json FROM research_strategy_events ORDER BY event_id")]
+                           if strategy_table else [])
         spec = self.graph.campaign_spec()
         report = {
             "schema_version": 1,
@@ -977,6 +1008,7 @@ class V2ResearchRuntime:
             ),
             "completed_experiments": evidence_nodes,
             "research_branch_stops": branch_stops,
+            "research_strategy_events": strategy_events,
             "human_decision_requests": human_decision_requests,
             "graph_revision": snapshot["graph_revision"],
             "as_of": utc_now(),

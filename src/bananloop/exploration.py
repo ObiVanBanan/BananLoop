@@ -347,6 +347,12 @@ class EvidenceOnlyAttemptAdapter:
                                 f"Parent research follow-up {decision['digest']}: "
                                 f"{decision['action']}; unverified evidence_ids={ids}. "
                                 "This is not an evaluator verdict or verified causal claim.")
+                            for outcome in decision.get("verified_dev_evaluations", ()):
+                                summary_lines.insert(2,
+                                    f"Independent public DEV candidate evaluation: "
+                                    f"branch={outcome['research_node_id']}, decision={outcome['decision']}, "
+                                    f"verifier_receipt={outcome['verifier_receipt_digest']}. "
+                                    "This verifies an evaluation outcome, not a causal claim.")
                     context_fields["dev_summary"] = {
                         "value": "\n".join(summary_lines)[:12000],
                         "classification": "DEV_AGGREGATE", "source_ref": source_ref,

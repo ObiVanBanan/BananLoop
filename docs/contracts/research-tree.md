@@ -24,12 +24,29 @@ the Research Ledger and their artifact bytes rechecked. An append-only,
 content-addressed parent follow-up decision includes source node, job,
 evidence IDs and artifact references; conflicting stances result in
 `INVESTIGATE_CONFLICT`. Its digest and status enter the next sibling's
-allowlisted DEV summary. This is a decision about further investigation:
-`UNVERIFIED_RESEARCH_FOLLOWUP` does not approve an optimization candidate,
-prove a causal claim, or substitute for the independent evaluator.
+allowlisted DEV summary. Role-authored findings remain explicitly
+`UNVERIFIED_ROLE_FINDING`; evaluator results do not turn an interpretation into
+a verified causal claim.
 
-The current integration does **not** link child Optimization evaluator receipts
-back into the parent tree, establish evaluator-verified causal memory, or
-implement branch score convergence and diagnostic/pivot strategy policies.
-Registered experiment observations retain the existing unverified ledger status.
-The tests use deterministic offline model/executor fixtures, not a live model.
+For a child Optimization campaign, `bananloop graph record-evaluation` imports
+an existing independent integration receipt into the research campaign. The
+import reopens the child campaign read-only and binds the receipt to the exact
+research job, portfolio artifact, selected hypothesis, parent campaign/spec,
+child spec, evaluator pin, source/candidate snapshots and durable run receipts.
+The immutable link is content-addressed and idempotent. Public DEV results can
+enter a parent follow-up summary; validation results remain sealed and are
+never projected into researcher context. Receipt creation and import are
+separate durable operations, so retrying import after a crash revalidates the
+same receipt without dispatching the evaluator again.
+
+Optional convergence is pinned with `--idea-stagnation-patience`,
+`--idea-min-improvement` and `--idea-probe-limit`. Only comparable, revalidated
+public DEV scores count. A stale branch excludes its descendants while eligible
+sibling branches remain schedulable. The bounded deterministic stagnation
+probe records its evidence and reason; it does not automatically pivot. This
+keeps pivot approval and optimization promotion outside the convergence rule.
+
+These are offline contract checks using the normal CLI/runtime paths, durable
+SQLite stores, and deterministic model/executor fixtures; they are not a live
+model run and do not establish causal scientific truth or live optimization
+effectiveness.

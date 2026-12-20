@@ -2106,6 +2106,62 @@ class V2OptimizationRuntime:
                 "WHERE campaign_id=? ORDER BY rowid", (self.campaign_id,),
             )
         ]
+        research_decision = None
+        source_task = getattr(spec, "optimization_task", None)
+        if spec.parent is not None and source_task is not None:
+            from .graph_store import GraphRepository
+            from .registry import CampaignRegistry, assert_safe_campaign_db
+            from .research_tree import ResearchTree
+
+            task = source_task
+            if task.source_campaign_id != spec.parent.parent_campaign_id:
+                raise V2OptimizationError("research task source differs from child lineage")
+            source_repo = Path(spec.source_repo)
+            registry = CampaignRegistry(source_repo, RuntimePaths.for_repo(source_repo, Path(self.queue.path).parent))
+            try:
+                parent_state, parent_id = registry.resolve_readonly(task.source_campaign_id)
+                if parent_id != task.source_campaign_id:
+                    raise V2OptimizationError("research source campaign identity changed")
+                parent_db = parent_state / "campaign.sqlite3"
+                assert_safe_campaign_db(parent_db)
+                if not parent_db.is_file():
+                    raise V2OptimizationError("research source campaign database is missing")
+                parent_graph = GraphRepository.open(str(parent_db))
+                try:
+                    if (parent_graph.campaign_id != task.source_campaign_id
+                            or (spec.parent.parent_spec_hash is not None
+                                and parent_graph.campaign_spec().approved_hash() != spec.parent.parent_spec_hash)):
+                        raise V2OptimizationError("research source campaign spec differs from child lineage")
+                    tree = ResearchTree(graph=parent_graph, queue=self.queue,
+                                        campaign_id=task.source_campaign_id, state_root=parent_state)
+                    source = next((node for node in parent_graph.scheduling_snapshot()["nodes"]
+                                   if node["node_id"] == task.source_node_id), None)
+                    if source is None or source["payload"].get("completion_evidence", {}).get("job_id") != task.source_job_id:
+                        raise V2OptimizationError("research source job differs from child task")
+                    research_decision = tree.research_decision(task.source_node_id)
+                    selected = next((item for item in research_decision["alternatives"]
+                                     if item["id"] == task.hypothesis_id), None)
+                    if (research_decision["portfolio_sha256"] != task.source_artifact_sha256
+                            or research_decision["selected_hypothesis_id"] != task.hypothesis_id
+                            or selected is None or selected.get("hypothesis") != task.hypothesis):
+                        raise V2OptimizationError("research portfolio differs from the frozen child task")
+                    # Attach only a committed independent verifier transition;
+                    # ordinary DEV and UNKNOWN outcomes are not approvals.
+                    for candidate_node in snapshot["nodes"]:
+                        transition = candidate_node["payload"].get("last_phase_transition", {})
+                        if transition.get("guard") not in {"VERIFIED_RESULT", "REGRESSION_FAILED"}:
+                            continue
+                        integration_refs = [ref for ref in transition.get("evidence_refs", ())
+                                            if isinstance(ref, str) and ref.startswith("integration://receipt/")]
+                        for ref in integration_refs:
+                            tree.record_evaluation(task.source_node_id, self.campaign_id,
+                                                   ref.removeprefix("integration://receipt/"))
+                finally:
+                    parent_graph.close()
+            except V2OptimizationError:
+                raise
+            except Exception as exc:
+                raise V2OptimizationError("research decision provenance cannot be rebuilt") from exc
         decision_trace = []
         for item in nodes:
             candidate_id = item.get("candidate_snapshot_id")
@@ -2123,13 +2179,25 @@ class V2OptimizationRuntime:
             source = item.get("research_source")
             if isinstance(source, dict) and isinstance(source.get("portfolio_sha256"), str):
                 refs.append("artifact://sha256/" + source["portfolio_sha256"])
-            complete = all((item["hypothesis_id"], item["rationale"], item["source_snapshot_id"], refs))
+            item_decision = (research_decision if source_task is not None
+                             and item.get("hypothesis_id") == source_task.hypothesis_id else None)
+            if item_decision is not None:
+                refs.append("artifact://sha256/" + item_decision["portfolio_sha256"])
+                refs.extend(ref for alternative in item_decision["alternatives"]
+                            for ref in alternative["resolved_evidence_refs"])
+            has_dev_outcome = any(row["tier"] == "dev" and row["metric"] is not None
+                                  and row["budget_proofs"] for row in receipts)
+            complete = (all((item["hypothesis_id"], item["rationale"], item["source_snapshot_id"], refs))
+                        and item_decision is not None and has_dev_outcome
+                        and (decision != "ACCEPTED" or bool(evaluations)))
+            trace_status = ("PENDING_EVALUATION" if decision == "PENDING" else
+                            "AVAILABLE" if complete else "UNAVAILABLE_LEGACY_FIELDS")
             decision_trace.append({**item, "decision": decision, "evidence_refs": list(dict.fromkeys(refs)),
                                    "evaluation_receipts": receipts, "integration_evidence": evaluations,
-                                   "trace_status": ("INCOMPLETE_ALTERNATIVES" if complete
-                                                    else "UNAVAILABLE_LEGACY_FIELDS"),
-                                   "research_decision": {"status": "UNAVAILABLE", "alternatives": [],
-                                       "unavailable_reason": "Researcher alternatives are not persisted in this campaign contract"}})
+                                   "trace_status": trace_status,
+                                   "research_decision": (item_decision or {
+                                       "status": "UNAVAILABLE", "alternatives": [],
+                                       "unavailable_reason": "Legacy child has no frozen Researcher task"})})
         provider_calls = _provider_call_summaries(self.graph.conn)
         report = {
             "schema_version": 1, "campaign_id": self.campaign_id,

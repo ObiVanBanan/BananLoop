@@ -309,6 +309,293 @@ class ResearchTree:
         except (ResearchLedgerError, KeyError) as exc:
             raise ResearchTreeError("research provenance cannot be verified") from exc
 
+    def research_decision(self, node_id: str) -> dict[str, Any]:
+        """Rebuild the original portfolio selection and resolve its evidence."""
+        nodes, _ = self._nodes()
+        node = nodes.get(node_id)
+        if node is None:
+            raise ResearchTreeError("research source node does not exist")
+        job, result = self._completed(node)
+        projection = self._projection(job)
+        if not any(item.source_job_id == job["job_id"] for item in projection.evidence):
+            raise ResearchTreeError("research source job has no verified ledger provenance")
+        portfolio = self._portfolio(result, job["job_id"])
+        evidence_by_id = {item.evidence_id: item for item in projection.evidence}
+
+        def verify_artifact(ref: str, source_job_id: str) -> str:
+            source = self.queue.get_result(source_job_id)
+            matches = [artifact for artifact in source["result"].get("artifacts", ())
+                       if "artifact://sha256/" + str(artifact.get("sha256")) == ref]
+            if len(matches) != 1:
+                raise ResearchTreeError("portfolio evidence artifact is missing or ambiguous")
+            self._artifact_bytes(source, source_job_id, matches[0])
+            return ref
+
+        alternatives = []
+        seen = set()
+        for item in portfolio["candidates"]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or item["id"] in seen:
+                raise ResearchTreeError("portfolio alternatives are malformed")
+            seen.add(item["id"])
+            refs = item.get("evidence_refs", ())
+            if not isinstance(refs, (list, tuple)):
+                raise ResearchTreeError("portfolio evidence references are malformed")
+            resolved = set()
+            for ref in refs:
+                if not isinstance(ref, str):
+                    raise ResearchTreeError("portfolio evidence reference is invalid")
+                if ref in evidence_by_id:
+                    evidence = evidence_by_id[ref]
+                    resolved.update(verify_artifact(artifact, evidence.source_job_id)
+                                    for artifact in evidence.evidence_refs)
+                elif ref.startswith("artifact://sha256/"):
+                    owners = [item.source_job_id for item in projection.evidence if ref in item.evidence_refs]
+                    if not owners:
+                        raise ResearchTreeError("portfolio artifact is absent from research evidence")
+                    resolved.add(verify_artifact(ref, owners[0]))
+                else:
+                    raise ResearchTreeError("portfolio evidence reference does not resolve")
+            alternatives.append({**item, "resolved_evidence_refs": sorted(resolved)})
+        selection = portfolio.get("core_selection")
+        if (not isinstance(selection, dict) or selection.get("selected_hypothesis_id") not in seen
+                or not isinstance(selection.get("method"), str) or not isinstance(selection.get("reason"), str)):
+            raise ResearchTreeError("portfolio selection is incomplete")
+        return {"status": "AVAILABLE", "portfolio_sha256": matches_digest(result),
+                "selected_hypothesis_id": selection["selected_hypothesis_id"],
+                "researcher_preferred_hypothesis_id": portfolio.get("researcher_preferred_hypothesis_id"),
+                "selection_method": selection["method"], "selection_reason": selection["reason"],
+                "selection_scores": selection.get("scores", {}), "alternatives": alternatives}
+
+    def _verified_evaluation(self, node_id: str, child_id: str, receipt_digest: str) -> dict[str, Any]:
+        """Revalidate cross-campaign evaluator provenance without exposing private scores."""
+        from .contracts import OptimizationCampaignSpecV2, RuntimePaths
+        from .evaluator_verification import (
+            EvaluatorProtocolAuthority, IntegrationCoreEvidenceV1,
+            IntegrationVerifierReceiptV1,
+        )
+        from .registry import CampaignRegistry, assert_safe_campaign_db
+        from .trusted_evaluator import TrustedEvaluatorAdapter
+
+        nodes, _ = self._nodes()
+        node = nodes.get(node_id)
+        if node is None:
+            raise ResearchTreeError("research source node does not exist")
+        job, result = self._completed(node)
+        if not any(item.source_job_id == job["job_id"] for item in self._projection(job).evidence):
+            raise ResearchTreeError("research source job has no verified ledger provenance")
+        portfolio = self._portfolio(result, job["job_id"])
+        repo = Path(self.graph.campaign_spec().source_repo)
+        registry = CampaignRegistry(repo, RuntimePaths.for_repo(repo, Path(self.queue.path).parent))
+        try:
+            child_state, resolved = registry.resolve_readonly(child_id)
+            if resolved != child_id:
+                raise ResearchTreeError("child campaign identity does not match registry")
+            child_db = child_state / "campaign.sqlite3"
+            assert_safe_campaign_db(child_db)
+            if not child_db.is_file():
+                raise ResearchTreeError("child campaign database is missing")
+            child = GraphRepository.open(str(child_db))
+            try:
+                spec = child.campaign_spec()
+                task = spec.optimization_task if isinstance(spec, OptimizationCampaignSpecV2) else None
+                if (child.campaign_id != child_id or not isinstance(spec, OptimizationCampaignSpecV2)
+                        or spec.parent is None or spec.parent.parent_campaign_id != self.campaign_id
+                        or spec.parent.parent_spec_hash != self.graph.campaign_spec().approved_hash()
+                        or task is None or task.source_campaign_id != self.campaign_id
+                        or task.source_node_id != node_id or task.source_job_id != job["job_id"]
+                        or task.source_snapshot_id != job["request"]["base_commit"]
+                        or task.source_artifact_sha256 != matches_digest(result)
+                        or task.hypothesis_id != portfolio.get("core_selection", {}).get("selected_hypothesis_id")):
+                    raise ResearchTreeError("child task is not bound to the exact research source")
+                selected = next((item for item in portfolio["candidates"]
+                                 if item.get("id") == task.hypothesis_id), None)
+                if not isinstance(selected, dict) or selected.get("hypothesis") != task.hypothesis:
+                    raise ResearchTreeError("child hypothesis differs from its source portfolio")
+                authority = EvaluatorProtocolAuthority(child.conn)
+                authority.require_frozen_reference(
+                    spec.evaluation.protocol_id, spec.evaluation.version,
+                    spec.evaluation.content_sha256, spec.evaluation.approval_digest,
+                    campaign_id=child_id, spec_hash=spec.approved_hash(),
+                )
+                row = child.conn.execute(
+                    "SELECT receipt_json FROM evaluator_integration_receipts WHERE receipt_digest=?",
+                    (receipt_digest,),
+                ).fetchone()
+                if row is None:
+                    raise ResearchTreeError("independent integration receipt is missing")
+                receipt = IntegrationVerifierReceiptV1.model_validate_json(row[0])
+                authority.require_integration_decision(
+                    receipt_digest, decision=receipt.decision, campaign_id=child_id,
+                    approval_digest=spec.evaluation.approval_digest, spec_hash=spec.approved_hash(),
+                    source_snapshot_id=receipt.source_snapshot_id,
+                    protocol_digest=spec.evaluation.content_sha256,
+                    candidate_snapshot_id=receipt.candidate_snapshot_id,
+                )
+                if authority.record_completed_integration_job(self.queue, receipt.verifier_job_id) != receipt:
+                    raise ResearchTreeError("independent verifier receipt differs from its durable job")
+                evidence_row = child.conn.execute(
+                    "SELECT evidence_json FROM evaluator_integration_evidence WHERE evidence_digest=?",
+                    (receipt.core_evidence_digest,),
+                ).fetchone()
+                if evidence_row is None:
+                    raise ResearchTreeError("integration evidence is missing")
+                evidence = IntegrationCoreEvidenceV1.model_validate_json(evidence_row[0])
+                runs = [authority.require_run_receipt(
+                    digest, campaign_id=child_id, spec_hash=spec.approved_hash(),
+                    approval_digest=spec.evaluation.approval_digest,
+                    protocol_digest=spec.evaluation.content_sha256, candidate_snapshot_id=snapshot,
+                ) for digest, snapshot in (
+                    (evidence.baseline_run_receipt_digest, evidence.source_snapshot_id),
+                    (evidence.candidate_run_receipt_digest, evidence.candidate_snapshot_id),
+                )]
+                if runs[0].tier != runs[1].tier or runs[0].tier not in {"dev", "validation"}:
+                    raise ResearchTreeError("evaluation tier cannot feed research memory")
+                if runs[0].tier == "dev" and spec.benchmark_integration_tier != "dev":
+                    raise ResearchTreeError("DEV integration is not approved by the frozen spec")
+                if (runs[0].tier_manifest_sha256 != runs[1].tier_manifest_sha256
+                        or runs[0].case_count != runs[1].case_count):
+                    raise ResearchTreeError("evaluator comparison scopes differ")
+                for run in runs:
+                    self._verify_evaluator_run(run)
+                evaluator = TrustedEvaluatorAdapter(graph=child, queue=self.queue,
+                                                    campaign_id=child_id, state_root=child_state)
+                rebuilt = evaluator.create_integration_evidence(
+                    baseline_run_receipt_digest=runs[0].receipt_digest,
+                    candidate_run_receipt_digest=runs[1].receipt_digest,
+                )
+                if rebuilt != evidence:
+                    raise ResearchTreeError("Core evaluator evidence no longer matches source results")
+                expected_guard = "VERIFIED_RESULT" if receipt.decision == "PASS" else "REGRESSION_FAILED"
+                ref = "integration://receipt/" + receipt_digest
+                matching_nodes = [item for item in child.scheduling_snapshot()["nodes"]
+                                  if item["payload"].get("candidate_snapshot_id") == receipt.candidate_snapshot_id
+                                  and item["payload"].get("source_snapshot_id") == receipt.source_snapshot_id
+                                  and item["payload"].get("last_phase_transition", {}).get("guard") == expected_guard
+                                  and ref in item["payload"].get("last_phase_transition", {}).get("evidence_refs", ())]
+                if len(matching_nodes) != 1:
+                    raise ResearchTreeError("independent receipt is not bound to a committed candidate decision")
+                public_metrics = ({"metric_field": evidence.metric_field, "direction": evidence.direction,
+                                   "baseline_metric": evidence.baseline_metric,
+                                   "candidate_metric": evidence.candidate_metric}
+                                  if runs[0].tier == "dev" else {})
+                return {"schema": "research-verified-evaluation-v1", "research_campaign_id": self.campaign_id,
+                        "research_node_id": node_id, "research_job_id": job["job_id"],
+                        "optimization_campaign_id": child_id, "optimization_spec_hash": spec.approved_hash(),
+                        "source_snapshot_id": receipt.source_snapshot_id,
+                        "protocol_digest": receipt.protocol_digest,
+                        "candidate_snapshot_id": receipt.candidate_snapshot_id,
+                        "verifier_receipt_digest": receipt_digest,
+                        "candidate_receipt_digest": runs[1].receipt_digest,
+                        "baseline_receipt_digest": runs[0].receipt_digest,
+                        "classification": "PUBLIC_DEV" if runs[0].tier == "dev" else "SEALED_VALIDATION",
+                        "decision": receipt.decision, **public_metrics}
+            finally:
+                child.close()
+        except ResearchTreeError:
+            raise
+        except Exception as exc:
+            raise ResearchTreeError("independent evaluator provenance cannot be verified") from exc
+
+    def _verify_evaluator_run(self, receipt: Any) -> None:
+        def digest(value: Any) -> str:
+            return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
+                                             ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+        for proof in receipt.budget_proofs:
+            job = self.queue.get_job(proof.job_id)
+            durable = self.queue.get_result(proof.job_id)
+            result = durable.get("result")
+            response = durable.get("response")
+            request = job.get("request")
+            if not isinstance(result, dict) or not isinstance(response, dict) or not isinstance(request, dict):
+                raise ResearchTreeError("evaluator job is missing its durable result")
+            scope = {key: request[key] for key in (
+                "campaign_id", "spec_hash", "approval_digest", "protocol_id", "protocol_version",
+                "protocol_digest", "source_snapshot_id", "candidate_snapshot_id", "tier",
+                "repeatability_runs", "resource_bounds",
+            )}
+            expected = digest({"job_id": proof.job_id, "request_hash": job["request_hash"],
+                               "fence": proof.fence, "output_digest": durable["output_digest"],
+                               "actual_usage": response.get("actual_usage")})
+            if (job.get("state") != "COMPLETED" or job.get("campaign_id") != receipt.campaign_id
+                    or job.get("fence") != proof.fence or durable.get("fence") != proof.fence
+                    or digest(result) != durable.get("output_digest") or result.get("scope_digest") != digest(scope)
+                    or result.get("result_digest") != receipt.result_digest
+                    or request.get("candidate_snapshot_id") != receipt.candidate_snapshot_id
+                    or request.get("tier") != receipt.tier or request.get("spec_hash") != receipt.spec_hash
+                    or response.get("actual_usage") != proof.actual_usage
+                    or response.get("actual_amount") != proof.actual_amount
+                    or response.get("receipt_digest") != proof.receipt_digest
+                    or durable.get("receipt_digest") != proof.receipt_digest or expected != proof.receipt_digest):
+                raise ResearchTreeError("evaluator run settlement does not match its durable receipt")
+
+    def record_evaluation(self, node_id: str, child_id: str, receipt_digest: str) -> dict[str, Any]:
+        """Persist a revalidated receipt link; VALIDATION stays sealed from roles."""
+        body = self._verified_evaluation(node_id, child_id, receipt_digest)
+        encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        identity = hashlib.sha256(encoded.encode()).hexdigest()
+        conn = self.graph.conn
+        conn.execute("SAVEPOINT research_verified_evaluation")
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS research_verified_evaluations ("
+                         "digest TEXT PRIMARY KEY, node_id TEXT NOT NULL, child_id TEXT NOT NULL, "
+                         "receipt_digest TEXT NOT NULL, record_json TEXT NOT NULL, UNIQUE(child_id,receipt_digest))")
+            conn.execute("CREATE TRIGGER IF NOT EXISTS research_verified_evaluations_no_update BEFORE UPDATE "
+                         "ON research_verified_evaluations BEGIN SELECT RAISE(ABORT,'verified evidence is immutable'); END")
+            conn.execute("CREATE TRIGGER IF NOT EXISTS research_verified_evaluations_no_delete BEFORE DELETE "
+                         "ON research_verified_evaluations BEGIN SELECT RAISE(ABORT,'verified evidence is immutable'); END")
+            conn.execute("INSERT OR IGNORE INTO research_verified_evaluations VALUES(?,?,?,?,?)",
+                         (identity, node_id, child_id, receipt_digest, encoded))
+            saved = conn.execute("SELECT digest,record_json FROM research_verified_evaluations "
+                                 "WHERE child_id=? AND receipt_digest=?", (child_id, receipt_digest)).fetchone()
+            if saved is None or tuple(saved) != (identity, encoded):
+                raise ResearchTreeError("verified evaluator receipt conflicts with existing research evidence")
+            conn.execute("RELEASE SAVEPOINT research_verified_evaluation")
+        except Exception:
+            conn.execute("ROLLBACK TO SAVEPOINT research_verified_evaluation")
+            conn.execute("RELEASE SAVEPOINT research_verified_evaluation")
+            raise
+        return {**body, "digest": identity}
+
+    def public_verified_evaluations(self, parent_id: str) -> list[dict[str, Any]]:
+        """Revalidate child DEV links; never project sealed validation into a role."""
+        nodes, edges = self._nodes()
+        if parent_id not in nodes:
+            raise ResearchTreeError("parent does not exist")
+        children = {node["node_id"] for node in nodes.values()
+                    if node["payload"].get("parent_node_id") == parent_id
+                    and "portfolio_candidate_id" in node["payload"]
+                    and (parent_id, node["node_id"], "REQUIRES") in edges}
+        return self._public_verified_for_nodes(children)
+
+    def _public_verified_for_nodes(self, nodes: set[str]) -> list[dict[str, Any]]:
+        exists = self.graph.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_verified_evaluations'"
+        ).fetchone()
+        if not exists or not nodes:
+            return []
+        values = []
+        for row in self.graph.conn.execute(
+            "SELECT digest,node_id,child_id,receipt_digest,record_json "
+            "FROM research_verified_evaluations ORDER BY digest"
+        ):
+            if row["node_id"] not in nodes:
+                continue
+            try:
+                body = json.loads(row["record_json"])
+                encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            except (TypeError, ValueError) as exc:
+                raise ResearchTreeError("stored evaluator link is malformed") from exc
+            if hashlib.sha256(encoded.encode()).hexdigest() != row["digest"]:
+                raise ResearchTreeError("stored evaluator link digest is invalid")
+            if body.get("classification") != "PUBLIC_DEV":
+                continue
+            current = self._verified_evaluation(row["node_id"], row["child_id"], row["receipt_digest"])
+            if current != body or current["classification"] != "PUBLIC_DEV":
+                raise ResearchTreeError("stored DEV evaluator link is stale")
+            values.append({**body, "digest": row["digest"]})
+        return values
+
     def child_evidence(self, parent_id: str) -> list[dict[str, Any]]:
         """Rebuild all completed child findings, keeping their source and uncertainty."""
         nodes, edges = self._nodes()
@@ -368,7 +655,8 @@ class ResearchTree:
         evidence; its content-addressed history can therefore be replayed.
         """
         records = self.child_evidence(parent_id)
-        if not records:
+        verified = self.public_verified_evaluations(parent_id)
+        if not records and not verified:
             return None
         stances: dict[str, set[str]] = {}
         for item in records:
@@ -381,9 +669,13 @@ class ResearchTree:
             action = "FOLLOW_UP_SUPPORT"
         else:
             action = "COLLECT_MORE_EVIDENCE"
+        if verified:
+            action = "REVIEW_VERIFIED_DEV_RESULTS"
         body = {"schema": "research-parent-decision-v1", "campaign_id": self.campaign_id,
                 "parent_id": parent_id, "action": action, "evidence": records,
                 "status": "UNVERIFIED_RESEARCH_FOLLOWUP"}
+        if verified:
+            body["verified_dev_evaluations"] = verified
         encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         conn = self.graph.conn

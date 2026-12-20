@@ -1804,6 +1804,9 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                     max_iterations=iterations,
                     idea_breadth=getattr(args, "idea_breadth", None),
                     idea_max_depth=getattr(args, "idea_max_depth", None),
+                    idea_stagnation_patience=getattr(args, "idea_stagnation_patience", None),
+                    idea_min_improvement=getattr(args, "idea_min_improvement", None),
+                    idea_probe_limit=getattr(args, "idea_probe_limit", None),
                 )
             else:
                 result = {
