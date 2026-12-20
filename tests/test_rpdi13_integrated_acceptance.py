@@ -1339,19 +1339,23 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             durable_candidates = {node["node_id"] for node in child_graph.scheduling_snapshot()["nodes"]
                                   if node["payload"].get("candidate_snapshot_id") is not None}
             assert {item["node_id"] for item in trace} == durable_candidates
-            assert len(trace) == len(durable_candidates) == 1
-            assert trace[0]["decision"] == "ACCEPTED"
-            assert trace[0]["trace_status"] == "AVAILABLE"
-            original_decision = trace[0]["research_decision"]
+            # The integration gate rejects two candidates before accepting the
+            # third, and the durable report keeps the decision trace for all
+            # three attempts.
+            assert len(trace) == len(durable_candidates) == 3
+            assert [item["decision"] for item in trace] == ["REJECTED", "REJECTED", "ACCEPTED"]
+            accepted_trace = trace[-1]
+            assert accepted_trace["trace_status"] == "AVAILABLE"
+            original_decision = accepted_trace["research_decision"]
             assert original_decision["status"] == "AVAILABLE"
             assert original_decision["portfolio_sha256"] == task.source_artifact_sha256
             assert original_decision["selected_hypothesis_id"] == task.hypothesis_id
             assert {item["id"] for item in original_decision["alternatives"]} == {
                 item["id"] for item in selected_portfolio["candidates"]}
             assert original_decision["selection_reason"] == selected_portfolio["core_selection"]["reason"]
-            assert trace[0]["evaluation_receipts"] and trace[0]["integration_evidence"]
+            assert accepted_trace["evaluation_receipts"] and accepted_trace["integration_evidence"]
             assert any(row["metric"] is not None and row["budget_proofs"]
-                       for row in trace[0]["evaluation_receipts"] if row["tier"] == "dev")
+                       for row in accepted_trace["evaluation_receipts"] if row["tier"] == "dev")
 
             def validate_refs(items):
                 for item in items:
@@ -1418,7 +1422,9 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 restored = ResearchTree(graph=reopened, queue=queue, campaign_id=entry.campaign_id,
                                         state_root=state_root)
                 assert restored.record_evaluation(task.source_node_id, child_id, receipt_row[0]) == verified
-                assert reopened.conn.execute("SELECT COUNT(*) FROM research_verified_evaluations").fetchone()[0] == 1
+                assert reopened.conn.execute(
+                    "SELECT COUNT(*) FROM research_verified_evaluations"
+                ).fetchone()[0] == 3
             finally:
                 reopened.close()
             comparison = final_report["optimization_report"]["baseline_candidate_delta"]
