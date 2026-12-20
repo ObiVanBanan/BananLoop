@@ -378,6 +378,10 @@ def cmd_campaign_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _start_should_resume(reused_campaign: bool, campaign_status: str | None) -> bool:
+    return reused_campaign and campaign_status != "READY"
+
+
 def cmd_start(args: argparse.Namespace) -> int:
     # The bootstrap budget belongs to the user's start request, so repository
     # discovery and safety checks consume it too (not just the agent phase).
@@ -503,7 +507,13 @@ def cmd_start(args: argparse.Namespace) -> int:
     }, indent=2, ensure_ascii=False))
     if args.prepare_only:
         return 0
-    return cmd_run(args, resume=reused_campaign)
+    # A supervised prepare creates a READY campaign database before Engine has
+    # run. Its explicit confirmation is the first execution, not a resume; a
+    # resume control would be rejected from READY and leave the launcher failed.
+    return cmd_run(
+        args,
+        resume=_start_should_resume(reused_campaign, campaign["status"] if reused_campaign else None),
+    )
 
 
 def _open(args: argparse.Namespace) -> tuple[RuntimePaths, CampaignStore, Engine]:

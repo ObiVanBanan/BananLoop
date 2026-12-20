@@ -1,7 +1,19 @@
 import json
 import pytest
 
-from bananloop.cli import MAX_FROZEN_PORTFOLIO_BYTES, _agent_config, _read_frozen_portfolio, parser
+from bananloop.cli import (
+    MAX_FROZEN_PORTFOLIO_BYTES, _agent_config, _read_frozen_portfolio,
+    _start_should_resume, parser,
+)
+
+
+def test_studio_prepared_campaign_starts_engine_without_resume():
+    # `start --prepare-only` has already initialized the database as READY;
+    # explicit Studio confirmation must enter the first Engine run.
+    assert _start_should_resume(True, "READY") is False
+    assert _start_should_resume(True, "PAUSED_USER") is True
+    assert _start_should_resume(True, "RUNNING") is True
+    assert _start_should_resume(False, None) is False
 
 
 def test_goal_uses_profile_default_backend(tmp_path):
