@@ -13,7 +13,7 @@ from .application import CampaignApplication
 from .bootstrap import BootstrapError, bootstrap_campaign
 from .bootstrap_state import bootstrap_status, write_bootstrap_status
 from .agent_profiles import AgentProfileError, load_agent_profiles
-from .contracts import AgentConfig, BudgetSpec, CampaignSpec, Direction, GuardrailSpec, MetricSpec, NonRegressionSpec, PairedComparison, PivotDecisionCommand, PivotProposal, RuntimePaths
+from .contracts import AgentConfig, BudgetSpec, CampaignSpec, Direction, GuardrailSpec, MetricSpec, NonRegressionSpec, PairedComparison, PivotDecisionCommand, PivotProposal, RuntimePaths, utc_now
 from .codex_hook import main as codex_hook_main
 from .engine import ControlledInterruption, Engine, EngineError
 from .export import export_champion
@@ -379,6 +379,9 @@ def cmd_campaign_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    # The bootstrap budget belongs to the user's start request, so repository
+    # discovery and safety checks consume it too (not just the agent phase).
+    bootstrap_requested_at = utc_now()
     repo = Path(args.repo).resolve()
     discovery = discover_project(repo)
     print("[BananLoop] Inspecting repository", flush=True)
@@ -401,7 +404,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         print("[BananLoop] No benchmark/data/config resources discovered by filename", flush=True)
     if not args.allow_dirty:
         assert_clean_source(repo)
-    bootstrap_started_at = None
+    bootstrap_started_at = bootstrap_requested_at
     new_reservation = True
     if args.state_dir:
         paths = _paths(repo, args.state_dir)
