@@ -612,6 +612,17 @@ def test_bootstrap_contract_repairs_request_for_detected_runtime(tmp_path: Path,
     assert _bootstrap_contract_error(plan, task) is not None
 
 
+def test_bootstrap_accepts_missing_implementation_when_summary_mentions_working_python(tmp_path: Path):
+    task = _bootstrap_task(tmp_path, "Improve addition accuracy", "deadbeef", AgentConfig(kind="codex"))
+    task["repository"]["detected_python_runtimes"] = [{"executable": "/usr/bin/python3", "version": "3.12.15"}]
+    plan = BootstrapPlan.model_validate(_bootstrap_payload(
+        status="needs_input",
+        needs_input=["Добавьте в репозиторий исходный код проверяемой функции сложения двух целых чисел."],
+        summary="В репозитории отсутствует функция сложения, которую требуется проверить. Python 3.12.15 доступен.",
+    ))
+    assert _bootstrap_contract_error(plan, task) is None
+
+
 @pytest.mark.parametrize(
     "message_text",
     [

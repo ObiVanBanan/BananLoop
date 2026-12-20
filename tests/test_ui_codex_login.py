@@ -1,8 +1,8 @@
 """Tests for the isolated, official Codex app-server login ceremony (no real network)."""
 from __future__ import annotations
 
-import os
-import stat
+import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -11,7 +11,7 @@ from pathlib import Path
 from bananloop.ui_codex_login import CodexDeviceLogin, LoginUnavailable
 
 
-def fake_binary(root: Path, *, invalid_url: bool = False, auto_complete: bool = False) -> str:
+def fake_binary(root: Path, monkeypatch, *, invalid_url: bool = False, auto_complete: bool = False) -> str:
     binary = root / "fake-codex"
     binary.write_text(textwrap.dedent(f'''\
         #!/usr/bin/env python3
@@ -38,13 +38,21 @@ def fake_binary(root: Path, *, invalid_url: bool = False, auto_complete: bool = 
                 send({{'id':msg['id'],'result':{{}}}})
             else: raise AssertionError(msg['method'])
     '''))
-    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    # CreateProcess cannot execute a Unix shebang. Keep the production argv
+    # assertion, but run this test-only fake using the current interpreter.
+    real_popen = subprocess.Popen
+
+    def start_fake(argv, **kwargs):
+        assert argv == [str(binary), "app-server"]
+        return real_popen([sys.executable, str(binary), "app-server"], **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", start_fake)
     return str(binary)
 
 
-def test_device_login_and_completion():
+def test_device_login_and_completion(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:
-        login = CodexDeviceLogin(codex_path=fake_binary(Path(tmp), auto_complete=True), timeout=3)
+        login = CodexDeviceLogin(codex_path=fake_binary(Path(tmp), monkeypatch, auto_complete=True), timeout=3)
         try:
             state = login.start()
             assert state['phase'] in ('pending','completed')
@@ -58,9 +66,9 @@ def test_device_login_and_completion():
         finally: login.close()
 
 
-def test_device_login_cancel():
+def test_device_login_cancel(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:
-        login = CodexDeviceLogin(codex_path=fake_binary(Path(tmp)), timeout=3)
+        login = CodexDeviceLogin(codex_path=fake_binary(Path(tmp), monkeypatch), timeout=3)
         try:
             assert login.start()['phase']=='pending'
             assert login.cancel()['phase']=='cancelled'
@@ -68,9 +76,9 @@ def test_device_login_cancel():
         finally: login.close()
 
 
-def test_device_login_rejects_untrusted_url():
+def test_device_login_rejects_untrusted_url(monkeypatch):
     with tempfile.TemporaryDirectory() as tmp:
-        login = CodexDeviceLogin(codex_path=fake_binary(Path(tmp),invalid_url=True), timeout=3)
+        login = CodexDeviceLogin(codex_path=fake_binary(Path(tmp), monkeypatch, invalid_url=True), timeout=3)
         try:
             try: login.start()
             except LoginUnavailable: pass

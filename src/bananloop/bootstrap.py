@@ -494,8 +494,8 @@ def _bootstrap_contract_error(
             "bootstrap requested goal/intent input even though the top-level "
             "goal is already present and authoritative"
         )
-    if runtimes and re.search(r"python|интерпретатор", plan.summary or "", re.IGNORECASE) and request_words.search(plan.summary or ""):
-        return "bootstrap requested a Python interpreter/path despite detected working runtimes; try the supplied runtimes first"
+    # needs_input is mandatory for this status and is checked item by item above.
+    # The summary can mention a working Python alongside an unrelated absence.
     return None
 
 
