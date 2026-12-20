@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,6 +25,7 @@ from .contracts import (
 )
 from .integrity import discover_evaluation_assets, sha256_evaluation_asset
 from .readiness import ReadinessError, run_bootstrap_readiness
+from .process import ProcessCancelled, check_process_control, process_control
 from .store import CampaignStore, StoreError, campaign_db_initialized
 from .wizard import discover_project
 from .workspace import WorkspaceManager, current_commit
@@ -574,6 +577,35 @@ def bootstrap_campaign(
     deadline_seconds: int = 14400,
     plateau_experiments: int = 3,
     selection_mode: str = "deterministic",
+    started_at: str | None = None,
+) -> tuple[BootstrapPlan, CampaignSpec | None]:
+    """Prepare a campaign under one deadline, including evaluator readiness."""
+    started = datetime.fromisoformat(started_at) if started_at else datetime.now(timezone.utc)
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    deadline = started + timedelta(seconds=deadline_seconds)
+    remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+    monotonic_deadline = time.monotonic() + max(0.0, remaining)
+    try:
+        with process_control(lambda: "DEADLINE_REACHED" if time.monotonic() >= monotonic_deadline else None):
+            check_process_control()
+            return _bootstrap_campaign(
+                repo=repo, goal=goal, paths=paths, agent_config=agent_config,
+                agent_timeout_seconds=agent_timeout_seconds, max_experiments=max_experiments,
+                max_attempts=max_attempts, max_agent_calls=max_agent_calls,
+                max_evaluator_calls=max_evaluator_calls, deadline_seconds=deadline_seconds,
+                plateau_experiments=plateau_experiments, selection_mode=selection_mode,
+                started_at=started.isoformat(),
+            )
+    except ProcessCancelled as exc:
+        raise BootstrapError("campaign bootstrap deadline reached") from exc
+
+
+def _bootstrap_campaign(
+    *, repo: Path, goal: str, paths: RuntimePaths, agent_config: AgentConfig,
+    agent_timeout_seconds: int, max_experiments: int, max_attempts: int,
+    max_agent_calls: int, max_evaluator_calls: int, deadline_seconds: int,
+    plateau_experiments: int, selection_mode: str, started_at: str,
 ) -> tuple[BootstrapPlan, CampaignSpec | None]:
     """Turn repo + goal into an approved CampaignSpec without touching source checkout."""
 
@@ -634,6 +666,7 @@ def bootstrap_campaign(
                 workspace.workspace,
                 timeout=agent_timeout_seconds,
             )
+            check_process_control()
             raw = adapter.normalize_result(task, raw)
             plan = BootstrapPlan.model_validate(raw)
             plan = _bind_plan_runtime(plan, task)
@@ -882,9 +915,10 @@ def bootstrap_campaign(
         selection_mode=selection_mode,
     )
 
+    check_process_control()
     store = CampaignStore(paths.db)
     try:
-        store.initialize(spec)
+        store.initialize(spec, created_at=started_at)
         store.event(
             "CAMPAIGN_BOOTSTRAPPED",
             {

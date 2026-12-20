@@ -110,7 +110,7 @@ def campaign_ui_view(repo: str, campaign_id: str) -> dict[str, Any]:
     paths, _ = app.resolve()
     if not campaign_db_initialized(paths.db):
         return {"schema_version": 1, "source_schema": 0, "campaign_id": campaign_id,
-                "goal": "", "status": "RESERVED", "revision": 0,
+                "goal": "", "status": app.status()["status"], "revision": 0,
                 "nodes": [], "edges": [], "groups": [], "partial": False,
                 "capabilities": {"graph": False, "reasons": False, "engine_writes": False}}
     if app._schema_version(paths.db) == 5:

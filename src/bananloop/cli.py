@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .application import CampaignApplication
 from .bootstrap import BootstrapError, bootstrap_campaign
+from .bootstrap_state import bootstrap_status, write_bootstrap_status
 from .agent_profiles import AgentProfileError, load_agent_profiles
 from .contracts import AgentConfig, BudgetSpec, CampaignSpec, Direction, GuardrailSpec, MetricSpec, NonRegressionSpec, PairedComparison, PivotDecisionCommand, PivotProposal, RuntimePaths
 from .codex_hook import main as codex_hook_main
@@ -302,7 +303,7 @@ def cmd_campaigns_list(args: argparse.Namespace) -> int:
     payload = []
     for entry, active in registry.list():
         state = registry._validate_state_path(entry.state_path, entry.origin)
-        status = "RESERVED"
+        status = bootstrap_status(state)
         db = state / "campaign.sqlite3"
         if campaign_db_initialized(db):
             store = CampaignStore(db)
@@ -400,6 +401,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         print("[BananLoop] No benchmark/data/config resources discovered by filename", flush=True)
     if not args.allow_dirty:
         assert_clean_source(repo)
+    bootstrap_started_at = None
+    new_reservation = True
     if args.state_dir:
         paths = _paths(repo, args.state_dir)
         if campaign_db_initialized(paths.db):
@@ -408,10 +411,11 @@ def cmd_start(args: argparse.Namespace) -> int:
             )
     else:
         registry = CampaignRegistry(repo)
-        entry, state_root, _ = registry.reserve(args.goal, getattr(args, "request_id", None))
+        entry, state_root, new_reservation = registry.reserve(args.goal, getattr(args, "request_id", None))
         paths = RuntimePaths.for_repo(repo, state_root)
         paths.ensure()
         args.campaign_id = entry.campaign_id
+        bootstrap_started_at = entry.created_at
 
     reused_campaign = False
     if campaign_db_initialized(paths.db):
@@ -442,6 +446,10 @@ def cmd_start(args: argparse.Namespace) -> int:
                         print(json.dumps({"status": campaign["status"], "state": str(paths.root), "campaign_id": _display_campaign_id(args, paths)}, indent=2))
                         return 0
                 else:
+                    state_path = paths.root / "bootstrap-state.json"
+                    if (state_path.exists() or (paths.root / "bootstrap-plan.json").exists() or not new_reservation) and bootstrap_status(paths.root) != "PAUSED_NEEDS_INPUT":
+                        raise BootstrapError("bootstrap outcome is UNKNOWN; refusing automatic retry")
+                    write_bootstrap_status(paths.root, "STARTED")
                     plan, spec = bootstrap_campaign(
                         repo=repo,
                         goal=args.goal,
@@ -455,7 +463,10 @@ def cmd_start(args: argparse.Namespace) -> int:
                         deadline_seconds=args.deadline_seconds,
                         plateau_experiments=args.plateau,
                         selection_mode=getattr(args, "selector_mode", "deterministic"),
+                        started_at=bootstrap_started_at,
                     )
+                    if spec is None:
+                        write_bootstrap_status(paths.root, "PAUSED_NEEDS_INPUT")
         except CampaignLockError as exc:
             print(f"BananLoop error: {exc}", file=sys.stderr)
             return 2

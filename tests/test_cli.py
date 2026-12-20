@@ -225,7 +225,9 @@ def test_status_of_reserved_campaign_does_not_create_campaign_db(tmp_path, capsy
     assert cmd_status(args) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload["status"] == "RESERVED"
+    # An uninitialized reservation without a durable bootstrap receipt may
+    # have been interrupted after dispatch, so its outcome is unknown.
+    assert payload["status"] == "UNKNOWN"
     assert payload["campaign_id"] == entry.campaign_id
     assert payload["initialized"] is False
     assert not paths.db.exists()

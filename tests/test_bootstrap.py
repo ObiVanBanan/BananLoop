@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -182,9 +184,11 @@ def test_repo_goal_bootstrap_creates_campaign_without_touching_source(tmp_path: 
     repo, source_base = make_repo(tmp_path)
     paths = RuntimePaths.for_repo(repo, tmp_path / "state")
 
+    started = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
     plan, spec = bootstrap_campaign(
         repo=repo,
         goal="improve fixture quality",
+        started_at=started,
         paths=paths,
         agent_config=AgentConfig(
             kind="command",
@@ -213,6 +217,7 @@ def test_repo_goal_bootstrap_creates_campaign_without_touching_source(tmp_path: 
 
     store = CampaignStore(paths.db)
     try:
+        assert store.campaign()["created_at"] == started
         persisted = store.spec()
         assert persisted.approved_hash() == spec.approved_hash()
         assert persisted.primary_metric.name == "quality"
@@ -226,6 +231,75 @@ def test_repo_goal_bootstrap_creates_campaign_without_touching_source(tmp_path: 
     assert record["bootstrap_attempts"][-1]["readiness"]["signal_sanity"]["reason"]
     assert record["bootstrap_request"]["goal"] == "improve fixture quality"
     assert record["bootstrap_request"]["repository"]["detected_python_runtimes"]
+
+
+def test_bootstrap_deadline_cancels_running_agent_and_reaps_process(tmp_path: Path, monkeypatch):
+    from bananloop import process
+
+    repo, _ = make_repo(tmp_path)
+    paths = RuntimePaths.for_repo(repo, tmp_path / "state")
+    marker = tmp_path / "started"
+    children = []
+    start_process = process.start_managed_process
+
+    def track_process(*args, **kwargs):
+        child = start_process(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(process, "start_managed_process", track_process)
+    script = f"import pathlib,time; pathlib.Path({str(marker)!r}).touch(); time.sleep(30)"
+    started = time.monotonic()
+    with pytest.raises(BootstrapError, match="deadline reached"):
+        bootstrap_campaign(
+            repo=repo, goal="improve fixture quality", paths=paths,
+            agent_config=AgentConfig(kind="command", command=[sys.executable, "-c", script]),
+            agent_timeout_seconds=30, deadline_seconds=2,
+        )
+    assert marker.exists()
+    assert time.monotonic() - started < 10
+    assert children and all(child.poll() is not None for child in children)
+    assert not paths.db.exists()
+
+
+def test_bootstrap_deadline_also_cancels_readiness(tmp_path: Path, monkeypatch):
+    from bananloop import bootstrap as module
+    from bananloop.process import run_process
+
+    repo, _ = make_repo(tmp_path)
+    paths = RuntimePaths.for_repo(repo, tmp_path / "state")
+    marker = tmp_path / "readiness-started"
+
+    def slow_readiness(**kwargs):
+        script = f"import pathlib,time; pathlib.Path({str(marker)!r}).touch(); time.sleep(30)"
+        run_process([sys.executable, "-c", script], cwd=repo, timeout=30)
+        pytest.fail("readiness must be cancelled")
+
+    monkeypatch.setattr(module, "run_bootstrap_readiness", slow_readiness)
+    with pytest.raises(BootstrapError, match="deadline reached"):
+        bootstrap_campaign(
+            repo=repo, goal="improve fixture quality", paths=paths,
+            agent_config=AgentConfig(kind="command", command=[sys.executable, "bootstrap_agent.py"]),
+            deadline_seconds=3,
+        )
+    assert marker.exists()
+    assert not paths.db.exists()
+
+
+def test_bootstrap_does_not_dispatch_after_deadline(tmp_path: Path, monkeypatch):
+    from bananloop import bootstrap as module
+
+    def should_not_start(**kwargs):
+        pytest.fail("expired bootstrap must not start")
+
+    monkeypatch.setattr(module, "_bootstrap_campaign", should_not_start)
+    started = (datetime.now(timezone.utc) - timedelta(seconds=20)).isoformat()
+    with pytest.raises(BootstrapError, match="deadline reached"):
+        bootstrap_campaign(
+            repo=tmp_path, goal="improve fixture quality",
+            paths=RuntimePaths.for_repo(tmp_path, tmp_path / "state"),
+            agent_config=AgentConfig(kind="codex"), started_at=started, deadline_seconds=1,
+        )
 
 
 def test_bootstrap_persists_core_frozen_protocol_manifest(tmp_path: Path):

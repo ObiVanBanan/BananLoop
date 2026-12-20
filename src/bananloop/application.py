@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from .bootstrap_state import bootstrap_status
 from .contracts import PivotDecisionCommand, PivotProposal, RuntimePaths, parse_legacy_campaign_spec, utc_now
 from .graph_store import GraphRepository, GraphStoreError, MutateGraph, V2CampaignStore
 from .operator_control import OperatorCommand, submit_control, submit_pivot_decision
@@ -138,7 +139,7 @@ class CampaignApplication:
             state_root = registry._validate_state_path(entry.state_path, entry.origin)
             paths = RuntimePaths.for_repo(self.repo, state_root)
             assert_safe_campaign_db(paths.db)
-            status = "RESERVED"
+            status = bootstrap_status(paths.root)
             updated_at = entry.updated_at
             schema_version = None
             mode = None
@@ -902,9 +903,9 @@ class CampaignApplication:
         paths, campaign_id = self.resolve()
         if not campaign_db_initialized(paths.db):
             return {
-                "status": "RESERVED", "stage": "BOOTSTRAP", "campaign_id": campaign_id,
+                "status": bootstrap_status(paths.root), "stage": "BOOTSTRAP", "campaign_id": campaign_id,
                 "state": str(paths.root), "initialized": False,
-                "hint": "rerun the same bananloop goal to continue bootstrap",
+                "hint": "bootstrap outcome is unconfirmed or requires input; inspect its durable state",
             }
         if self._schema_version(paths.db) == 5:
             return self.snapshot()
