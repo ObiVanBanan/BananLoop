@@ -1531,3 +1531,32 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         server.server_close()
         graph.close()
         queue.close()
+
+
+def test_dev_child_autonomy_fixture_uses_exact_capability_subsets():
+    """The Full Auto parent must contain literal child paths and tools."""
+    from bananloop.contracts import AutonomySpecV2
+
+    ranker = "src/optimizer/model/ranker.py"
+    parent_scope = AutonomyScopeV2(version=1, allowed_paths=("src/optimizer",),
+                                   max_child_depth=2, max_child_campaigns=1)
+    child_scope = AutonomyScopeV2(version=1, allowed_paths=(ranker,),
+                                  max_child_depth=0, max_child_campaigns=0)
+    parent_policy = CapabilityPolicyV2(
+        tools=("read_file", "list_files", "write_artifact", "write_file", "commit_candidate"),
+        read_paths=("README.md", ranker), write_paths=("**", ranker), backend="LOCAL",
+    )
+    child_policy = CapabilityPolicyV2(
+        tools=("read_file", "write_file", "commit_candidate"),
+        read_paths=("README.md", ranker), write_paths=(ranker,), backend="LOCAL",
+    )
+    def autonomy(scope, policy):
+        return AutonomySpecV2(mode="FULL_AUTO", scope_digest=scope.content_digest(),
+                              scope_version=scope.version, scope=scope, capability_policy=policy)
+    parent, child = autonomy(parent_scope, parent_policy), autonomy(child_scope, child_policy)
+    assert child.is_narrower_child_of(parent)
+    original_policy = parent_policy.model_copy(update={
+        "tools": tuple(tool for tool in parent_policy.tools if tool != "write_file"),
+        "write_paths": ("**",),
+    })
+    assert not child.is_narrower_child_of(autonomy(parent_scope, original_policy))

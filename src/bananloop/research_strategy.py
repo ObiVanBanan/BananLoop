@@ -13,6 +13,26 @@ def _encoded(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
+def _diagnose(scores: list[dict[str, Any]], policy: dict[str, Any]) -> dict[str, Any]:
+    """Independently recompute the trailing no-progress run from verified scores."""
+    direction = scores[0]["direction"]
+    best = scores[0]["candidate_metric"]
+    stale = 0
+    comparisons = []
+    for item in scores[1:]:
+        score = item["candidate_metric"]
+        delta = score - best if direction == "MAXIMIZE" else best - score
+        improved = delta > 0 and delta >= policy["min_improvement"]
+        comparisons.append({"evidence": item["digest"], "score": score,
+                            "previous_best": best, "delta": delta, "improved": improved})
+        if improved:
+            best, stale = score, 0
+        else:
+            stale += 1
+    return {"result": "NO_PROGRESS" if stale >= policy["patience"] else "PROGRESS",
+            "trailing_stale": stale, "best_score": best, "comparisons": comparisons}
+
+
 class ResearchStrategy:
     def __init__(self, tree: ResearchTree):
         self.tree = tree
@@ -71,9 +91,10 @@ class ResearchStrategy:
             else:
                 probes_used = self.conn.execute("SELECT COUNT(*) FROM research_strategy_events WHERE probe_ran=1").fetchone()[0]
                 ran = probes_used < policy["probe_limit"]
+                diagnosis = _diagnose(scores, policy) if ran else {"result": "NOT_RUN"}
                 result = {**payload, "event_id": identity, "probe": {
                     "name": "VERIFY_DEV_STAGNATION", "status": "COMPLETED" if ran else "LIMIT_REACHED",
-                    "result": "NO_PROGRESS" if ran else "NOT_RUN", "evidence": payload["evidence"] if ran else [],
+                    **diagnosis, "evidence": payload["evidence"] if ran else [],
                 }}
                 self.conn.execute("INSERT INTO research_strategy_events VALUES (?,?,?,?)",
                                   (identity, node_id, int(ran), _encoded(result)))
@@ -106,6 +127,16 @@ class ResearchStrategy:
             chain.reverse()
             records = self.tree._public_verified_for_nodes(set(chain))
             by_node = {node: [item for item in records if item["research_node_id"] == node] for node in chain}
+            # A committed stop remains binding even if later results make ordering ambiguous.
+            table = self.conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_strategy_events'").fetchone()
+            if table:
+                for ancestor in reversed(chain):
+                    event = self.conn.execute("SELECT event_json FROM research_strategy_events WHERE node_id=? ORDER BY event_id LIMIT 1", (ancestor,)).fetchone()
+                    if event:
+                        blocked[candidate] = json.loads(event[0])
+                        break
+                if candidate in blocked:
+                    continue
             # Multiple results on one node have no frozen ordering contract.
             if any(len(items) > 1 for items in by_node.values()):
                 continue

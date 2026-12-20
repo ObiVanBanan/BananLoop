@@ -337,22 +337,45 @@ class EvidenceOnlyAttemptAdapter:
                             and isinstance(parent_id, str)):
                         from .research_tree import ResearchTree
 
-                        decision = ResearchTree(
+                        tree = ResearchTree(
                             graph=self.graph, queue=self.queue, campaign_id=self.campaign_id,
                             state_root=self.state_root,
-                        ).parent_decision(parent_id)
-                        if decision is not None:
-                            ids = ",".join(item["evidence_id"] for item in decision["evidence"])
-                            summary_lines.insert(1,
-                                f"Parent research follow-up {decision['digest']}: "
-                                f"{decision['action']}; unverified evidence_ids={ids}. "
-                                "This is not an evaluator verdict or verified causal claim.")
-                            for outcome in decision.get("verified_dev_evaluations", ()):
-                                summary_lines.insert(2,
-                                    f"Independent public DEV candidate evaluation: "
-                                    f"branch={outcome['research_node_id']}, decision={outcome['decision']}, "
-                                    f"verifier_receipt={outcome['verifier_receipt_digest']}. "
-                                    "This verifies an evaluation outcome, not a causal claim.")
+                        )
+                        nodes, edges = tree._nodes()
+                        ancestor = parent_id
+                        seen = set()
+                        summaries = []
+                        while ancestor is not None:
+                            if ancestor in seen or ancestor not in nodes:
+                                raise EvidenceAdapterError("invalid research lineage")
+                            seen.add(ancestor)
+                            decision = tree.parent_decision(ancestor)
+                            if decision is not None:
+                                ids = ",".join(item["evidence_id"] for item in decision["evidence"])
+                                summaries.append(
+                                    f"Parent research follow-up {decision['digest']}: "
+                                    f"{decision['action']}; unverified evidence_ids={ids}. "
+                                    "This is not an evaluator verdict or verified causal claim.")
+                                for outcome in decision.get("verified_dev_evaluations", ()):
+                                    source_node = nodes[outcome["research_node_id"]]
+                                    source_job, source_result = tree._completed(source_node)
+                                    experiment = (tree._executed_experiment_id(source_result, source_job["job_id"])
+                                                  or source_node["payload"].get("registered_experiment_id"))
+                                    summaries.append(
+                                        f"Independent public DEV candidate evaluation: branch={outcome['research_node_id']}, "
+                                        f"source_job={outcome['research_job_id']}, experiment={experiment or 'unavailable'}, "
+                                        f"child_campaign={outcome['optimization_campaign_id']}, decision={outcome['decision']}, "
+                                        f"metric={outcome['metric_field']}, direction={outcome['direction']}, "
+                                        f"baseline={outcome['baseline_metric']}, candidate={outcome['candidate_metric']}, "
+                                        f"baseline_receipt={outcome['baseline_receipt_digest']}, "
+                                        f"candidate_receipt={outcome['candidate_receipt_digest']}, "
+                                        f"verifier_receipt={outcome['verifier_receipt_digest']}. "
+                                        "This verifies an evaluation outcome, not a causal claim.")
+                            next_ancestor = nodes[ancestor]["payload"].get("parent_node_id")
+                            if next_ancestor is not None and (next_ancestor, ancestor, "REQUIRES") not in edges:
+                                raise EvidenceAdapterError("missing research lineage prerequisite")
+                            ancestor = next_ancestor
+                        summary_lines[1:1] = summaries
                     context_fields["dev_summary"] = {
                         "value": "\n".join(summary_lines)[:12000],
                         "classification": "DEV_AGGREGATE", "source_ref": source_ref,

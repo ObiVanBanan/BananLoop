@@ -669,7 +669,7 @@ class ResearchTree:
             action = "FOLLOW_UP_SUPPORT"
         else:
             action = "COLLECT_MORE_EVIDENCE"
-        if verified:
+        if verified and action != "INVESTIGATE_CONFLICT":
             action = "REVIEW_VERIFIED_DEV_RESULTS"
         body = {"schema": "research-parent-decision-v1", "campaign_id": self.campaign_id,
                 "parent_id": parent_id, "action": action, "evidence": records,

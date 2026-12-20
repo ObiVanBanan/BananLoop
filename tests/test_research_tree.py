@@ -2,13 +2,13 @@
 import pytest
 
 from bananloop.graph_store import GraphRepository
-from bananloop.research_tree import ResearchTreeError
+from bananloop.research_tree import ResearchTree, ResearchTreeError
 from bananloop.v2_research_runtime import V2ResearchRuntime
 from bananloop.worker_queue import DurableWorkerQueue
 from test_v2_research_runtime import _runtime, make_researcher_invoke
 
 
-def test_fork_and_child_evidence_survive_restart(tmp_path):
+def test_fork_and_child_evidence_survive_restart(tmp_path, monkeypatch):
     runtime, graph, queue = _runtime(tmp_path, max_agent_calls=4, role_calls_per_instance=4)
     observed = []
 
@@ -86,6 +86,40 @@ def test_fork_and_child_evidence_survive_restart(tmp_path):
         assert {item["stance"] for item in conflict["evidence"]} == {"SUPPORTS", "REFUTES"}
         assert decision["digest"] != conflict["digest"]
         assert graph.conn.execute("SELECT COUNT(*) FROM research_parent_decisions").fetchone()[0] == 2
+        def verified(_self, node_id, child_id, receipt):
+            job = _self._completed(_self._nodes()[0][node_id])[0]
+            return {"research_node_id": node_id, "research_job_id": job["job_id"],
+                    "optimization_campaign_id": child_id, "classification": "PUBLIC_DEV",
+                    "decision": "PASS" if child_id == "child-pass" else "FAIL",
+                    "metric_field": "quality", "direction": "MAXIMIZE", "baseline_metric": 1.0,
+                    "candidate_metric": 1.2 if child_id == "child-pass" else 0.8,
+                    "baseline_receipt_digest": "base-" + child_id,
+                    "candidate_receipt_digest": "candidate-" + child_id,
+                    "verifier_receipt_digest": receipt}
+        monkeypatch.setattr(ResearchTree, "_verified_evaluation", verified)
+        tree = runtime.idea_tree()
+        for child, campaign in zip(children, ("child-pass", "child-fail")):
+            tree.record_evaluation(child, campaign, "verifier-" + campaign)
+        conflict = tree.parent_decision("explore")
+        assert conflict["action"] == "INVESTIGATE_CONFLICT"
+        assert len(conflict["verified_dev_evaluations"]) == 2
+        grandchildren = tree.fork(remaining, candidate_ids=("memory_followup", "independent_alternative"))
+        graph.close()
+        queue.close()
+        graph = GraphRepository.open(str(tmp_path / "campaign.sqlite3"))
+        queue = DurableWorkerQueue(tmp_path / "registry.sqlite3")
+        runtime = V2ResearchRuntime(graph=graph, queue=queue, campaign_id="campaign-test",
+                                    state_root=tmp_path, role_registry=roles)
+        scheduled = next(item.node_id for item in runtime.plan().candidates if item.node_id in grandchildren)
+        runtime.run_one(node_id=scheduled, visible_paths=["README.md"],
+                        invoke=make_researcher_invoke(reply))
+        summary = observed[-1]["role_context"]["dev_summary"]
+        assert "INVESTIGATE_CONFLICT" in summary
+        for campaign in ("child-pass", "child-fail"):
+            for detail in (campaign, "base-" + campaign, "candidate-" + campaign, "verifier-" + campaign):
+                assert detail in summary
+        assert "source_job=" in summary and "experiment=" in summary
+        assert "baseline=1.0" in summary and "candidate=1.2" in summary and "candidate=0.8" in summary
         with pytest.raises(Exception, match="immutable"):
             graph.conn.execute("DELETE FROM research_parent_decisions")
     finally:

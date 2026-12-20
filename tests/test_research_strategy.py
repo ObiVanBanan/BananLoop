@@ -6,7 +6,7 @@ exercise genuine receipts and must not be inferred from these score fixtures.
 import pytest
 
 from bananloop.graph_store import GraphRepository
-from bananloop.research_strategy import ResearchStrategy
+from bananloop.research_strategy import ResearchStrategy, _diagnose
 from bananloop.research_tree import ResearchTree, ResearchTreeError
 from bananloop.v2_research_runtime import V2ResearchRuntime
 from bananloop.worker_queue import DurableWorkerQueue
@@ -68,11 +68,18 @@ def test_score_convergence_stops_only_one_branch_and_caps_probe(
         assert event["scores"] == [1.0, branch_score]
         assert len(event["evidence"]) == 2
         assert event["probe"]["status"] == ("COMPLETED" if probe_limit else "LIMIT_REACHED")
+        if probe_limit:
+            assert event["probe"]["trailing_stale"] == 1
+            assert event["probe"]["comparisons"][0]["score"] == branch_score
+            assert event["probe"]["comparisons"][0]["improved"] is False
         assert row[1] == probe_limit
         assert event["strategy"] == "CONTINUE_ELIGIBLE_SIBLINGS"
         assert event["automatic_pivot"] is False
         assert [item.node_id for item in runtime.plan().candidates] == [sibling]
         assert graph.conn.execute("SELECT COUNT(*) FROM research_strategy_events").fetchone()[0] == 1
+        # A second valid link makes the lineage ambiguous, but cannot undo the stop.
+        tree.record_evaluation(branch, "fixture-branch-second", "c" * 64)
+        assert [item.node_id for item in runtime.plan().candidates] == [sibling]
         roles = runtime.role_registry
         graph.close()
         queue.close()
@@ -88,3 +95,18 @@ def test_score_convergence_stops_only_one_branch_and_caps_probe(
     finally:
         queue.close()
         graph.close()
+
+
+def test_diagnostic_computes_stagnation_and_counter_case():
+    policy = {"patience": 2, "min_improvement": 0.1}
+    def evidence(values):
+        return [{"digest": str(i), "candidate_metric": value, "direction": "MAXIMIZE"}
+                for i, value in enumerate(values)]
+    stagnant = _diagnose(evidence([1.0, 1.03, 1.04]), policy)
+    assert stagnant["result"] == "NO_PROGRESS"
+    assert stagnant["trailing_stale"] == 2
+    assert stagnant["comparisons"][-1]["previous_best"] == 1.0
+    counter = _diagnose(evidence([1.0, 1.03, 1.2]), policy)
+    assert counter["result"] == "PROGRESS"
+    assert counter["trailing_stale"] == 0
+    assert counter["best_score"] == 1.2
