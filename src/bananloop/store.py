@@ -607,7 +607,7 @@ class CampaignStore:
     def close(self) -> None:
         self.conn.close()
 
-    def initialize(self, spec: CampaignSpec) -> None:
+    def initialize(self, spec: CampaignSpec, *, created_at: str | None = None) -> None:
         if not isinstance(spec, CampaignSpec):
             raise StoreError("legacy campaign store only accepts schema_version=1 specs")
         if self.conn.execute("SELECT 1 FROM campaigns WHERE id=1").fetchone():
@@ -615,7 +615,7 @@ class CampaignStore:
         now = utc_now()
         self.conn.execute(
             "INSERT INTO campaigns(id,spec_json,spec_hash,status,created_at,updated_at) VALUES(1,?,?,?,?,?)",
-            (spec.model_dump_json(), spec.approved_hash(), "READY", now, now),
+            (spec.model_dump_json(), spec.approved_hash(), "READY", created_at or now, now),
         )
         self.event("CAMPAIGN_CREATED", {"spec_hash": spec.approved_hash()})
         self.conn.commit()

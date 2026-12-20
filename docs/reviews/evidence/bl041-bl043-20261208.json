@@ -1,0 +1,70 @@
+{
+  "bl041": {
+    "blockers": [],
+    "bound_preflight_sha256": "b92c4e20139a967a0a55f23adc47771c96096772c272f16913528835531606c2",
+    "catalogue_sha256": "37c224cbe9aaa251d0f9a18f980a91ae4d2a4836bc1d7efdef8e18a20f46376f",
+    "eligible_task_count": 12,
+    "fresh_public_dev_evidence": "docs/reviews/evidence/bl041-public-dev-20261208.json",
+    "implementation_gate_count": 6,
+    "invalid_candidate_tests_rejected": 3,
+    "manifest_sha256": "8af713fc1172e10ebfc6122487b01debe4dd700c95def65f6c1cdb3f053a15ba",
+    "private_source_disclosure": "Internal non-RPDI diagnostic only; no blind or independent HOLDOUT claim.",
+    "proxy_metric_payload_rejections": 3,
+    "public_dev_task_count": 3,
+    "runtime_descriptor_count": 12,
+    "runtime_descriptor_sha256": {
+      "act-tensor-sparse-panel-imputation-r2": "0b545c64bf0acbc09d95773f63285633e71ccdc000aca15e7c45b3ca851aeb3f",
+      "budgeted-imputation-mcar50": "9ab33113e63e1b02423005e96d17d72782b5c7cf26fd8e2bf3bca8da7bc6776d",
+      "carps-star-discrepancy-subset-select": "00310d6c4c25fc0d2fc0d1fcf40c04f042c64a89dc1871ffb11bb48abc1f5655",
+      "causalpfn-cate-pehe-ihdp-surfaceb": "d20c6c471129ef7c3fbbe312ccb23577a8b33c78262bdc50a30c16bfddd91bdb",
+      "cpu-decoder-graph-executor": "a93a1b0918c9eb2c11325f584eff4abf6198b6e3a418a7ecdda206a360f9adf3",
+      "cpu-llm-decode-throughput": "2ae8ea9f3e867a0032627e418d4ca8f3aac5df0a93a787a0464854fde18d6eb8",
+      "dctabeval-aeac-pooled-cat-statistics": "34ecba9a288b6280febe854edd44529ef33084911c53bbc587a1828859540b19",
+      "hicard-latent-encoder": "043f0bb1a111fdb04a154a05447ed3257f22a5dc45b54c2958981ccd6eb9a95b",
+      "label-efficient-risk-estimator": "0a7aa17159a27ba8923f8f417d2cb5ba68c865d598c2f289004333bbf6174895",
+      "shortest-valid-ci-l2-ece": "7a3e0e666883a66aebe9f4169569763a14b829d5e23eb27f4a66f815046846d0",
+      "sketched-newton-cov-estimator": "416ecf566e9487ef6bb19095321d1ea1be384cb784e132fae8ebeb405e5acb77",
+      "sopcc-online-chance-constrained-policy": "0d6553090bba688f0a3efd9dcae4a83c315d6faf327ee10f1a3c803c90399c4b"
+    },
+    "status": "READY_NON_RPDI_DIAGNOSTIC"
+  },
+  "bl043": {
+    "ai_judge_calls": 0,
+    "archive_index_sha256": "d76456861b674bfba6e78a8d0c93afd8be26e68ced46072538227e9537e62dac",
+    "archive_indexed_file_count": 122,
+    "archive_path": "/home/sonik/bananloop-benchmark-env/runs/bl043-dryrun-20261208-final-archive",
+    "arm_count": 24,
+    "authorization_receipt": "NOT_PRESENT",
+    "completed_arm_count": 24,
+    "execute_command_available": true,
+    "execute_invoked": false,
+    "harbor_evaluations": 0,
+    "live_series": "NOT_STARTED",
+    "model_calls": 0,
+    "offline_fake_status": "OFFLINE_FAKE_COMPLETE",
+    "production_series_cli": "PRESENT: runner execute is wired to production_series.execute_production_cli on latest reviewed implementation."
+  },
+  "historical_result_note": "BL-041 public DEV evidence and BL-043 offline archive checks below describe the historical source SHA, not current production integration.",
+  "historical_source_sha": "5327417ec6fffddb9b5378ded9479bf82e406447",
+  "historical_verified_at_utc": "2026-12-08T03:31:26.726260Z",
+  "latest_bl043_review": {
+    "codex_stderr_limit_bytes": 1048576,
+    "codex_stdout_limit_bytes": 8388608,
+    "exact_sha_preflight": "Regenerated after this evidence record is committed; see external final review package.",
+    "implementation_source_sha": "a70add3950a416e64f060959c54ebe81d342a312",
+    "production_dispatcher": "PRESENT; owner receipt required",
+    "production_run_started": false,
+    "receipt_found": false,
+    "tests": "136 passed in 39.26s on the reviewed implementation tree",
+    "trust_policy_found": false
+  },
+  "live_limits": {
+    "dispatches": 0,
+    "reason": "A production execute path exists, but the protected ARE owner trust policy and signed receipt are absent; no launch occurred."
+  },
+  "schema": "bl041-bl043-verification-summary-v2",
+  "tests": {
+    "command_group": "BL-041 public scorer/catalogue; BL-043 runner, paired scoring, launcher, worker, watchdog and cleanup",
+    "result": "136 passed in 42.11s"
+  }
+}

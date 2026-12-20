@@ -203,6 +203,20 @@ def test_close_between_pivot_read_and_worker_admission_blocks_provider_dispatch(
     from bananloop.worker_queue import DurableWorkerQueue, WorkerQueueError
 
     parent, pivot = _durable_parent(tmp_path)
+    import hashlib
+    claim_dir = tmp_path / "state" / "single-full-consumption"
+    claim_dir.mkdir()
+    claim_token = "d" * 64
+    claim_path = claim_dir / f"{hashlib.sha256(pivot['child_campaign_id'].encode()).hexdigest()}.json"
+    claim_path.write_text(json.dumps({
+        "child_campaign_id": pivot["child_campaign_id"],
+        "authorization_sha256": claim_token,
+    }), encoding="utf-8")
+    from bananloop.v2_optimization_cli import _consume_single_full_child_claim
+    _consume_single_full_child_claim(
+        state_root=tmp_path / "state", campaign_id=pivot["child_campaign_id"],
+        claim_path=str(claim_path), claim_token=claim_token,
+    )
     args = Namespace(repo=tmp_path / "source", state_dir=tmp_path / "state")
     queue = DurableWorkerQueue(tmp_path / "state" / "campaign-registry.sqlite3")
     try:
@@ -214,6 +228,7 @@ def test_close_between_pivot_read_and_worker_admission_blocks_provider_dispatch(
         with pytest.raises(WorkerQueueError, match="child campaign allocation is not active"):
             queue.claim("close-race-job", "optimizer", lease_seconds=60)
         assert [e["event_type"] for e in queue.events("close-race-job")] == ["JOB_ENQUEUED"]
+        assert claim_path.with_name(claim_path.name + ".started").is_file()
     finally:
         queue.close()
 

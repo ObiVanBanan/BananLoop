@@ -13,6 +13,25 @@ from benchmarks.autoresearchexam.public_devkit import (
     run_public_devkit,
 )
 from benchmarks.autoresearchexam.public_devkit import _run_bounded_container
+from benchmarks.autoresearchexam.public_devkit import _stop_container
+
+
+def test_container_cleanup_uses_one_bounded_force_remove_then_absence_check(monkeypatch):
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        if argv[1:3] == ["ps", "-aq"]:
+            return type("Result", (), {"returncode": 0, "stdout": ""})()
+        return type("Result", (), {"returncode": 0, "stdout": ""})()
+
+    monkeypatch.setattr("benchmarks.autoresearchexam.public_devkit.subprocess.run", fake_run)
+    assert _stop_container("docker", "ci-test") == {"container_absent": True}
+    assert [call[0][1:] for call in calls] == [
+        ["rm", "-f", "ci-test"],
+        ["ps", "-aq", "--filter", "name=^/ci-test$"],
+    ]
+    assert [call[1]["timeout"] for call in calls] == [10, 5]
 
 
 def test_public_devkit_checks_image_pin_and_returns_only_frozen_aggregate(tmp_path, monkeypatch):
@@ -35,8 +54,8 @@ def test_public_devkit_checks_image_pin_and_returns_only_frozen_aggregate(tmp_pa
         assert "--network" in argv and argv[argv.index("--network") + 1] == "none"
         assert "--read-only" in argv and "--pull=never" in argv
         assert "readonly" in argv[argv.index("--mount") + 1]
-        assert argv[argv.index("--memory") + 1] == "1g"
-        assert argv[argv.index("--cpus") + 1] == "1"
+        assert argv[argv.index("--memory") + 1] == "14g"
+        assert argv[argv.index("--cpus") + 1] == "8"
         assert kwargs["execution_deadline"] == 220.0
         return "dev1 0 0.04 0.2\npanel mean over 42 cells: 0.1234\n"
     monkeypatch.setattr(

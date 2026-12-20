@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, "codex/**"]
   pull_request:
+  workflow_dispatch:
 
 # Keep the newest test run for each source branch. Push and pull_request
 # events intentionally share a group so duplicate triggers don't queue a

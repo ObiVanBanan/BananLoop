@@ -1,0 +1,55 @@
+{
+  "schema": "shortest-ci-cleanup-bound-v1",
+  "scope": "public shortest-CI evaluator source and local regression evidence; no model/scoring execution",
+  "cleanup_bound_seconds": {
+    "previously_accounted_cleanup_phases_total": 16.7,
+    "additional_sequential_cleanup_timeout": 10,
+    "worst_case_total": 26.7,
+    "configured_reserve": 30,
+    "slack_seconds": 3.3
+  },
+  "admission": {
+    "protocol_timeout_seconds": 3200,
+    "cleanup_reserve_seconds": 30,
+    "required_seconds": 3230,
+    "agent_limit_seconds": 3600,
+    "remaining_seconds": 370,
+    "enforcement": "Backend precheck requires full 3230s remaining; shared outer DEV guard also passes independently (minimum 3225s), without subtracting its reserve twice in the backend check."
+  },
+  "execution": {
+    "protocol_timeout_seconds": 3200,
+    "cleanup_reserve_seconds": 30,
+    "execution_cap_seconds": 3170,
+    "bounded_work_seconds": 3162,
+    "execution_slack_seconds": 8
+  },
+  "source_digests": {
+    "benchmarks/autoresearchexam/public_shortest_ci_dev.py": "146b0029023cfc229a404d0528bcd5958c4d4f71d2c0339a09f3f6afa5eace45",
+    "benchmarks/autoresearchexam/public_devkit.py": "8d933e805ff88abc98685681d76ffddb182e80bb6ac55dae6da52eb6cae9c011",
+    "benchmarks/autoresearchexam/shortest_ci_runner.py": "65aec058c65170ae57ba81269c5ec00326260a13944b642a93a205aae50a6e5b",
+    "benchmarks/autoresearchexam/build_shortest_ci_fixture.py": "f2897f7936b0816a479a3b0337d888c49c5a38aefc171f30b3703a08af4695f6",
+    "tests/test_shortest_ci_runner.py": "2888220ba36261916ab104d455e536ec6739562eead1bcb1e6d3398e9e97ec52",
+    "AGENTS.md": "fded47e04aa468171197084c40c0fa111871ae97fa3b3b67772afb2e5d47c88d"
+  },
+  "fixture_access": "No external fixture path is needed for these claims: the proof uses the tracked runtime source, public source constants, and test assertions. Full external task fixture bytes were not independently reviewed.",
+  "test_command": "pytest -q tests/test_shortest_ci_runner.py",
+  "test_result": "tests/test_shortest_ci_runner.py: 8 passed; exact-SHA CI pending for commit 2c3b8e6; this evidence will be committed in a subsequent revision",
+  "fresh_fixture": {
+    "path": "docs/reviews/evidence/shortest-ci-cleanup-2c3b8e6.fixture.json",
+    "sha256": "7945e2b365c5ebef2d20ed9c555efb70fe57ecbfa9e6aded91aee3eba3e425bf",
+    "evaluator_bundle_sha256": "213bcceb23f87278cf2f27daf465721fc3b5da8370ce0f59270a5a67be78d152",
+    "task_id": "shortest-valid-ci-l2-ece",
+    "task_version": "1.1.0",
+    "task_sha256": "5c6344e36db8db95f7a89aca961ba14de65874b27ca61de299ac4e2f54530ba3",
+    "mcp_contract_sha256": "5ec441bc0090607ee87a42e53350545c9ce8013b9a414f32be9b9844afb426fb"
+  },
+  "public_fixture_input_digests": {
+    "task_instruction": "be11f61a026312478f96b11af65a2872d7108682970b6a1d686fdf7996739726",
+    "task_descriptor": "5c6344e36db8db95f7a89aca961ba14de65874b27ca61de299ac4e2f54530ba3",
+    "public_task_dockerfile": "76b77309b993c68a5a64c854eda61b9d885492ca7c2199cc533181faee2a5118",
+    "public_task_requirements": "cf4d1dc9a101f290fca565d8a6fb4f3ca3f1ada0912c93a81bf37f3fcdf20973",
+    "public_panel_source": "9632aaea88db6983db037cbf546b8d79983b757fc68d6d9760a210c264a6297c",
+    "public_panel_data": "584b0d154d072140ad893f53487287d9e75bdfe4861846d5e6f1587f6178d2a9",
+    "mcp_contract": "dbe318c1cc3805d6d56bedf1d712e61e608e04f39638c6186292fdb0bd1920d9"
+  }
+}

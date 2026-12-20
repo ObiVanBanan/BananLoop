@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -51,15 +52,19 @@ def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
         raise ValueError("task identity/content does not match the frozen manifest")
     full_arms = [arm for arm in matches[0].get("arms", [])
                  if isinstance(arm, dict) and arm.get("system") == "bananloop_full"]
-    if len(full_arms) != 1 or full_arms[0].get("deadline_seconds") != runner.ARM_SECONDS:
+    single_full = manifest.get("kind") == "SINGLE_FULL_DEV"
+    expected_deadline = (600 if single_full else runner.ARM_SECONDS)
+    if len(full_arms) != 1 or full_arms[0].get("deadline_seconds") != expected_deadline:
         raise ValueError("manifest does not contain exactly one supported Full arm")
+    if single_full and (len(entries) != 1 or len(matches[0].get("arms", [])) != 1):
+        raise ValueError("single Full worker requires exactly one Full DEV arm")
     expected_arm_id = f"{matches[0].get('pair_id')}-bananloop_full"
     if not isinstance(arm_id, str) or arm_id != expected_arm_id:
         raise ValueError("arm_id does not match the selected manifest pair and Full system")
     if (isinstance(deadline_epoch, bool) or not isinstance(deadline_epoch, (int, float))
             or not math.isfinite(deadline_epoch)):
         raise ValueError("inherited deadline must be a finite epoch timestamp")
-    if deadline_epoch > time.time() + runner.ARM_SECONDS + 1:
+    if deadline_epoch > time.time() + expected_deadline + 1:
         raise ValueError("inherited deadline exceeds the manifest arm budget")
     # If launched under single_arm supervision, verify the serialized epoch,
     # watchdog process group, and inherited monotonic deadline before backend setup.
@@ -70,7 +75,104 @@ def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
     backend_kwargs = dict(backend_kwargs)
     if "manifest_sha256" in backend_kwargs and backend_kwargs["manifest_sha256"] != digest:
         raise ValueError("backend manifest identity differs from the frozen manifest")
+    if single_full:
+        scope = backend_kwargs.get("single_full_authorization")
+        if (not isinstance(scope, dict)
+                or scope.get("schema") != "bananloop-single-full-authorization-v1"
+                or scope.get("scope") != "SINGLE_FULL_DEV"
+                or scope.get("manifest_sha256") != digest
+                or scope.get("task_id") != task.get("task_id")
+                or scope.get("arm_id") != f"{task.get('task_id')}--bananloop_full"):
+            raise ValueError("Full worker requires exact single Full DEV authorization scope")
+        protocol_requirement = backend_kwargs.get("protocol_authority")
+        continuation = backend_kwargs.get("approved_child_continuation")
+    else:
+        protocol_requirement = backend_kwargs.get("series_protocol_requirement")
+        continuation = backend_kwargs.get("series_protocol_continuation")
+    if (not isinstance(protocol_requirement, dict)
+            or protocol_requirement.get("authority") != "DURABLE_VERIFIER_APPROVAL"
+            or protocol_requirement.get("task_id") != task.get("task_id")
+            or protocol_requirement.get("arm_id") != f"{task.get('task_id')}--bananloop_full"
+            or protocol_requirement.get("source_snapshot_id") != backend_kwargs.get("base_sha")
+            or not isinstance(protocol_requirement.get("protocol_id"), str)
+            or type(protocol_requirement.get("protocol_version")) is not int
+            or any(not isinstance(protocol_requirement.get(key), str)
+                   or len(protocol_requirement[key]) != 64
+                   or any(char not in "0123456789abcdef" for char in protocol_requirement[key])
+                   for key in ("protocol_digest", "approval_digest", "evaluator_bundle_sha256",
+                               "evaluator_fixture_sha256"))):
+        raise ValueError("Full worker requires an exact per-arm durable protocol authority")
+    if (not isinstance(continuation, dict)
+            or continuation.get("continuation_sha256") != runner.canonical_sha(
+                {key: value for key, value in continuation.items()
+                 if key != "continuation_sha256"})
+            or continuation.get("approval_digest") != protocol_requirement.get("approval_digest")
+            or Path(str(continuation.get("repo_path", ""))).resolve()
+               != Path(backend_kwargs.get("initial_repo", "")).expanduser().resolve()
+            or Path(str(continuation.get("state_root", ""))).resolve()
+               != Path(backend_kwargs.get("state_root", "")).expanduser().resolve()):
+        raise ValueError("Full worker requires the immutable exact-approved child continuation")
+    if single_full:
+        claim = backend_kwargs.get("single_full_claim")
+        if (not isinstance(claim, dict)
+                or not isinstance(claim.get("path"), str)
+                or claim.get("token") != scope.get("authorization_sha256")
+                or not re.fullmatch(r"[0-9a-f]{64}", str(claim.get("token", "")))
+                or continuation.get("child_campaign_id") is None):
+            raise ValueError("single Full worker requires the child-keyed consumption claim")
+        # Re-read the authoritative source and child DB snapshots at the
+        # worker boundary. A digest-shaped object is not proof of an
+        # independent verifier decision.
+        from .series_protocol_admission import _verify_full_approval
+        runtime_root_input = Path(backend_kwargs["runtime_root"]).expanduser()
+        runtime_path_input = runtime_root_input / f"{task['task_id']}.json"
+        if (runtime_root_input.is_symlink() or runtime_path_input.is_symlink()
+                or not runtime_root_input.is_dir() or not runtime_path_input.is_file()):
+            raise ValueError("single Full DEV runtime descriptor is missing or unsafe")
+        runtime_descriptor = runner.read_json(runtime_path_input)
+        binding = {
+            "source_campaign_db": continuation.get("source_campaign_db"),
+            "source_campaign_db_sha256": continuation.get("source_campaign_db_sha256"),
+            "approved_child_db": continuation.get("child_campaign_db"),
+            "approved_child_db_sha256": continuation.get("child_campaign_db_sha256"),
+            "campaign_id": protocol_requirement.get("campaign_id"),
+            "spec_hash": protocol_requirement.get("spec_hash"),
+            "proposal_digest": protocol_requirement.get("proposal_digest"),
+            "receipt_digest": protocol_requirement.get("receipt_digest"),
+            "approval_digest": protocol_requirement.get("approval_digest"),
+            "protocol_id": protocol_requirement.get("protocol_id"),
+            "protocol_version": protocol_requirement.get("protocol_version"),
+            "protocol_digest": protocol_requirement.get("protocol_digest"),
+            "child_campaign_id": protocol_requirement.get("child_campaign_id"),
+            "child_spec_hash": protocol_requirement.get("child_spec_hash"),
+            "evaluator_bundle_sha256": protocol_requirement.get("evaluator_bundle_sha256"),
+            "evaluator_fixture_sha256": protocol_requirement.get("evaluator_fixture_sha256"),
+            "role_registry_path": continuation.get("role_registry_path"),
+        }
+        try:
+            proof = _verify_full_approval(
+                binding, arm_id=f"{task['task_id']}--bananloop_full", task=task,
+                source_sha=backend_kwargs["base_sha"], manifest_sha256=digest,
+                runtime_descriptor=runtime_descriptor,
+            )
+        except Exception as exc:
+            raise ValueError("single Full DEV verifier authority revalidation failed") from exc
+        required_proof_fields = (
+            "campaign_id", "spec_hash", "proposal_digest", "receipt_digest", "approval_digest",
+            "child_campaign_id", "child_spec_hash", "protocol_id", "protocol_version",
+            "protocol_digest", "evaluator_bundle_sha256", "evaluator_fixture_sha256",
+        )
+        if (any(proof.get(key) != protocol_requirement.get(key) for key in required_proof_fields)
+                or proof.get("continuation") != continuation):
+            raise ValueError("single Full DEV authority differs from durable verifier proof")
     backend_kwargs["manifest_sha256"] = digest
+    if single_full:
+        backend_kwargs["series_protocol_requirement"] = protocol_requirement
+        backend_kwargs["series_protocol_continuation"] = continuation
+        backend_kwargs["continuation_instruction_mode"] = "TRACKED_COMMIT"
+        backend_kwargs.pop("protocol_authority", None)
+        backend_kwargs.pop("approved_child_continuation", None)
+        backend_kwargs.pop("single_full_authorization", None)
     root = Path(arm_root).absolute()
     root.mkdir(parents=True, exist_ok=True)
     result_path = root / "worker-result.json"

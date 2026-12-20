@@ -680,6 +680,8 @@ class AREBananLoopOptimizationAgent(BaseAgent):
             max_steps=raw.get("max_steps", 20), timeout_seconds=raw["timeout_seconds"],
             task_deadline_epoch=grader.deadline_epoch,
             benchmark_time_only=benchmark_time_only,
+            single_full_claim_path=raw.get("single_full_claim_path"),
+            single_full_claim_token=raw.get("single_full_claim_token"),
             approve_live_transport_fault=test_only_t2_handoff,
         )
 

@@ -16,6 +16,8 @@ import json
 import math
 import os
 import re
+import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -36,13 +38,53 @@ DEFAULT_REPLICATIONS_PER_SETTING = 32
 EXPECTED_SETTINGS = 24
 ALPHA = 0.10
 PER_CALL_TIMEOUT_SECONDS = 2.0
+STARTUP_BUDGET_SECONDS = 60
+REPLICATION_BUDGET_SECONDS = 4
+AGGREGATION_BUDGET_SECONDS = 30
+PROTOCOL_TIMEOUT_SECONDS = 3200
+# Cleanup includes bounded container removal/absence verification and process
+# group termination/reaping. The independently bounded phases total 26.7s;
+# reserve 30s to leave 3.3s for scheduling and integer rounding.
+CLEANUP_RESERVE_SECONDS = 30
+EVALUATOR_EXECUTION_BUDGET_SECONDS = PROTOCOL_TIMEOUT_SECONDS - CLEANUP_RESERVE_SECONDS
+MAX_REPLICATIONS = EXPECTED_SETTINGS * DEFAULT_REPLICATIONS_PER_SETTING
+BOUNDED_WORK_SECONDS = (STARTUP_BUDGET_SECONDS
+                        + MAX_REPLICATIONS * REPLICATION_BUDGET_SECONDS
+                        + AGGREGATION_BUDGET_SECONDS)
 MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
 IMAGE_ID = re.compile(r"^sha256:[0-9a-f]{64}$")
 RESULT_PREFIX = "PUBLIC_SHORTEST_CI_RESULT="
+STARTED_PREFIX = "PUBLIC_SHORTEST_CI_STARTED"
+CASE_COMPLETE_PREFIX = "PUBLIC_SHORTEST_CI_CASE_COMPLETE="
+MAX_CONTAINER_STDOUT_BYTES = 1024 * 1024
 
 
 class PublicShortestCIError(RuntimeError):
     """The public shortest-CI DEV evaluator could not return a valid score."""
+
+
+class PublicShortestCIPhaseTimeout(PublicShortestCIError):
+    """A bounded trusted-evaluator phase exceeded its protocol allowance."""
+
+
+@contextlib.contextmanager
+def _phase_budget(name: str, seconds: int):
+    """Fail closed when a trusted phase stalls; supported by the pinned Linux image."""
+    if not hasattr(signal, "setitimer"):
+        raise PublicShortestCIError("pinned evaluator platform lacks phase watchdog support")
+    previous_handler = signal.getsignal(signal.SIGALRM)
+    previous_timer = signal.getitimer(signal.ITIMER_REAL)
+
+    def expired(_signum: int, _frame: Any) -> None:
+        raise PublicShortestCIPhaseTimeout(f"public shortest-CI {name} phase timed out")
+
+    signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+        signal.signal(signal.SIGALRM, previous_handler)
 
 
 def _candidate_interval(result: subprocess.CompletedProcess[bytes], k: int) -> tuple[float, float] | None:
@@ -171,6 +213,148 @@ def _candidate_worker(candidate_path: Path, request_path: Path, seed: int) -> in
         return 2
 
 
+def _run_shortest_ci_container(
+    argv: list[str], *, docker_binary: str, container_name: str,
+    execution_deadline: float, startup_deadline: float, startup_marker: str,
+) -> str:
+    """Supervise this task's container through a bounded trusted startup marker."""
+    from .public_devkit import (
+        PublicDevkitCleanupError, PublicDevkitError, PublicDevkitTimeoutError,
+        _stop_container, _stop_evaluator_process_group,
+    )
+
+    try:
+        process = subprocess.Popen(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+        )
+    except OSError:
+        raise PublicShortestCIError("could not start isolated public shortest-CI container") from None
+    assert process.stdout is not None
+    output = bytearray()
+    marker = startup_marker.encode("utf-8")
+    startup_seen = False
+    case_count = 0
+    phase_deadline = startup_deadline
+    pending = bytearray()
+    timeout_observed = False
+
+    def timeout_message() -> str:
+        if execution_deadline <= phase_deadline:
+            return "public shortest-CI container timed out"
+        if not startup_seen:
+            return "public shortest-CI startup phase timed out"
+        if case_count < MAX_REPLICATIONS:
+            return "public shortest-CI replication phase timed out"
+        return "public shortest-CI aggregation phase timed out"
+
+    try:
+        fd = process.stdout.fileno()
+        while True:
+            now = time.monotonic()
+            deadline = min(execution_deadline, phase_deadline)
+            remaining = deadline - now
+            if remaining <= 0:
+                timeout_observed = True
+                raise PublicDevkitTimeoutError(timeout_message())
+            readable, _, _ = select.select([fd], [], [], min(remaining, 0.25))
+            if not readable:
+                continue
+            chunk = os.read(fd, min(65536, MAX_CONTAINER_STDOUT_BYTES + 1 - len(output)))
+            if not chunk:
+                # EOF only closes the output stream; the Docker CLI or another
+                # child may still be alive. Bound that wait by the active phase
+                # as well as the overall execution cap.
+                if process.poll() is None:
+                    remaining = min(execution_deadline, phase_deadline) - time.monotonic()
+                    try:
+                        process.wait(timeout=max(0.0, remaining))
+                    except subprocess.TimeoutExpired:
+                        timeout_observed = True
+                        raise PublicDevkitTimeoutError(timeout_message()) from None
+                break
+            output.extend(chunk)
+            if len(output) > MAX_CONTAINER_STDOUT_BYTES:
+                raise PublicDevkitError("public shortest-CI output exceeded its limit")
+            pending.extend(chunk)
+            while b"\n" in pending:
+                line, _, rest = pending.partition(b"\n")
+                pending = bytearray(rest)
+                if line == marker:
+                    if startup_seen:
+                        raise PublicDevkitError("public shortest-CI startup marker was repeated")
+                    startup_seen = True
+                    phase_deadline = time.monotonic() + REPLICATION_BUDGET_SECONDS
+                elif line.startswith(CASE_COMPLETE_PREFIX.encode("ascii")):
+                    suffix = line[len(CASE_COMPLETE_PREFIX):]
+                    try:
+                        reported_case = int(suffix)
+                    except ValueError:
+                        raise PublicDevkitError("public shortest-CI case progress marker is malformed") from None
+                    if (not startup_seen or reported_case != case_count + 1
+                            or reported_case > MAX_REPLICATIONS):
+                        raise PublicDevkitError("public shortest-CI case progress is out of sequence")
+                    case_count = reported_case
+                    phase_deadline = time.monotonic() + (
+                        AGGREGATION_BUDGET_SECONDS if case_count == MAX_REPLICATIONS
+                        else REPLICATION_BUDGET_SECONDS
+                    )
+        if time.monotonic() >= execution_deadline:
+            timeout_observed = True
+            raise PublicDevkitTimeoutError("public shortest-CI container timed out")
+        if not startup_seen:
+            timeout_observed = True
+            raise PublicDevkitTimeoutError("public shortest-CI container exited without its startup marker")
+        if case_count != MAX_REPLICATIONS:
+            raise PublicDevkitError("public shortest-CI container exited before all pinned cases completed")
+        try:
+            returncode = process.wait(timeout=max(0.001, execution_deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            timeout_observed = True
+            raise PublicDevkitTimeoutError("public shortest-CI container timed out") from None
+        if returncode != 0:
+            raise PublicDevkitError("public shortest-CI container exited nonzero")
+        try:
+            result = output.decode("utf-8")
+        except UnicodeDecodeError:
+            raise PublicDevkitError("public shortest-CI output is not UTF-8") from None
+    except BaseException as exc:
+        timeout_observed = timeout_observed or isinstance(exc, PublicDevkitTimeoutError)
+        try:
+            container_absent = _stop_container(docker_binary, container_name).get("container_absent") is True
+        except Exception:
+            container_absent = False
+        try:
+            group_absent = _stop_evaluator_process_group(process)
+        except Exception:
+            group_absent = False
+        if not container_absent or not group_absent:
+            raise PublicDevkitCleanupError(
+                "public shortest-CI cleanup could not be verified",
+                timeout_observed=timeout_observed,
+            ) from None
+        if isinstance(exc, PublicDevkitTimeoutError):
+            exc.cleanup_receipt = {
+                "status": "VERIFIED_STOPPED", "container_absent": True,
+                "evaluator_process_group_absent": True,
+                "candidate_mount_readonly": True,
+            }
+        raise
+    finally:
+        process.stdout.close()
+
+    try:
+        container_absent = _stop_container(docker_binary, container_name).get("container_absent") is True
+    except Exception:
+        container_absent = False
+    try:
+        group_absent = _stop_evaluator_process_group(process)
+    except Exception:
+        group_absent = False
+    if not container_absent or not group_absent:
+        raise PublicDevkitCleanupError("public shortest-CI success cleanup could not be verified")
+    return result
+
+
 def evaluate_public_panel(
     *, candidate_path: Path, app_root: Path,
     replications_per_setting: int = DEFAULT_REPLICATIONS_PER_SETTING,
@@ -184,67 +368,73 @@ def evaluate_public_panel(
         raise PublicShortestCIError("candidate interval module is missing or unsafe")
     if candidate_path.stat().st_size > MAX_CANDIDATE_BYTES:
         raise PublicShortestCIError("candidate interval module exceeds its file-size limit")
-    panel, generator = _verify_public_inputs(app_root)
-    try:
-        import numpy as np
-    except ImportError:
-        raise PublicShortestCIError("numpy is required by the public task image") from None
+    with _phase_budget("startup", STARTUP_BUDGET_SECONDS):
+        panel, generator = _verify_public_inputs(app_root)
+        try:
+            import numpy as np
+        except ImportError:
+            raise PublicShortestCIError("numpy is required by the public task image") from None
 
-    root = Path(tempfile.gettempdir())
-    request_path = root / ("bananloop-shortest-ci-request-" + uuid4().hex + ".npz")
-    score_sum = 0.0
+        root = Path(tempfile.gettempdir())
+        request_path = root / ("bananloop-shortest-ci-request-" + uuid4().hex + ".npz")
+    sys.stdout.write(STARTED_PREFIX + "\n")
+    sys.stdout.flush()
     total_replications = 0
     try:
         with request_path.open("xb") as request_stream:
             request_path.chmod(0o600)
             request_stream.close()
-        setting_scores: list[float] = []
+        setting_results: list[tuple[int, list[float]]] = []
         for setting_index, entry in enumerate(panel["settings"]):
             spec = entry["spec"]
             covered = 0
             relative_lengths: list[float] = []
             for repetition in range(replications_per_setting):
-                seed_seq = np.random.SeedSequence(
-                    [ROOT_SEED, int(entry["draw"]), setting_index, repetition],
-                )
-                theta_seq, data_seq, candidate_seq = seed_seq.spawn(3)
-                theta = float(generator.theta_for(spec, np.random.default_rng(theta_seq)))
-                Z, Y = generator.draw_replication(spec, theta, np.random.default_rng(data_seq))
-                k = int(spec["k"])
-                with request_path.open("wb") as stream:
-                    np.savez(stream, Z=Z, Y=Y, k=np.asarray(k, dtype=np.int64))
-                candidate_seed = int(candidate_seq.generate_state(1, dtype=np.uint64)[0])
-                try:
-                    result = subprocess.run(
-                        [sys.executable, "-I", str(Path(__file__).resolve()),
-                         "--candidate-worker", str(candidate_path), str(request_path),
-                         str(candidate_seed)],
-                        stdin=subprocess.DEVNULL, capture_output=True, timeout=PER_CALL_TIMEOUT_SECONDS,
-                        check=False,
+                with _phase_budget("replication", REPLICATION_BUDGET_SECONDS):
+                    seed_seq = np.random.SeedSequence(
+                        [ROOT_SEED, int(entry["draw"]), setting_index, repetition],
                     )
-                except subprocess.TimeoutExpired:
-                    result = None
-                except OSError:
-                    raise PublicShortestCIError("could not start isolated public shortest-CI candidate worker") from None
-                interval = None if result is None else _candidate_interval(result, k)
-                if interval is None:
-                    # Task contract: a raised, invalid, or timed-out candidate call
-                    # is a non-covering interval of length k. This contributes
-                    # width 1.0 and no coverage, but does not abort the panel.
-                    relative_lengths.append(1.0)
-                    total_replications += 1
-                    continue
-                lo, hi = interval
-                covered += int(lo <= theta <= hi)
-                relative_lengths.append((hi - lo) / k)
-                total_replications += 1
-            coverage = covered / replications_per_setting
-            setting_score = (
-                sum(relative_lengths) / replications_per_setting if coverage >= 0.88 else 1.0
-            )
-            score_sum += setting_score
-            setting_scores.append(setting_score)
-        metric = score_sum / len(setting_scores)
+                    theta_seq, data_seq, candidate_seq = seed_seq.spawn(3)
+                    theta = float(generator.theta_for(spec, np.random.default_rng(theta_seq)))
+                    Z, Y = generator.draw_replication(spec, theta, np.random.default_rng(data_seq))
+                    k = int(spec["k"])
+                    with request_path.open("wb") as stream:
+                        np.savez(stream, Z=Z, Y=Y, k=np.asarray(k, dtype=np.int64))
+                    candidate_seed = int(candidate_seq.generate_state(1, dtype=np.uint64)[0])
+                    try:
+                        result = subprocess.run(
+                            [sys.executable, "-I", str(Path(__file__).resolve()),
+                             "--candidate-worker", str(candidate_path), str(request_path),
+                             str(candidate_seed)],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=PER_CALL_TIMEOUT_SECONDS,
+                            check=False,
+                        )
+                    except subprocess.TimeoutExpired:
+                        result = None
+                    except OSError:
+                        raise PublicShortestCIError("could not start isolated public shortest-CI candidate worker") from None
+                    interval = None if result is None else _candidate_interval(result, k)
+                    if interval is None:
+                        # Task contract: a raised, invalid, or timed-out candidate call
+                        # is a non-covering interval of length k. This contributes
+                        # width 1.0 and no coverage, but does not abort the panel.
+                        relative_lengths.append(1.0)
+                        total_replications += 1
+                    else:
+                        lo, hi = interval
+                        covered += int(lo <= theta <= hi)
+                        relative_lengths.append((hi - lo) / k)
+                        total_replications += 1
+                sys.stdout.write(CASE_COMPLETE_PREFIX + str(total_replications) + "\n")
+                sys.stdout.flush()
+            setting_results.append((covered, relative_lengths))
+        with _phase_budget("aggregation", AGGREGATION_BUDGET_SECONDS):
+            setting_scores = [
+                (sum(lengths) / replications_per_setting
+                 if covered / replications_per_setting >= 0.88 else 1.0)
+                for covered, lengths in setting_results
+            ]
+            metric = sum(setting_scores) / len(setting_scores)
         if not math.isfinite(metric) or not 0.0 <= metric <= 1.0:
             raise PublicShortestCIError("public shortest-CI aggregate metric is invalid")
         return {
@@ -277,6 +467,7 @@ def run_public_shortest_ci_dev(
     docker_binary: str = "docker",
 ) -> dict[str, Any]:
     """Run the bounded public panel in a networkless, read-only task container."""
+    started = time.monotonic()
     if not isinstance(candidate, bytes) or not candidate or len(candidate) > MAX_CANDIDATE_BYTES:
         raise PublicShortestCIError("candidate interval module is empty or exceeds the file-size limit")
     if (not isinstance(image, str) or not image or any(ch.isspace() for ch in image)
@@ -284,23 +475,24 @@ def run_public_shortest_ci_dev(
         raise PublicShortestCIError("public shortest-CI DEV image pin is malformed")
     if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
         raise PublicShortestCIError("public shortest-CI DEV timeout must be between 1 and 3600 seconds")
+    execution_deadline = started + min(timeout_seconds, EVALUATOR_EXECUTION_BUDGET_SECONDS)
+    startup_deadline = min(started + STARTUP_BUDGET_SECONDS, execution_deadline)
     try:
-        started = time.monotonic()
+        inspect_remaining = startup_deadline - time.monotonic()
+        if inspect_remaining <= 0:
+            raise PublicShortestCIError("public shortest-CI startup budget expired before image verification")
         inspected = subprocess.run(
             [docker_binary, "image", "inspect", "--format", "{{.Id}}", image],
-            capture_output=True, text=True, timeout=min(20, timeout_seconds), check=False,
+            capture_output=True, text=True, timeout=min(20, inspect_remaining), check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         raise PublicShortestCIError("could not inspect pinned public shortest-CI image") from None
     if inspected.returncode != 0 or inspected.stdout.strip() != expected_image_id:
         raise PublicShortestCIError("public shortest-CI image ID differs from its frozen pin")
-    remaining = int(timeout_seconds - (time.monotonic() - started))
-    if remaining < 1:
-        raise PublicShortestCIError("public shortest-CI DEV budget expired during image verification")
+    if time.monotonic() >= startup_deadline or time.monotonic() >= execution_deadline:
+        raise PublicShortestCIError("public shortest-CI budget expired during image verification")
 
-    # Reuse the shared bounded Docker process supervisor, without changing or
-    # broadening the shared Harbor bridge.
-    from .public_devkit import PublicDevkitError, _run_bounded_container
+    from .public_devkit import PublicDevkitError
 
     try:
         with tempfile.TemporaryDirectory(prefix="bananloop-are-ci-") as temp_name:
@@ -327,9 +519,11 @@ def run_public_shortest_ci_dev(
                 "--replications-per-setting", str(DEFAULT_REPLICATIONS_PER_SETTING),
             ]
             try:
-                stdout = _run_bounded_container(
+                stdout = _run_shortest_ci_container(
                     argv, docker_binary=docker_binary, container_name=container_name,
-                    timeout_seconds=remaining,
+                    execution_deadline=execution_deadline,
+                    startup_deadline=startup_deadline,
+                    startup_marker=STARTED_PREFIX,
                 )
             except PublicDevkitError:
                 raise PublicShortestCIError("public shortest-CI DEV container failed or timed out") from None

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import tomllib
 from pathlib import Path
 
@@ -7,11 +8,13 @@ import pytest
 
 from benchmarks.autoresearchexam.prepare_safe_harbor_task import (
     OverlayError,
+    _copy_pinned_public_material,
     local_public_dev_compose,
     prepare_local_public_dev_task_toml,
     strip_grader_collection,
     validate_local_public_dev_overlay,
 )
+from benchmarks.autoresearchexam import prepare_safe_harbor_task as safe_overlay
 
 
 SOURCE_TASK_TOML = '''\
@@ -96,6 +99,47 @@ mcp_servers = [
     assert "mcp_servers" not in parsed["environment"]
     assert "grader" not in parsed["agent"]["allowed_hosts"]
     assert report["private_grader_enabled"] is False
+
+
+def test_isolated_public_material_copy_binds_bytes_and_refuses_symlinks(tmp_path: Path):
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "README.md").write_bytes(b"public pinned material\n")
+    (source / "hints").mkdir()
+    (source / "hints" / "hint.txt").write_bytes(b"public hint\n")
+    destination = tmp_path / "runtime" / "material"
+    hashes = _copy_pinned_public_material(source, destination)
+    assert hashes == {
+        "README.md": hashlib.sha256(b"public pinned material\n").hexdigest(),
+        "hints/hint.txt": hashlib.sha256(b"public hint\n").hexdigest(),
+    }
+    assert not any(path.is_symlink() for path in destination.rglob("*"))
+
+    single_destination = tmp_path / "runtime" / "instruction.md"
+    single_hashes = _copy_pinned_public_material(source / "README.md", single_destination)
+    assert single_hashes == {"": hashlib.sha256(b"public pinned material\n").hexdigest()}
+
+    linked_source = tmp_path / "linked-source"
+    linked_source.mkdir()
+    (linked_source / "escape").symlink_to(tmp_path / "outside")
+    with pytest.raises(OverlayError, match="contains a symlink"):
+        _copy_pinned_public_material(linked_source, tmp_path / "runtime" / "linked")
+
+
+def test_isolated_public_material_copy_fails_if_source_changes_during_copy(tmp_path, monkeypatch):
+    source = tmp_path / "source.md"
+    source.write_bytes(b"pinned before copy\n")
+    destination = tmp_path / "runtime" / "source.md"
+    original_copy = safe_overlay.shutil.copy2
+
+    def mutate_then_copy(src, dst, **kwargs):
+        if Path(src) == source:
+            source.write_bytes(b"changed during copy\n")
+        return original_copy(src, dst, **kwargs)
+
+    monkeypatch.setattr(safe_overlay.shutil, "copy2", mutate_then_copy)
+    with pytest.raises(OverlayError, match="bytes changed during isolated copy"):
+        _copy_pinned_public_material(source, destination)
 
 
 def test_local_public_dev_overlay_rejects_changed_compose(tmp_path: Path):

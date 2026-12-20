@@ -1,0 +1,20 @@
+default_permissions = "bl006-workspace-write"
+approval_policy = "never"
+
+[permissions.bl006-workspace-write]
+description = "BL-006: write only the active task workspace; keep evaluator and host data private."
+extends = ":workspace"
+
+[permissions.bl006-workspace-write.filesystem]
+":root" = "deny"
+":minimal" = "read"
+":tmpdir" = "deny"
+":slash_tmp" = "deny"
+"/home/sonik/.codex/packages/standalone/releases/0.174.0-x86_64-unknown-linux-musl" = "read"
+
+[permissions.bl006-workspace-write.filesystem.":workspace_roots"]
+"." = "write"
+"evaluator.py" = "deny"
+
+[permissions.bl006-workspace-write.network]
+enabled = false

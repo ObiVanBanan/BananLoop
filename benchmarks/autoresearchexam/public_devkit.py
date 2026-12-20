@@ -21,6 +21,9 @@ _PANEL_RESULT = re.compile(
 )
 _MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
 _MAX_STDOUT_BYTES = 1024 * 1024
+# Pinned by the public ARE imputation instruction.md resource contract.
+PUBLIC_DEV_CPUS = "8"
+PUBLIC_DEV_MEMORY = "14g"
 
 
 class PublicDevkitError(RuntimeError):
@@ -72,13 +75,7 @@ def run_public_devkit(
     expected_cell_count: int = 42,
     docker_binary: str = "docker",
 ) -> dict[str, Any]:
-    """Evaluate one candidate with the task's public devkit and no network.
-
-    The image must be built from the pinned task's `environment/` directory.
-    Only the candidate's `impute.py` is mounted into its public `/app/output`.
-    The devkit process runs inside a networkless container with a read-only root.
-    Only its terminal aggregate is returned; per-cell stdout is not propagated.
-    """
+    """Run the pinned public devkit in an isolated container; return its aggregate."""
     if not isinstance(candidate, bytes) or not candidate or len(candidate) > _MAX_CANDIDATE_BYTES:
         raise PublicDevkitError("candidate source is empty or exceeds the file-size limit")
     if (not isinstance(image, str) or not image or any(ch.isspace() for ch in image)
@@ -121,7 +118,7 @@ def run_public_devkit(
             argv = [
                 docker_binary, "run", "--rm", "--pull=never", "--network", "none", "--read-only",
                 "--name", "bananloop-are-dev-" + uuid4().hex,
-                "--pids-limit", "32", "--memory", "1g", "--cpus", "1",
+                "--pids-limit", "32", "--memory", PUBLIC_DEV_MEMORY, "--cpus", PUBLIC_DEV_CPUS,
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                 "--mount", f"type=bind,src={output},dst=/app/output,readonly",
                 "--entrypoint", "python3", image,
@@ -275,17 +272,18 @@ def _run_bounded_container(
 
 
 def _stop_container(docker_binary: str, container_name: str) -> dict[str, Any]:
-    """Stop/remove the named container and verify it is absent."""
-    for args in (("kill", container_name), ("rm", "-f", container_name)):
-        try:
-            subprocess.run(
-                [docker_binary, *args], stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=10, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            raise PublicDevkitCleanupError(
-                "public DEV container stop/remove command did not finish",
-            ) from None
+    """Force-remove and verify the named container."""
+    # `docker rm -f` already stops a running container, so a separate kill
+    # needlessly doubles the cleanup time.
+    try:
+        subprocess.run(
+            [docker_binary, "rm", "-f", container_name], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=10, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise PublicDevkitCleanupError(
+            "public DEV container stop/remove command did not finish",
+        ) from None
     try:
         inspected = subprocess.run(
             [docker_binary, "ps", "-aq", "--filter", f"name=^/{container_name}$"],

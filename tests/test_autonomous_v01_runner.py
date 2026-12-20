@@ -23,6 +23,7 @@ from benchmarks.autonomous_v01.runner import (
     UsageLedger,
     VerifiedCandidate,
     archive_series_results,
+    approved_child_deadline,
     build_manifest,
     authorize_benchmark_pivot,
     canonical_sha,
@@ -34,9 +35,64 @@ from benchmarks.autonomous_v01.runner import (
     shortest_ci_timeout_guidance,
     sketched_newton_timeout_guidance,
     sketched_newton_hypothesis_guidance,
+    _read_pinned_tracked_instruction,
 )
 from benchmarks.autonomous_v01.live_e2e import checkout_pythonpath
 import benchmarks.autonomous_v01.runner as autonomous_runner
+
+
+def test_tracked_continuation_instruction_matches_exact_base_git_blob(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    relative = "public/instruction.md"
+    path = repo / relative
+    path.parent.mkdir()
+    instruction = b"Pinned public DEV instruction\n"
+    path.write_bytes(instruction)
+    subprocess.run(["git", "-C", str(repo), "add", relative], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "pin instruction"], check=True)
+    base = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    digest = hashlib.sha256(instruction).hexdigest()
+    assert _read_pinned_tracked_instruction(
+        repo, base, relative, digest, timeout_seconds=5,
+    ) == instruction
+    with pytest.raises(ValueError, match="Git blob"):
+        _read_pinned_tracked_instruction(repo, base, relative, "0" * 64, timeout_seconds=5)
+
+    path.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Git blob"):
+        _read_pinned_tracked_instruction(repo, base, relative, digest, timeout_seconds=5)
+
+
+def test_tracked_continuation_instruction_rejects_symlink_and_path_traversal(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"secret")
+    (repo / "linked.md").symlink_to(outside)
+    with pytest.raises(ValueError, match="unsafe"):
+        _read_pinned_tracked_instruction(repo, "a" * 40, "linked.md", "0" * 64,
+                                         timeout_seconds=5)
+    with pytest.raises(ValueError, match="safe relative"):
+        _read_pinned_tracked_instruction(repo, "a" * 40, "../outside", "0" * 64,
+                                         timeout_seconds=5)
+
+
+def test_approved_full_child_deadline_is_clamped_to_original_grant():
+    assert approved_child_deadline(
+        arm_deadline_epoch=500.0, original_grant_deadline_epoch=450.0, now_epoch=400.0,
+    ) == 450.0
+    assert approved_child_deadline(
+        arm_deadline_epoch=430.0, original_grant_deadline_epoch=450.0, now_epoch=400.0,
+    ) == 430.0
+    with pytest.raises(ValueError, match="expired"):
+        approved_child_deadline(
+            arm_deadline_epoch=500.0, original_grant_deadline_epoch=399.0, now_epoch=400.0,
+        )
 
 
 def test_newton_fixture_preflight_rejects_stale_runtime_bundle_sources():
@@ -57,8 +113,41 @@ def test_newton_fixture_preflight_rejects_stale_runtime_bundle_sources():
         _validate_fixture_runtime_sources("sketched-newton-public-v1", fixture_bundle(stale=True))
 
 
-def test_other_task_fixture_preflight_does_not_apply_newton_bundle_rules():
-    _validate_fixture_runtime_sources("shortest-ci-public-v1", {"evaluator_bundle_base64": "invalid"})
+def test_shortest_ci_fixture_preflight_binds_bundle_and_dev_case_to_catalogue_image():
+    task = next(item for item in json.loads(CATALOGUE.read_text())["tasks"]
+                if item["task_id"] == "shortest-valid-ci-l2-ece")
+
+    def fixture_for(image_id: str) -> dict[str, object]:
+        manifest = {
+            "task_id": task["task_id"], "task_version": task["version"],
+            "task_sha256": task["task_sha256"],
+            "public_dev_image": task["public_dev_image"],
+            "public_dev_image_id": image_id,
+            "public_dev_panel_count": 24, "replications_per_setting": 32,
+        }
+        dev_input = {"task_id": task["task_id"], "task_version": task["version"],
+                     "public_dev_image_id": image_id}
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w") as archive:
+            archive.writestr("are-public-shortest-ci-backend.json", json.dumps(manifest))
+        return {
+            "evaluator_bundle_base64": base64.b64encode(bundle.getvalue()).decode("ascii"),
+            "tiers": [{"tier": "dev", "cases": [{
+                "input_base64": base64.b64encode(json.dumps(dev_input).encode()).decode("ascii"),
+            }]}],
+        }
+
+    _validate_fixture_runtime_sources(
+        "shortest-ci-public-v1", fixture_for(task["public_dev_image_id"]), expected_task=task,
+    )
+    with pytest.raises(ValueError, match="shortest-CI evaluator fixture task/image pins differ"):
+        _validate_fixture_runtime_sources(
+            "shortest-ci-public-v1", fixture_for("sha256:" + "9c" * 32), expected_task=task,
+        )
+    with pytest.raises(ValueError, match="requires frozen catalogue pins"):
+        _validate_fixture_runtime_sources(
+            "shortest-ci-public-v1", fixture_for(task["public_dev_image_id"]),
+        )
 
 
 def _dispatch_fake_executables_through_python(monkeypatch, *paths):
@@ -179,6 +268,27 @@ def test_preflight_requires_observed_image_ids_for_ready(monkeypatch, tmp_path):
                    for item in wrong["blockers"])
 
 
+def test_preflight_refuses_ambient_docker_endpoint_overrides(monkeypatch, tmp_path):
+    catalogue = json.loads(CATALOGUE.read_text(encoding="utf-8"))
+    observed = []
+    monkeypatch.setattr(autonomous_runner, "validate_task_runtime_descriptors",
+                        lambda _root, _tasks: [])
+    monkeypatch.setattr(autonomous_runner, "_implementation_gates",
+                        lambda: {"all": True})
+    monkeypatch.setenv("DOCKER_HOST", "tcp://untrusted.example:2375")
+    report = offline_preflight(
+        codex_auth_status="Logged in using ChatGPT", codex_version="0.169.0",
+        harbor_version="harbor-test",
+        image_inspector=lambda image: observed.append(image) or
+        next(task["public_dev_image_id"] for task in catalogue["tasks"]
+             if task["public_dev_image"] == image),
+        runtime_root=tmp_path,
+    )
+    assert report["status"] == "PREP_BLOCKED"
+    assert any("PREP_BLOCKED_DOCKER_ENDPOINT_OVERRIDE" in item for item in report["blockers"])
+    assert observed == []
+
+
 def test_benchmark_pivot_authorizer_binds_exact_frozen_scope_and_deadline():
     binding = {
         "candidate_path": "src/candidate.py",
@@ -247,12 +357,12 @@ def test_live_e2e_exports_checked_out_agent_modules_to_harbor():
 
 def test_shortest_ci_goal_distinguishes_candidate_and_evaluator_timeouts():
     guidance = shortest_ci_timeout_guidance()
-    assert "768 candidate subprocess calls" in guidance
-    assert "1536 seconds serially before overhead" in guidance
-    assert "cannot support a safe full-cycle timeout within a 600-second campaign" in guidance
-    assert "protocol review must reject it as infeasible" in guidance
-    assert "pinned backend supplies no finite upper bound" in guidance
-    assert "Do not claim a 300-second wall timeout is safe" in guidance
+    assert "768 isolated candidate subprocess calls" in guidance
+    assert "1536 seconds before setup" in guidance
+    assert "A 600-second evaluator timeout is therefore infeasible" in guidance
+    assert "include independent evidence for a finite full-evaluator work bound" in guidance
+    assert "Bind the evaluator bundle, DEV image tag, and image ID" in guidance
+    assert "If the bound or pins cannot be verified, the independent protocol review must reject" in guidance
 
 
 def test_sketched_newton_timeout_guidance_matches_measured_single_instance_contract():
@@ -780,6 +890,10 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
                             time.time() + 10, usage)
     assert completed["status"] == "COMPLETED"
     assert completed["model_turns_observed"] == 1
+    assert completed["usage"] == {"input_tokens": 7, "output_tokens": 3}
+    assert completed["codex_log_limits"]["output_truncated"] is False
+    assert completed["codex_log_limits"]["stdout_bytes_written"] <= completed["codex_log_limits"]["stdout_limit_bytes"]
+    assert completed["codex_log_limits"]["stderr_bytes_written"] <= completed["codex_log_limits"]["stderr_limit_bytes"]
     assert (complete_root.parent / ".workspaces" / "arm-fake" / "README.md").read_text(encoding="utf-8") == "initial tree\n"
     assert completed["final_artifact"]["status"] == "CAPTURED"
     assert (complete_root / "final-artifacts" / "solution.py").read_text(encoding="utf-8") == "final candidate"
@@ -800,6 +914,60 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
     assert missing["status"] == "MISSING_OUTPUT"
     assert missing["files"] == []
     assert missing["violations"] == []
+
+
+def test_codex_direct_backend_caps_stdout_and_stderr_logs(tmp_path, monkeypatch,
+                                                         offline_artifact_inventory):
+    import benchmarks.autonomous_v01.runner as runner
+
+    monkeypatch.setattr(runner, "CODEX_STDOUT_LOG_MAX_BYTES", 1024)
+    monkeypatch.setattr(runner, "CODEX_STDERR_LOG_MAX_BYTES", 512)
+    initial = tmp_path / "initial"
+    initial.mkdir()
+    subprocess.run(["git", "init", "-q", str(initial)], check=True)
+    subprocess.run(["git", "-C", str(initial), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(initial), "config", "user.name", "Offline Test"], check=True)
+    (initial / "README.md").write_text("initial tree\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(initial), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(initial), "commit", "-qm", "initial"], check=True)
+    base_sha = subprocess.run(["git", "-C", str(initial), "rev-parse", "HEAD"],
+                              check=True, capture_output=True, text=True).stdout.strip()
+    instruction = tmp_path / "instruction.md"
+    instruction.write_text("fake bounded-output task", encoding="utf-8")
+    fake_codex = tmp_path / "fake-codex-output-flood"
+    fake_codex.write_text(
+        "#!/usr/bin/env python3\n"
+        "import os,sys\n"
+        "os.makedirs('benchmarks/fake',exist_ok=True)\n"
+        "open('benchmarks/fake/solution.py','w').write('final')\n"
+        "sys.stdout.buffer.write(b'x'*200000); sys.stdout.flush()\n"
+        "sys.stderr.buffer.write(b'y'*100000); sys.stderr.flush()\n",
+        encoding="utf-8",
+    )
+    fake_codex.chmod(0o755)
+    _dispatch_fake_executables_through_python(monkeypatch, fake_codex)
+    backend = CodexDirectBackend(
+        codex_binary=str(fake_codex), model="fake-model", reasoning="high",
+        task_instruction=instruction, dev_command=["python", "fake_dev.py"],
+        initial_repo=initial, base_sha=base_sha,
+    )
+    arm_root = tmp_path / "arm-capped-output"
+    arm_root.mkdir()
+    result = backend.run(
+        "arm-capped-output", {"task_id": "task-fake",
+                              "adapter": {"candidate_path": "benchmarks/fake/solution.py"}},
+        arm_root, time.time() + 10, UsageLedger(tmp_path / "usage.sqlite3"),
+    )
+    assert result["status"] in {"FAILED_OUTPUT_LIMIT", "INTERRUPTED_UNKNOWN"}
+    limits = result["codex_log_limits"]
+    assert limits["stdout_truncated"] is True
+    assert limits["stderr_truncated"] is True
+    assert limits["output_truncated"] is True
+    assert limits["stdout_bytes_written"] == 1024
+    assert limits["stderr_bytes_written"] == 512
+    assert (arm_root / "codex-events.jsonl").stat().st_size <= 1024
+    assert (arm_root / "codex-stderr.log").stat().st_size <= 512
+    assert result["usage_unknown"] is True
 
 
 def test_snapshot_missing_output_root_is_missing_but_symlink_root_is_invalid(tmp_path):
@@ -858,6 +1026,102 @@ def test_full_backend_deadline_polling_uses_inherited_monotonic_deadline(tmp_pat
     assert status == "TIMED_OUT"
 
 
+def test_full_backend_expired_approved_child_fails_closed_before_harbor(tmp_path):
+    """Exercise the real Full dispatch path through its no-Harbor expiry gate."""
+    import subprocess
+
+    repo = tmp_path / "approved-child-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    (repo / "baseline.txt").write_text("pinned\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "baseline.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "baseline"], check=True)
+    source_sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                                capture_output=True, text=True).stdout.strip()
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    state = tmp_path / "state"
+    child_db = state / "campaigns" / "child-expired" / "campaign.sqlite3"
+    child_db.parent.mkdir(parents=True)
+    child_db.write_bytes(b"approved child state")
+    task = {
+        "task_id": "budgeted-imputation-mcar50", "task_sha256": "a" * 64,
+        "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
+        "adapter": {"adapter_id": "budgeted-imputation-mcar50-public-v1",
+                    "candidate_path": "solution.py"},
+    }
+    (runtime / f"{task['task_id']}.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1",
+        "task_id": task["task_id"],
+        "adapter_id": task["adapter"]["adapter_id"],
+        "candidate_path": task["adapter"]["candidate_path"],
+        "task_sha256": task["task_sha256"],
+        "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": task["public_dev_image_id"],
+    }), encoding="utf-8")
+    harbor_marker = tmp_path / "harbor-was-called"
+    fake_harbor = tmp_path / "fake-harbor"
+    fake_harbor.write_text(f"#!/bin/sh\ntouch {harbor_marker}\n", encoding="utf-8")
+    fake_harbor.chmod(0o755)
+    backend = BananLoopFullBackend(
+        initial_repo=repo, base_sha=source_sha, runtime_root=runtime, state_root=state,
+        jobs_root=tmp_path / "jobs", manifest_sha256="d" * 64, harbor_binary=fake_harbor,
+    )
+    backend.series_protocol_continuation = {
+        "repo_path": str(repo.resolve()), "state_root": str(state.absolute()),
+        "child_campaign_id": "child-expired", "original_deadline_epoch": time.time() - 1,
+    }
+    arm_root = tmp_path / "arm"
+    arm_root.mkdir()
+    usage = UsageLedger(tmp_path / "usage.sqlite3")
+
+    result = backend.run(
+        "budgeted-imputation-mcar50--bananloop_full", task, arm_root,
+        time.time() + 3600, usage,
+    )
+
+    assert result["status"] == "PROTOCOL_REJECTED"
+    assert result["failure_reason"] == "approved Optimization child deadline is expired"
+    assert result["final_artifact"]["status"] == "PARTIAL_INVALID"
+    assert not harbor_marker.exists()
+
+
+def test_full_backend_subprocess_can_import_repository_packages_outside_repo(tmp_path, monkeypatch):
+    backend = object.__new__(BananLoopFullBackend)
+    inherited_pythonpath = str(tmp_path / "existing-pythonpath")
+    monkeypatch.setenv("PYTHONPATH", inherited_pythonpath)
+    stdout, stderr = tmp_path / "import.out", tmp_path / "import.err"
+    expected_module = (autonomous_runner.ROOT / "benchmarks" / "autoresearchexam"
+                       / "harbor_agent.py").resolve()
+    status, code = backend._run_until_deadline(
+        [sys.executable, "-c", (
+            "import importlib.util, os; from pathlib import Path; "
+            "spec=importlib.util.find_spec('benchmarks.autoresearchexam.harbor_agent'); "
+            f"assert Path(spec.origin).resolve() == Path({str(expected_module)!r}); "
+            f"assert os.environ['PYTHONPATH'].split(os.pathsep)[:2] == "
+            f"[{str(autonomous_runner.ROOT)!r}, {inherited_pythonpath!r}]"
+        )],
+        cwd=tmp_path, deadline_epoch=time.time() + 10,
+        stdout_path=stdout, stderr_path=stderr,
+    )
+    assert (status, code) == ("COMPLETED", 0), stderr.read_text(encoding="utf-8")
+
+
+def test_docker_image_inspection_fails_closed_on_socket_permission_denial(monkeypatch):
+    from types import SimpleNamespace
+
+    def denied(*args, **kwargs):
+        return SimpleNamespace(returncode=1, stdout="", stderr=(
+            "permission denied while trying to connect to the Docker API "
+            "at unix:///var/run/docker.sock"))
+
+    monkeypatch.setattr(autonomous_runner.subprocess, "run", denied)
+    assert autonomous_runner.inspect_docker_image("pinned/image:tag") is None
+
+
 def test_full_backend_preserves_partial_stage_logs_and_does_not_reset_deadline(tmp_path):
     backend = object.__new__(BananLoopFullBackend)
     deadline = time.monotonic() + 0.35
@@ -907,6 +1171,37 @@ def test_full_backend_explicit_explorer_approval_is_bounded_and_default_safe(tmp
     assert approved._exploration_approval_args() == ["--approve-up-to-calls", "1"]
     with pytest.raises(ValueError, match="approve_up_to_calls"):
         BananLoopFullBackend(**kwargs, approve_up_to_calls=True)
+
+
+def test_full_series_requires_the_exact_approved_protocol_output():
+    from types import SimpleNamespace
+
+    from benchmarks.autonomous_v01.runner import _series_protocol_approval_matches
+
+    requirement = {
+        "protocol_id": "pinned-protocol", "protocol_version": 3,
+        "protocol_digest": "a" * 64, "source_snapshot_id": "b" * 40,
+        "evaluator_bundle_sha256": "c" * 64, "proposal_digest": "e" * 64,
+        "receipt_digest": "f" * 64, "approval_digest": "d" * 64,
+    }
+    protocol = SimpleNamespace(
+        protocol_id="pinned-protocol", version=3,
+        content_digest=lambda: "a" * 64, source_snapshot_id="b" * 40,
+        evaluator_bundle_sha256="c" * 64,
+    )
+    receipt = SimpleNamespace(decision="APPROVE", approval_digest="d" * 64,
+                              receipt_digest="f" * 64)
+
+    class Authority:
+        def approved_protocol(self, digest):
+            assert digest == "d" * 64
+            return SimpleNamespace(protocol=protocol, proposal_digest="e" * 64), receipt
+
+    assert _series_protocol_approval_matches(Authority(), "d" * 64, requirement)
+    assert not _series_protocol_approval_matches(
+        Authority(), "d" * 64, {**requirement, "protocol_digest": "e" * 64})
+    receipt.decision = "REJECT"
+    assert not _series_protocol_approval_matches(Authority(), "d" * 64, requirement)
 
 
 def test_full_backend_t2_handoff_requires_separate_explicit_opt_in(tmp_path, monkeypatch):

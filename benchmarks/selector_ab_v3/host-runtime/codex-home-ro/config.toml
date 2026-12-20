@@ -1,0 +1,20 @@
+default_permissions = "bl006-read-only"
+approval_policy = "never"
+
+[permissions.bl006-read-only]
+description = "BL-006: read only the active task workspace; keep evaluator and host data private."
+extends = ":read-only"
+
+[permissions.bl006-read-only.filesystem]
+":root" = "deny"
+":minimal" = "read"
+":tmpdir" = "deny"
+":slash_tmp" = "deny"
+"/home/sonik/.codex/packages/standalone/releases/0.174.0-x86_64-unknown-linux-musl" = "read"
+
+[permissions.bl006-read-only.filesystem.":workspace_roots"]
+"." = "read"
+"evaluator.py" = "deny"
+
+[permissions.bl006-read-only.network]
+enabled = false

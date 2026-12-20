@@ -18,6 +18,10 @@ from benchmarks.autonomous_v01 import full_arm_launch as launch
 from benchmarks.autonomous_v01.arm_watchdog import ArmDeadline
 from benchmarks.autonomous_v01.arm_watchdog import run_arm_command
 from benchmarks.autonomous_v01.runner import _copy_arm_scoped_harbor_task
+from benchmarks.autonomous_v01.production_series import (
+    _archive_matches_freeze, _copy_batch_arm_to_archive, _freeze_arm_file_map,
+    _index_archive, verify_archive_index,
+)
 from benchmarks.autonomous_v01.harbor_cleanup import arm_project_prefix
 
 
@@ -72,7 +76,9 @@ def evidence(tmp_path):
                       "arms": [{"system": "bananloop_full", "deadline_seconds": runner.ARM_SECONDS}]})
     manifest = {"schema": "bananloop-autonomous-v01-experiment-manifest-v1", "model": "fixture-model",
                 "kind": "ARE_PREPARATION_ONLY", "candidate_source_sha": sha, "tasks": tasks}
-    manifest["manifest_sha256"] = runner.canonical_sha(manifest)
+    manifest["manifest_sha256"] = runner.canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    )
     mp = tmp_path / "manifest.json"
     mp.write_text(json.dumps(manifest))
     pp = tmp_path / "preflight.json"
@@ -96,25 +102,68 @@ def _git(repo, *args):
 def test_arm_scoped_harbor_task_binds_compose_project_name_without_changing_pinned_files(tmp_path):
     source = tmp_path / "source-task"
     source.mkdir()
-    (source / "task.toml").write_text("[task]\nversion = '1'\n")
-    environment = tmp_path / "source-environment"
+    task_bytes = b"[task]\nversion = '1'\n"
+    (source / "task.toml").write_bytes(task_bytes)
+    (source / "README.md").write_text("Pinned public task readme\n", encoding="utf-8")
+    environment = source / "environment"
     environment.mkdir()
-    (environment / "docker-compose.yaml").write_text("services: {}\n")
-    (source / "environment").symlink_to(environment, target_is_directory=True)
-    arm_root = tmp_path / "arm"
-    arm_root.mkdir()
+    compose_bytes = b"services: {}\n"
+    (environment / "docker-compose.yaml").write_bytes(compose_bytes)
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    (overlay / "task.toml").write_bytes(task_bytes)
+    (overlay / "README.md").symlink_to(source / "README.md")
+    (overlay / "environment").symlink_to(environment, target_is_directory=True)
+    result_root = tmp_path / "results"
     arm_id = "pair-4-bananloop_full"
+    arm_root = result_root / arm_id
+    arm_root.mkdir(parents=True)
 
     scoped = _copy_arm_scoped_harbor_task(
-        source, arm_root, arm_id,
-        hashlib.sha256((source / "task.toml").read_bytes()).hexdigest(),
+        overlay, arm_root, arm_id, hashlib.sha256(task_bytes).hexdigest(),
+        allowed_symlink_root=source,
     )
 
     assert scoped.name == arm_project_prefix(arm_id)
     assert scoped.resolve().name == arm_project_prefix(arm_id)
-    assert (scoped / "environment").is_symlink()
-    assert (scoped / "environment").resolve() == environment
-    assert (scoped / "task.toml").read_bytes() == (source / "task.toml").read_bytes()
+    assert not (scoped / "README.md").is_symlink()
+    assert (scoped / "README.md").read_bytes() == (source / "README.md").read_bytes()
+    assert not (scoped / "environment").is_symlink()
+    assert (scoped / "environment/docker-compose.yaml").read_bytes() == compose_bytes
+    assert (scoped / "task.toml").read_bytes() == task_bytes
+    (arm_root / "started.json").write_text("{}\n", encoding="utf-8")
+    (arm_root / "result.json").write_text("{}\n", encoding="utf-8")
+    frozen = _freeze_arm_file_map(result_root, [arm_id])
+    archive_root = tmp_path / "archive"
+    archive_root.mkdir()
+    _copy_batch_arm_to_archive(arm_root, archive_root / arm_id)
+    _index_archive(archive_root, "a" * 64)
+    assert verify_archive_index(archive_root)
+    assert _archive_matches_freeze(archive_root, frozen)
+
+
+def test_arm_scoped_harbor_task_rejects_symlink_escape_before_publishing_copy(tmp_path):
+    source = tmp_path / "pinned-source"
+    source.mkdir()
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    task_bytes = b"[task]\nversion = '1'\n"
+    (overlay / "task.toml").write_bytes(task_bytes)
+    outside = tmp_path / "outside.md"
+    outside.write_text("must not be copied", encoding="utf-8")
+    (overlay / "README.md").symlink_to(outside)
+    arm_root = tmp_path / "arm"
+    arm_root.mkdir()
+
+    with pytest.raises(ValueError, match="symlink escapes"):
+        _copy_arm_scoped_harbor_task(
+            overlay, arm_root, "pair-4-bananloop_full", hashlib.sha256(task_bytes).hexdigest(),
+            allowed_symlink_root=source,
+        )
+
+    assert not (arm_root / "harbor-task" / arm_project_prefix("pair-4-bananloop_full")).exists()
+    assert outside.read_text(encoding="utf-8") == "must not be copied"
+    assert not list((arm_root / "harbor-task").glob(".*"))
 
 
 
@@ -145,6 +194,138 @@ def test_backend_source_and_model_are_bound_before_launch(tmp_path, change):
             candidate_source_sha=sha, arm_id="pair-4-bananloop_full",
             backend_config=config, arm_root=root)
     assert not root.exists()
+
+
+def test_expired_after_admission_full_worker_writes_rejection_receipt_and_skips_harbor(
+        tmp_path, monkeypatch):
+    """Exercise parent admission, delayed worker construction, receipt, and no-op cleanup."""
+    from benchmarks.autonomous_v01 import arm_watchdog, full_arm_worker
+    from benchmarks.autonomous_v01.series_protocol_admission import validate_approved_child_continuation
+
+    checkout, mp, pp, manifest, sha = evidence(tmp_path)
+    task = {
+        "task_id": "task-0", "task_sha256": "a" * 64,
+        "instruction_sha256": "b" * 64, "public_dev_image_id": "sha256:" + "c" * 64,
+        "adapter": {"adapter_id": "fixture-public-v1", "candidate_path": "solution.py"},
+    }
+    (checkout / "solution.py").write_text("# approved baseline\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(checkout), "add", "solution.py"], check=True)
+    subprocess.run(["git", "-C", str(checkout), "commit", "-m", "task fixture"],
+                   check=True, capture_output=True)
+    sha = _git(checkout, "rev-parse", "HEAD")
+    manifest["candidate_source_sha"] = sha
+    manifest["tasks"][0]["task"] = task
+    manifest["manifest_sha256"] = runner.canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    )
+    mp.write_text(json.dumps(manifest), encoding="utf-8")
+    pp.write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-preflight-v1",
+        "status": "READY_NON_RPDI_DIAGNOSTIC", "blockers": [],
+        "manifest_sha256": manifest["manifest_sha256"], "candidate_source_sha": sha,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }), encoding="utf-8")
+
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    (runtime / "task-0.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": "task-0",
+        "adapter_id": task["adapter"]["adapter_id"], "candidate_path": "solution.py",
+        "task_sha256": task["task_sha256"], "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": task["public_dev_image_id"],
+    }), encoding="utf-8")
+    state = tmp_path / "state"
+    source_db = state / "campaigns" / "parent" / "campaign.sqlite3"
+    child_db = state / "campaigns" / "child-1" / "campaign.sqlite3"
+    source_db.parent.mkdir(parents=True)
+    child_db.parent.mkdir(parents=True)
+    source_db.write_bytes(b"parent campaign")
+    child_db.write_bytes(b"approved child campaign")
+    (state / "campaign-registry.sqlite3").write_bytes(b"campaign registry")
+    registry_db = state / "campaign-registry.sqlite3"
+    role_registry = state / "roles.json"
+    role_registry.write_text("{}\n", encoding="utf-8")
+    approval_digest = "d" * 64
+    continuation = {
+        "approval_digest": approval_digest, "campaign_id": "parent",
+        "child_campaign_id": "child-1", "child_spec_hash": "e" * 64,
+        "source_sha": sha, "manifest_sha256": manifest["manifest_sha256"],
+        "original_deadline_epoch": time.time() + 0.6,
+        "state_root": str(state), "repo_path": str(checkout),
+        "role_registry_path": str(role_registry),
+        "source_campaign_db": str(source_db), "child_campaign_db": str(child_db),
+        "campaign_registry_db": str(registry_db),
+        "source_campaign_db_sha256": hashlib.sha256(source_db.read_bytes()).hexdigest(),
+        "child_campaign_db_sha256": hashlib.sha256(child_db.read_bytes()).hexdigest(),
+        "campaign_registry_sha256": hashlib.sha256(registry_db.read_bytes()).hexdigest(),
+        "role_registry_sha256": hashlib.sha256(role_registry.read_bytes()).hexdigest(),
+        "benchmark_binding": {"manifest_sha256": manifest["manifest_sha256"],
+                              "candidate_path": "solution.py"},
+    }
+    continuation["benchmark_binding_sha256"] = runner.canonical_sha(continuation["benchmark_binding"])
+    continuation["continuation_sha256"] = runner.canonical_sha(continuation)
+    requirement = {
+        "authority": "DURABLE_VERIFIER_APPROVAL", "task_id": "task-0",
+        "arm_id": "task-0--bananloop_full", "source_snapshot_id": sha,
+        "protocol_id": "fixture-protocol", "protocol_version": 1,
+        "protocol_digest": "1" * 64, "approval_digest": approval_digest,
+        "evaluator_bundle_sha256": "2" * 64, "evaluator_fixture_sha256": "3" * 64,
+    }
+
+    # This is the successful parent-side handoff check. The worker starts only
+    # after its bounded child grant expires, as can happen across process IPC.
+    validate_approved_child_continuation(
+        continuation, approval_digest=approval_digest, child_campaign_id="child-1",
+        child_spec_hash="e" * 64, source_sha=sha,
+        manifest_sha256=manifest["manifest_sha256"],
+    )
+    time.sleep(max(0, continuation["original_deadline_epoch"] - time.time() + 0.05))
+
+    runtime_call_marker = tmp_path / "runtime-cli-called"
+    harbor_marker = tmp_path / "harbor-called"
+    for path, marker in ((tmp_path / "fake-python", runtime_call_marker),
+                         (tmp_path / "fake-harbor", harbor_marker)):
+        path.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+        path.chmod(0o755)
+    kwargs = config_for(tmp_path / "jobs", checkout, sha)["backend_kwargs"]
+    kwargs.update({
+        "runtime_root": str(runtime), "state_root": str(state),
+        "python_binary": str(tmp_path / "fake-python"),
+        "harbor_binary": str(tmp_path / "fake-harbor"),
+        "series_protocol_requirement": requirement,
+        "series_protocol_continuation": continuation,
+    })
+
+    def dispatch_real_worker(command, *, arm_root, deadline, **_kwargs):
+        payload = json.loads((arm_root / "worker-input.json").read_text(encoding="utf-8"))
+        restored = launch._restore_backend_path_types(payload["config"])
+        full_arm_worker.run_full_arm(
+            manifest=payload["manifest"], task=payload["task"], config=restored,
+            arm_id=payload["arm_id"], arm_root=Path(payload["arm_root"]),
+            deadline_epoch=payload["deadline_epoch"],
+        )
+        return {"status": "COMPLETED", "returncode": 0,
+                "deadline_epoch": deadline.epoch, "creator_quiescence": "PROVEN"}
+
+    monkeypatch.setattr(arm_watchdog, "run_arm_command", dispatch_real_worker)
+    arm_root = tmp_path / "expired-worker-arm"
+    record = launch.launch_full_arm(
+        manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
+        expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-0",
+        candidate_source_sha=sha, arm_id="pair-0-bananloop_full", backend_config={
+            "backend_kwargs": kwargs,
+        }, arm_root=arm_root, deadline=ArmDeadline.start(60),
+    )
+
+    worker_receipt = json.loads((arm_root / "worker-result.json").read_text(encoding="utf-8"))
+    assert worker_receipt["status"] == "PROTOCOL_REJECTED"
+    assert record["result"]["status"] == "PROTOCOL_REJECTED"
+    assert record["cleanup_status"] == "CLEANED"
+    assert record["cleanup"]["not_needed"] is True
+    assert record["harbor_inventory"]["inventory_complete"] is True
+    assert not (arm_root / "harbor-jobs").exists()
+    assert not runtime_call_marker.exists()
+    assert not harbor_marker.exists()
 
 
 def test_json_worker_config_restores_paths_for_real_backend_constructor(tmp_path):
@@ -273,13 +454,8 @@ def test_creator_group_unknown_blocks_cleanup_and_marks_arm_unknown(tmp_path, mo
     assert record["champion_recovery"]["status"] == "NOT_ATTEMPTED"
 
 
-def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provider_calls(
+def test_full_approval_launch_rejects_missing_exact_child_continuation_before_harbor(
         tmp_path, monkeypatch):
-    from tests.test_champion_recovery import _database, _snapshot
-    from benchmarks.autonomous_v01.champion_recovery import (
-        locate_campaign, materialize_snapshot, resolve_champion,
-    )
-
     checkout, mp, pp, manifest, sha = evidence(tmp_path)
     pair = next(item for item in manifest["tasks"] if item["task"]["task_id"] == "task-4")
     task = pair["task"]
@@ -290,14 +466,7 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
     subprocess.run(["git", "-C", str(checkout), "-c", "user.email=t@e.test", "-c",
                     "user.name=Test", "commit", "-m", "baseline output"], check=True,
                    capture_output=True)
-    baseline = _git(checkout, "rev-parse", "HEAD")
-    candidate.write_text("verified Champion\n")
-    subprocess.run(["git", "-C", str(checkout), "add", "output/answer.py"], check=True)
-    subprocess.run(["git", "-C", str(checkout), "-c", "user.email=t@e.test", "-c",
-                    "user.name=Test", "commit", "-m", "champion output"], check=True,
-                   capture_output=True)
-    champion = _git(checkout, "rev-parse", "HEAD")
-    sha = champion
+    sha = _git(checkout, "rev-parse", "HEAD")
     manifest["candidate_source_sha"] = sha
     task.update({
         "task_sha256": "a" * 64, "instruction_sha256": "b" * 64,
@@ -322,102 +491,30 @@ def test_real_external_launcher_watchdog_recovers_sqlite_champion_without_provid
         "public_dev_image_id": task["public_dev_image_id"],
     }))
     root = tmp_path / "arm"
-    state_root = tmp_path / "state"
     config = {"backend_kwargs": {
         "initial_repo": str(checkout), "base_sha": sha, "model": "fixture-model",
-        "runtime_root": str(runtime_root), "state_root": str(state_root),
-        "jobs_root": str(root / "harbor-jobs"),
-        "harbor_binary": "/bin/false", "manifest_sha256": manifest["manifest_sha256"],
+        "runtime_root": str(runtime_root), "state_root": str(tmp_path / "state"),
+        "jobs_root": str(root / "harbor-jobs"), "harbor_binary": "/bin/false",
+        "manifest_sha256": manifest["manifest_sha256"],
+        "series_protocol_requirement": {
+            "authority": "DURABLE_VERIFIER_APPROVAL", "arm_id": "task-4--bananloop_full",
+            "task_id": "task-4", "protocol_id": "fixture-protocol", "protocol_version": 1,
+            "protocol_digest": "a" * 64, "approval_digest": "b" * 64,
+            "evaluator_bundle_sha256": "c" * 64, "evaluator_fixture_sha256": "d" * 64,
+            "source_snapshot_id": sha,
+        },
     }}
-    arm_id = "pair-4-bananloop_full"
-    campaign_id = "campaign-launch-recovery"
-    marker = tmp_path / "clone-blocked"
-    real_git = shutil.which("git")
-    assert real_git
-    wrapper_dir = tmp_path / "path-wrapper"
-    wrapper_dir.mkdir()
-    wrapper = wrapper_dir / "git"
-    wrapper.write_text(
-        "#!/bin/sh\n"
-        'if [ "$1" = "clone" ]; then\n'
-        f'  case "$*" in *"/.workspaces/{arm_id}"*) touch "{marker}"; sleep 30;; esac\n'
-        "fi\n"
-        f'exec "{real_git}" "$@"\n', encoding="utf-8",
-    )
-    wrapper.chmod(0o755)
-    monkeypatch.setenv("PATH", str(wrapper_dir) + os.pathsep + os.environ["PATH"])
-    thread_errors: list[BaseException] = []
-
-    def publish_champion_once_worker_has_initialized_state():
-        try:
-            until = time.monotonic() + 6
-            arm_state = state_root / arm_id
-            while time.monotonic() < until and not marker.exists():
-                time.sleep(0.01)
-            assert marker.exists(), "worker did not reach the controlled clone barrier"
-            campaign_root = arm_state / "campaigns" / campaign_id
-            campaign_root.mkdir(parents=True)
-            _snapshot(campaign_root, champion, checkout, campaign_id)
-            _database(campaign_root, baseline, champion, revision=1, campaign_id=campaign_id)
-        except BaseException as exc:
-            thread_errors.append(exc)
-
-    publisher = threading.Thread(target=publish_champion_once_worker_has_initialized_state)
-    publisher.start()
-    lifecycle = []
-    real_materialize = __import__(
-        "benchmarks.autonomous_v01.champion_recovery", fromlist=["materialize_snapshot"]
-    ).materialize_snapshot
-
-    def cleanup_after_worker_exit(*args, **kwargs):
-        lifecycle.append("cleanup")
-        return {"status": "CLEANED", "arm_id": arm_id, "found": [], "stopped": [], "removed": []}
-
-    def materialize_after_cleanup(*args, **kwargs):
-        lifecycle.append("recovery")
-        return real_materialize(*args, **kwargs)
-
-    monkeypatch.setattr("benchmarks.autonomous_v01.harbor_cleanup.cleanup_arm_resources",
-                        cleanup_after_worker_exit)
-    monkeypatch.setattr("benchmarks.autonomous_v01.champion_recovery.materialize_snapshot",
-                        materialize_after_cleanup)
-    unverified_candidate = tmp_path / "candidate.py"
-    unverified_candidate.write_text("unverified output must not be returned\n")
     record = launch.launch_full_arm(
         manifest_path=mp, preflight_path=pp, candidate_checkout=checkout,
         expected_manifest_sha256=manifest["manifest_sha256"], task_id="task-4",
-        candidate_source_sha=sha, arm_id=arm_id, backend_config=config,
-        arm_root=root, candidate_path=unverified_candidate, deadline=ArmDeadline.start(8),
+        candidate_source_sha=sha, arm_id="pair-4-bananloop_full", backend_config=config,
+        arm_root=root, deadline=ArmDeadline.start(8),
     )
-    publisher.join(timeout=2)
-
-    assert not thread_errors
-    assert marker.exists()
-    assert record["worker"]["status"] == "TIMED_OUT"
+    assert record["worker"]["status"] == "FAILED"
     assert not (root / "worker-result.json").exists()
     assert not (root / "harbor-jobs").exists()
-    assert record["result"]["result_status"] == "CHAMPION_RECOVERED"
-    assert record["result"]["status"] == "DEADLINE_FINALIZED"
-    assert record["result"]["deadline_outcome"] == "DEADLINE_REACHED"
-    assert record["result"]["usage_unknown"] is True
-    assert record["result"]["selection_source"] == "EXTERNAL_LAUNCHER_SQLITE_RECOVERY"
-    assert record["result"]["selected_snapshot_id"] == champion
-    assert lifecycle == ["cleanup", "recovery"]
     assert record["cleanup_status"] == "CLEANED"
-    assert record["result"]["champion_recovery"]["status"] == "CHAMPION_RECOVERED"
-    recovery = record["champion_recovery"]
-    assert recovery["snapshot_id"] == champion
-    recovered = Path(recovery["materialized_path"])
-    assert _git(recovered, "rev-parse", "HEAD") == champion
-    assert (recovered / "output" / "answer.py").read_text() == "verified Champion\n"
-    assert (root / "final-artifacts" / "answer.py").read_text() == "verified Champion\n"
-    assert not (root / "final-artifacts" / "candidate.py").exists()
-    assert record["result"]["final_artifact"]["status"] == "CAPTURED"
-    assert record["result"]["champion_snapshot_id"] == champion
-    assert record["result"]["final_artifact_source"] == "VERIFIED_CHAMPION"
-    discovered_root, discovered_id = locate_campaign(state_root / arm_id)
-    assert discovered_id == campaign_id
-    assert resolve_champion(discovered_root, discovered_id)[0] == champion
+    assert record["result"].get("result_status") != "CHAMPION_RECOVERED"
 
 
 def _launch_synthetic_deadline(tmp_path, monkeypatch, *, mode, selected="champion",

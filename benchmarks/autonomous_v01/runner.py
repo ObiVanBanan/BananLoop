@@ -12,6 +12,7 @@ import hashlib
 import inspect
 import io
 import json
+import math
 import os
 import random
 import re
@@ -22,12 +23,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 ROOT = Path(__file__).resolve().parents[2]
 if not __package__ and str(ROOT) not in sys.path:
@@ -43,6 +45,34 @@ from benchmarks.autonomous_v01.arm_watchdog import (
 
 CATALOGUE = Path(__file__).with_name("task-catalogue.json")
 SOURCE_ACCESS_DECLARATION = Path(__file__).with_name("source-access-declaration.json")
+CODEX_STDOUT_LOG_MAX_BYTES = 8 * 1024 * 1024
+CODEX_STDERR_LOG_MAX_BYTES = 1 * 1024 * 1024
+_CODEX_LOG_CHUNK_BYTES = 64 * 1024
+DOCKER_ENDPOINT_ENVIRONMENT = (
+    "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY",
+)
+
+
+def _drain_capped_process_stream(pipe, target: Path, limit: int,
+                                 output_limited: threading.Event,
+                                 result: dict[str, Any], stream_name: str) -> None:
+    """Drain a child pipe while writing at most its configured byte limit."""
+    written = 0
+    with target.open("wb") as stream:
+        while True:
+            chunk = pipe.read(_CODEX_LOG_CHUNK_BYTES)
+            if not chunk:
+                break
+            available = max(0, limit - written)
+            if available:
+                keep = chunk[:available]
+                stream.write(keep)
+                written += len(keep)
+            if len(chunk) > available:
+                output_limited.set()
+                result[f"{stream_name}_truncated"] = True
+        stream.flush()
+    result[f"{stream_name}_bytes_written"] = written
 
 
 def inventory_output_files(root: Path) -> tuple[list[tuple[Path, str]], list[str]]:
@@ -242,8 +272,47 @@ def _read_protocol_review_attestation(descriptor: dict[str, Any]) -> bytes | Non
     return raw
 
 
-def _validate_fixture_runtime_sources(adapter_id: str, fixture: dict[str, Any]) -> None:
+def _validate_fixture_runtime_sources(adapter_id: str, fixture: dict[str, Any],
+                                     *, expected_task: dict[str, Any] | None = None) -> None:
     """Reject pinned fixtures whose bundled runtime code is stale for this checkout."""
+    if adapter_id == "shortest-ci-public-v1":
+        if not isinstance(expected_task, dict):
+            raise ValueError("shortest-CI fixture validation requires frozen catalogue pins")
+        try:
+            encoded = fixture["evaluator_bundle_base64"]
+            if not isinstance(encoded, str):
+                raise ValueError
+            bundle = base64.b64decode(encoded, validate=True)
+            with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+                manifest = json.loads(archive.read("are-public-shortest-ci-backend.json"))
+            dev_cases = [case for tier in fixture["tiers"]
+                         if isinstance(tier, dict) and tier.get("tier") == "dev"
+                         for case in tier.get("cases", []) if isinstance(case, dict)]
+            if len(dev_cases) != 1:
+                raise ValueError
+            dev_input = json.loads(base64.b64decode(dev_cases[0]["input_base64"], validate=True))
+            expected = {
+                "task_id": expected_task.get("task_id"),
+                "task_version": expected_task.get("version"),
+                "task_sha256": expected_task.get("task_sha256"),
+                "public_dev_image": expected_task.get("public_dev_image"),
+                "public_dev_image_id": expected_task.get("public_dev_image_id"),
+            }
+            if (any(not isinstance(value, str) or not value for value in expected.values())
+                    or any(manifest.get(key) != value for key, value in expected.items())
+                    or dev_input.get("task_id") != expected["task_id"]
+                    or dev_input.get("task_version") != expected["task_version"]
+                    or dev_input.get("public_dev_image_id") != expected["public_dev_image_id"]
+                    or manifest.get("public_dev_panel_count") != 24
+                    or manifest.get("replications_per_setting") != 32):
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError,
+                zipfile.BadZipFile):
+            raise ValueError(
+                "shortest-CI evaluator fixture task/image pins differ from the frozen catalogue; "
+                "rebuild the fixture",
+            ) from None
+        return
     if adapter_id != "sketched-newton-public-v1":
         return
     from benchmarks.autoresearchexam.sketched_newton_runner import _RUNTIME_FILES
@@ -303,7 +372,9 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
             if (not fixture.is_file() or fixture.is_symlink()
                     or hashlib.sha256(fixture.read_bytes()).hexdigest() != descriptor.get("fixture_sha256")):
                 raise ValueError("evaluator fixture is missing or its SHA differs from descriptor")
-            _validate_fixture_runtime_sources(adapter.get("adapter_id", ""), read_json(fixture))
+            _validate_fixture_runtime_sources(
+                adapter.get("adapter_id", ""), read_json(fixture), expected_task=task,
+            )
             if (not overlay.is_dir() or not overlay_task.is_file() or overlay_task.is_symlink()
                     or hashlib.sha256(overlay_task.read_bytes()).hexdigest()
                     != descriptor.get("overlay_task_sha256")):
@@ -373,19 +444,58 @@ def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
     return True
 
 
+def approved_child_deadline(*, arm_deadline_epoch: float,
+                            original_grant_deadline_epoch: float | None,
+                            now_epoch: float | None = None) -> float:
+    """Clamp a Full child's execution to both the arm and its original grant."""
+    values = (arm_deadline_epoch,)
+    if original_grant_deadline_epoch is not None:
+        values += (original_grant_deadline_epoch,)
+    if any(isinstance(value, bool) or not isinstance(value, (int, float))
+           or not math.isfinite(value) for value in values):
+        raise ValueError("approved child deadlines must be finite epochs")
+    selected = min(values)
+    if selected <= (time.time() if now_epoch is None else now_epoch):
+        raise ValueError("approved Optimization child grant is expired")
+    return float(selected)
+
+
+def _series_protocol_approval_matches(authority: Any, approval_digest: str,
+                                      requirement: Mapping[str, Any]) -> bool:
+    """Require the actual Full pivot approval to implement its admitted arm protocol."""
+    try:
+        proposal, receipt = authority.approved_protocol(approval_digest)
+        protocol = proposal.protocol
+        return bool(
+            receipt.decision == "APPROVE"
+            and receipt.approval_digest == approval_digest
+            and receipt.approval_digest == requirement.get("approval_digest")
+            and receipt.receipt_digest == requirement.get("receipt_digest")
+            and proposal.proposal_digest == requirement.get("proposal_digest")
+            and protocol.protocol_id == requirement.get("protocol_id")
+            and protocol.version == requirement.get("protocol_version")
+            and protocol.content_digest() == requirement.get("protocol_digest")
+            and protocol.source_snapshot_id == requirement.get("source_snapshot_id")
+            and protocol.evaluator_bundle_sha256 == requirement.get("evaluator_bundle_sha256")
+        )
+    except Exception:
+        return False
+
+
 def shortest_ci_timeout_guidance() -> str:
-    """Reject shortest-CI protocols without enough budget for the full DEV panel."""
+    """Keep the deterministic call-time floor separate from the full evaluation budget."""
     return (
-        " The pinned shortest-CI DEV aggregate evaluates 24 settings × 32 "
-        "replications = 768 candidate subprocess calls, each allowed up to 2 seconds "
-        "(1536 seconds serially before overhead). This task cannot support a safe "
-        "full-cycle timeout within a 600-second campaign; protocol review must reject "
-        "it as infeasible. The 1536-second floor excludes process startup, panel "
-        "generation, and aggregate work, and the pinned backend supplies no finite "
-        "upper bound for that overhead; a larger budget is not proof of safe completion. "
-        "Do not claim a 300-second wall timeout is safe, raise the "
-        "evaluator timeout beyond the arm deadline, or reduce the per-candidate timeout "
-        "to pass protocol review."
+        " The frozen shortest-CI DEV aggregate has 24 settings × 32 replications = "
+        "768 isolated candidate subprocess calls with a 2-second per-call cap, so its serial "
+        "candidate-call ceiling is 1536 seconds before setup, panel generation, and "
+        "aggregation. A 600-second evaluator timeout is therefore infeasible. Any "
+        "proposed timeout must fit within the remaining shared arm deadline and include "
+        "independent evidence for a finite full-evaluator work bound; a timeout above "
+        "1536 seconds alone does not establish that bound. Bind the evaluator bundle, "
+        "DEV image tag, and image ID to the frozen catalogue. Keep the 24 × 32 panel, "
+        "replication count, and 2-second candidate-call cap unchanged; do not use the "
+        "validation tier or claim a comparative outcome. If the bound or pins cannot "
+        "be verified, the independent protocol review must reject the proposal."
     )
 
 
@@ -425,8 +535,11 @@ def _implementation_gates() -> dict[str, bool]:
         sys.path.insert(0, str(ROOT))
     from benchmarks.autoresearchexam.campaign_binding import require_frozen_optimization_child
     from benchmarks.autoresearchexam.public_grader import PublicAREGrader
+    from benchmarks.autonomous_v01.host_evaluator_proxy import HostEvaluatorProxy
 
     public_grader_parameters = set(inspect.signature(PublicAREGrader).parameters)
+    from benchmarks.autonomous_v01 import production_series
+
     return {
         "codex_direct_backend": callable(globals().get("CodexDirectBackend")),
         "codex_final_artifact_export": callable(
@@ -442,6 +555,16 @@ def _implementation_gates() -> dict[str, bool]:
             and {"deadline_epoch", "max_candidate_iterations"} <= public_grader_parameters
         ),
         "24_arm_result_archiver": callable(globals().get("archive_series_results", None)),
+        "signed_production_series_dispatcher": (
+            callable(production_series.execute_production_cli)
+            and callable(production_series.real_arm_dispatcher)
+        ),
+        "global_freeze_postrun_scoring_archive_reindex": (
+            callable(production_series.run_authorized_series)
+            and callable(production_series.verify_archive_index)
+            and callable(production_series.public_dev_scorer)
+        ),
+        "isolated_host_public_dev_evaluator": os.name == "posix" and callable(HostEvaluatorProxy),
     }
 
 
@@ -474,6 +597,13 @@ def build_manifest(*, catalogue: dict[str, Any], seed: int,
                       "arms": [{"system": system, "deadline_seconds": ARM_SECONDS,
                                 "usage_policy": "OBSERVE_ONLY"}
                                for system in arms]})
+    ordered_arm_ids = [
+        f"{pair['task']['task_id']}--{arm['system']}"
+        for pair in tasks for arm in pair["arms"]
+    ]
+    batch_size = 3
+    batches = [ordered_arm_ids[offset:offset + batch_size]
+               for offset in range(0, len(ordered_arm_ids), batch_size)]
     manifest = {
         "schema": "bananloop-autonomous-v01-experiment-manifest-v1",
         "kind": "ARE_PRIMARY_ONLY",
@@ -496,6 +626,16 @@ def build_manifest(*, catalogue: dict[str, Any], seed: int,
             SOURCE_ACCESS_DECLARATION.read_bytes()).hexdigest(),
         "source_access_affected_task_ids": sorted(access_declaration["affected_task_ids"]),
         "tasks": tasks,
+        "dispatch_plan": {
+            "schema": "bananloop-autonomous-v01-24-arm-batch-plan-v1",
+            "batch_size": batch_size,
+            "batch_count": len(batches),
+            "ordered_arm_ids": ordered_arm_ids,
+            "batches": [{"batch_index": index, "arm_ids": arms}
+                        for index, arms in enumerate(batches, start=1)],
+            "unlaunched_status": "NOT_LAUNCHED",
+            "scoring_barrier": "after_all_24_terminal_results_and_global_freeze",
+        },
         "board_games": "separate_secondary_experiment_requires_separate_approval_and_budget",
     }
     manifest["manifest_sha256"] = canonical_sha(
@@ -531,6 +671,9 @@ def offline_preflight(*, catalogue_path: Path = CATALOGUE,
         }
     tasks = catalogue.get("tasks", [])
     blockers: list[str] = []
+    docker_endpoint_override = any(os.environ.get(name) for name in DOCKER_ENDPOINT_ENVIRONMENT)
+    if docker_endpoint_override:
+        blockers.append("PREP_BLOCKED_DOCKER_ENDPOINT_OVERRIDE: use the default local Docker daemon")
     try:
         access_declaration = validate_source_access_declaration()
         access_declaration_sha256 = hashlib.sha256(SOURCE_ACCESS_DECLARATION.read_bytes()).hexdigest()
@@ -562,7 +705,8 @@ def offline_preflight(*, catalogue_path: Path = CATALOGUE,
         if not image or not image_id:
             blockers.append(f"{item.get('task_id')}: public DEV image has not been content-pinned")
         else:
-            observed = image_inspector(image) if image_inspector is not None else None
+            observed = (image_inspector(image)
+                        if image_inspector is not None and not docker_endpoint_override else None)
             if not isinstance(observed, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", observed):
                 blockers.append(f"{item.get('task_id')}: local public DEV image ID could not be verified")
             elif observed != image_id:
@@ -1087,7 +1231,9 @@ class CodexDirectBackend:
     def __init__(self, *, codex_binary: str, model: str, reasoning: str,
                  task_instruction: Path, dev_command: list[str],
                  initial_repo: Path, base_sha: str,
-                 runtime_root: Path | None = None):
+                 runtime_root: Path | None = None,
+                 host_evaluator_scorer: Callable[[bytes, int], Mapping[str, Any]] | None = None,
+                 host_evaluator_binding: Mapping[str, str] | None = None):
         self.codex_binary = codex_binary
         self.model = model
         self.reasoning = reasoning
@@ -1096,6 +1242,8 @@ class CodexDirectBackend:
         self.initial_repo = initial_repo
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True) if runtime_root else None
+        self.host_evaluator_scorer = host_evaluator_scorer
+        self.host_evaluator_binding = dict(host_evaluator_binding or {})
 
     def run(self, arm_id: str, task: dict[str, Any], arm_root: Path,
             deadline_epoch: float, usage: UsageLedger) -> dict[str, Any]:
@@ -1189,34 +1337,175 @@ class CodexDirectBackend:
         log = arm_root / "codex-events.jsonl"
         stderr = arm_root / "codex-stderr.log"
         env = {k: v for k, v in os.environ.items() if k not in {"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY"}}
+        host_evaluator = None
+        proxy_command = (isinstance(dev_command, list) and len(dev_command) >= 3
+                         and dev_command[:3] == ["python", "-m",
+                             "benchmarks.autoresearchexam.public_dev_cli"]
+                         and len(dev_command) >= 4 and dev_command[3] == "score")
+        if self.runtime_root is not None and proxy_command:
+            try:
+                from .host_evaluator_proxy import HostEvaluatorProxy
+
+                host_evaluator = HostEvaluatorProxy(
+                    task=task, repo=repo, arm_root=arm_root, runtime=descriptor,
+                    deadline=ArmDeadline(deadline_epoch, deadline_monotonic),
+                    arm_id=arm_id,
+                    score_callback=self.host_evaluator_scorer,
+                    binding=self.host_evaluator_binding,
+                )
+                wrapper_dir = host_evaluator.start()
+                env["PATH"] = str(wrapper_dir) + os.pathsep + env.get("PATH", "")
+                # The evaluator is a trusted host process. Do not let model
+                # tools select a different Docker endpoint through inherited
+                # environment variables or bypass the pinned local daemon.
+                for key in ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"):
+                    env.pop(key, None)
+            except BaseException:
+                if host_evaluator is not None:
+                    host_evaluator.close()
+                return terminal("FAILED_TO_START_HOST_EVALUATOR_PROXY")
         if remaining() <= 0:
+            if host_evaluator is not None:
+                host_evaluator.close()
             return terminal("TIMED_OUT_BEFORE_START")
         command = [self.codex_binary, "exec", "--json", "--sandbox", "workspace-write",
                    "--model", self.model, "-c", f"model_reasoning_effort={self.reasoning}",
                    "-C", str(repo), "--output-last-message",
                    str(arm_root / "codex-last-message.txt"), "-"]
-        with log.open("wb") as stdout_file, stderr.open("wb") as stderr_file:
-            process = subprocess.Popen(command, cwd=repo, stdin=subprocess.PIPE,
-                                       stdout=stdout_file, stderr=stderr_file, env=env,
-                                       start_new_session=(os.name != "nt" and inherited is None))
+        if host_evaluator is not None:
+            # The model may create requests but cannot forge host responses.
+            command[-1:-1] = ["--add-dir", str(host_evaluator.requests)]
+        output_limited = threading.Event()
+        log_limits = {
+            "stdout_limit_bytes": CODEX_STDOUT_LOG_MAX_BYTES,
+            "stderr_limit_bytes": CODEX_STDERR_LOG_MAX_BYTES,
+            "stdout_truncated": False,
+            "stderr_truncated": False,
+            "stdout_bytes_written": 0,
+            "stderr_bytes_written": 0,
+        }
+        try:
+            process = subprocess.Popen(
+                command, cwd=repo, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env,
+                start_new_session=(os.name != "nt" and inherited is None),
+            )
+        except OSError:
+            proxy_summary = host_evaluator.close() if host_evaluator is not None else None
+            return terminal("FAILED_TO_START", host_evaluator=proxy_summary)
+        assert process.stdout is not None and process.stderr is not None and process.stdin is not None
+        stdout_thread = threading.Thread(
+            target=_drain_capped_process_stream,
+            args=(process.stdout, log, CODEX_STDOUT_LOG_MAX_BYTES, output_limited,
+                  log_limits, "stdout"),
+            daemon=True,
+        )
+        stderr_result: dict[str, Any] = {}
+        stderr_thread = threading.Thread(
+            target=_drain_capped_process_stream,
+            args=(process.stderr, stderr, CODEX_STDERR_LOG_MAX_BYTES, output_limited,
+                  stderr_result, "stderr"),
+            daemon=True,
+        )
+
+        def send_prompt() -> None:
             try:
-                available = remaining()
-                if available <= 0:
-                    raise subprocess.TimeoutExpired(command, 0)
-                process.communicate(prompt.encode("utf-8"), timeout=available)
-                if remaining() <= 0:
-                    raise subprocess.TimeoutExpired(command, available)
-                status = "COMPLETED" if process.returncode == 0 else "FAILED"
+                process.stdin.write(prompt.encode("utf-8"))
+                process.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                try:
+                    process.stdin.close()
+                except OSError:
+                    pass
+
+        stdout_thread.start()
+        stderr_thread.start()
+        input_thread = threading.Thread(target=send_prompt, daemon=True)
+        input_thread.start()
+        status: str | None = None
+        stop_proven = True
+        output_limit_stop_checked = False
+        while process.poll() is None:
+            if output_limited.is_set():
+                output_limit_stop_checked = True
+                if os.name == "nt" or inherited is not None:
+                    stop_proven = False
+                else:
+                    stop_proven = _terminate_arm_process(
+                        process, own_group=True, graceful=False,
+                    )
+                status = "FAILED_OUTPUT_LIMIT" if stop_proven else "INTERRUPTED_UNKNOWN"
+                break
+            available = remaining()
+            if available <= 0:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=inherited is None,
+                )
+                status = "TIMED_OUT" if stop_proven else "INTERRUPTED_UNKNOWN"
+                break
+            time.sleep(min(0.02, available))
+        if process.poll() is None:
+            try:
+                process.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                status = "TIMED_OUT"
-                _terminate_arm_process(process, own_group=inherited is None)
-        observed = parse_codex_jsonl_usage(log)
+                stop_proven = _terminate_arm_process(
+                    process, own_group=(os.name != "nt" and inherited is None), graceful=False,
+                ) and stop_proven
+        input_thread.join(timeout=1)
+        stdout_thread.join(timeout=1)
+        stderr_thread.join(timeout=1)
+        if stdout_thread.is_alive() or stderr_thread.is_alive():
+            # A descendant retaining either pipe is still active; try to reap
+            # the isolated group and refuse a terminal result if quiescence is
+            # not proved (or if Windows/inherited supervision cannot prove it).
+            if os.name == "nt" or inherited is not None:
+                stop_proven = False
+            else:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=True, graceful=False,
+                ) and stop_proven
+            stdout_thread.join(timeout=1)
+            stderr_thread.join(timeout=1)
+            if stdout_thread.is_alive() or stderr_thread.is_alive():
+                stop_proven = False
+        log_limits["stderr_bytes_written"] = stderr_result.get("stderr_bytes_written", 0)
+        log_limits["stderr_truncated"] = bool(stderr_result.get("stderr_truncated", False))
+        log_limits["output_truncated"] = output_limited.is_set()
+        if output_limited.is_set() and not output_limit_stop_checked:
+            if os.name == "nt" or inherited is not None:
+                stop_proven = False
+            else:
+                stop_proven = _terminate_arm_process(
+                    process, own_group=True, graceful=False,
+                ) and stop_proven
+        if status is None:
+            status = "COMPLETED" if process.returncode == 0 else "FAILED"
+        if log_limits["output_truncated"]:
+            observed = parse_codex_jsonl_usage(log)
+            observed["usage"] = None
+            observed["usage_unknown"] = True
+            if not stop_proven:
+                status = "INTERRUPTED_UNKNOWN"
+            elif status not in {"TIMED_OUT", "INTERRUPTED_UNKNOWN"}:
+                status = "FAILED_OUTPUT_LIMIT"
+        else:
+            observed = parse_codex_jsonl_usage(log)
         usage.record(arm_id, "codex_direct", observed)
+        host_evaluator_summary = host_evaluator.close() if host_evaluator is not None else None
+        if (host_evaluator_summary is not None
+                and host_evaluator_summary.get("status") == "UNKNOWN"):
+            status = "INTERRUPTED_UNKNOWN"
         final_artifact = self.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm_root)
         return {"status":status, "returncode":process.returncode,
                 "model_turns_observed":observed["model_turns_observed"],
+                "usage":observed["usage"],
                 "usage_unknown":observed["usage_unknown"],
-                "repo":str(repo), "codex_events":str(log),
+                "repo":str(repo), "codex_events":str(log), "codex_stderr":str(stderr),
+                **({"host_evaluator": host_evaluator_summary}
+                   if host_evaluator_summary is not None else {}),
+                "codex_log_limits": log_limits,
                 "final_artifact":final_artifact}
 
     @staticmethod
@@ -1295,12 +1584,22 @@ def _verified_champion_from_state(child_root: Path, child_id: str,
 
 
 def _copy_arm_scoped_harbor_task(overlay: Path, arm_root: Path, arm_id: str,
-                                 expected_task_sha256: str) -> Path:
-    """Copy the pinned Harbor task under a basename that scopes Compose labels."""
+                                 expected_task_sha256: str, *,
+                                 allowed_symlink_root: Path) -> Path:
+    """Copy Harbor input under an arm-scoped name without retaining symlinks.
+
+    Reviewed overlays may link public README/hint material from the pinned task
+    source. Materialize only links whose fully resolved target stays below that
+    source root; never follow a link into an arbitrary host path. The result tree
+    then remains safely archivable without changing the files Harbor reads.
+    """
     from benchmarks.autonomous_v01.harbor_cleanup import arm_project_prefix
 
     if overlay.is_symlink() or not overlay.is_dir():
         raise ValueError("Harbor task overlay must be a real directory")
+    if allowed_symlink_root.is_symlink() or not allowed_symlink_root.is_dir():
+        raise ValueError("Harbor symlink allowlist root must be a real directory")
+    allowed_root = allowed_symlink_root.resolve(strict=True)
     source_task = overlay / "task.toml"
     if (source_task.is_symlink() or not source_task.is_file()
             or hashlib.sha256(source_task.read_bytes()).hexdigest() != expected_task_sha256):
@@ -1308,14 +1607,90 @@ def _copy_arm_scoped_harbor_task(overlay: Path, arm_root: Path, arm_id: str,
     destination = arm_root / "harbor-task" / arm_project_prefix(arm_id)
     if destination.exists() or destination.is_symlink():
         raise ValueError("arm-scoped Harbor task directory already exists")
-    destination.parent.mkdir(mode=0o700)
-    shutil.copytree(overlay, destination, symlinks=True)
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{destination.name}.", dir=destination.parent))
+
+    def copy_entry(source: Path, target: Path, ancestors: frozenset[Path] = frozenset()) -> None:
+        if source.is_symlink():
+            try:
+                resolved = source.resolve(strict=True)
+            except (OSError, RuntimeError) as exc:
+                raise ValueError("Harbor overlay contains a broken or cyclic symlink") from exc
+            if not resolved.is_relative_to(allowed_root) or resolved == allowed_root:
+                raise ValueError("Harbor overlay symlink escapes its pinned source root")
+            source = resolved
+        try:
+            metadata = source.lstat()
+        except OSError as exc:
+            raise ValueError("Harbor overlay entry is missing or unreadable") from exc
+        if stat.S_ISDIR(metadata.st_mode):
+            resolved_dir = source.resolve(strict=True)
+            if resolved_dir in ancestors:
+                raise ValueError("Harbor overlay contains a directory symlink cycle")
+            target.mkdir(mode=0o700, parents=False, exist_ok=False)
+            next_ancestors = ancestors | {resolved_dir}
+            for child in sorted(source.iterdir()):
+                if child.name in {".", ".."}:
+                    raise ValueError("Harbor overlay contains an unsafe path component")
+                copy_entry(child, target / child.name, next_ancestors)
+        elif stat.S_ISREG(metadata.st_mode):
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            shutil.copy2(source, target, follow_symlinks=False)
+        else:
+            raise ValueError("Harbor overlay contains a non-file entry")
+
+    try:
+        for child in sorted(overlay.iterdir()):
+            copy_entry(child, stage / child.name, frozenset())
+        copied_task = stage / "task.toml"
+        if (copied_task.is_symlink() or not copied_task.is_file()
+                or hashlib.sha256(copied_task.read_bytes()).hexdigest() != expected_task_sha256):
+            raise ValueError("arm-scoped Harbor task copy failed integrity verification")
+        if any(path.is_symlink() for path in stage.rglob("*")):
+            raise ValueError("arm-scoped Harbor task copy retained a symlink")
+        stage.rename(destination)
+    except BaseException:
+        if stage.is_symlink():
+            stage.unlink(missing_ok=True)
+        elif stage.exists():
+            shutil.rmtree(stage)
+        raise
     copied_task = destination / "task.toml"
     if (destination.is_symlink() or not destination.is_dir()
             or copied_task.is_symlink() or not copied_task.is_file()
             or hashlib.sha256(copied_task.read_bytes()).hexdigest() != expected_task_sha256):
         raise ValueError("arm-scoped Harbor task copy failed integrity verification")
     return destination
+
+
+def _read_pinned_tracked_instruction(repo: Path, base_sha: str,
+                                     relative_path: str, expected_sha256: str,
+                                     *, timeout_seconds: float) -> bytes:
+    """Verify the worker-visible instruction against a tracked Git blob."""
+    rel = Path(relative_path)
+    if (not isinstance(relative_path, str) or not relative_path or rel.is_absolute()
+            or any(part in {"", ".", ".."} for part in rel.parts)):
+        raise ValueError("approved instruction path is not a safe relative path")
+    repo = Path(repo)
+    if repo.is_symlink() or not repo.is_dir():
+        raise ValueError("approved instruction repository is unsafe")
+    path = repo / rel
+    intermediate = [repo.joinpath(*rel.parts[:index]) for index in range(1, len(rel.parts))]
+    if any(item.is_symlink() for item in intermediate) or path.is_symlink() or not path.is_file():
+        raise ValueError("approved instruction path is missing or unsafe")
+    tracked = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "--error-unmatch", "--", relative_path],
+        check=True, capture_output=True, text=True, timeout=timeout_seconds,
+    ).stdout.strip()
+    blob = subprocess.check_output(
+        ["git", "-C", str(repo), "cat-file", "blob", f"{base_sha}:{relative_path}"],
+        stderr=subprocess.PIPE, timeout=timeout_seconds,
+    )
+    working = path.read_bytes()
+    if (tracked != relative_path or working != blob
+            or hashlib.sha256(blob).hexdigest() != expected_sha256):
+        raise ValueError("approved instruction bytes do not match the pinned Git blob")
+    return blob
 
 
 class BananLoopFullBackend:
@@ -1332,7 +1707,11 @@ class BananLoopFullBackend:
                  model: str = "gpt-6-luna", harbor_binary: Path = HARBOR_BINARY,
                  python_binary: str = sys.executable, docker_binary: str = "docker",
                  approve_up_to_calls: int = 0,
-                 t2_transport_interruption: bool = False):
+                 t2_transport_interruption: bool = False,
+                 series_protocol_requirement: dict[str, Any] | None = None,
+                 series_protocol_continuation: dict[str, Any] | None = None,
+                 continuation_instruction_mode: str | None = None,
+                 single_full_claim: dict[str, str] | None = None):
         self.initial_repo = initial_repo.expanduser().resolve(strict=True)
         self.base_sha = base_sha
         self.runtime_root = runtime_root.expanduser().resolve(strict=True)
@@ -1354,8 +1733,54 @@ class BananLoopFullBackend:
                 != "I_APPROVE_ONE_REAL_REQUEST" or os.environ.get("OPENAI_API_KEY")):
             raise ValueError("T2 mode requires the explicit public subscription opt-in")
         self.t2_transport_interruption = t2_transport_interruption
+        self.series_protocol_requirement = dict(series_protocol_requirement or {})
+        self.series_protocol_continuation = dict(series_protocol_continuation or {})
+        if continuation_instruction_mode not in {None, "TRACKED_COMMIT"}:
+            raise ValueError("unsupported approved continuation instruction mode")
+        self.continuation_instruction_mode = continuation_instruction_mode
+        self.single_full_claim = dict(single_full_claim or {})
+        if self.single_full_claim and (
+                not isinstance(self.single_full_claim.get("path"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", str(self.single_full_claim.get("token", "")))):
+            raise ValueError("single Full consumption claim is malformed")
+        if self.series_protocol_requirement and (
+                self.series_protocol_requirement.get("authority") != "DURABLE_VERIFIER_APPROVAL"
+                or not re.fullmatch(r"[0-9a-f]{64}", str(
+                    self.series_protocol_requirement.get("protocol_digest", "")))
+                or self.series_protocol_requirement.get("source_snapshot_id") != base_sha):
+            raise ValueError("Full series protocol requirement is not bound to this source")
         if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256):
             raise ValueError("BananLoop Full backend requires the frozen series manifest SHA")
+        if self.series_protocol_continuation:
+            continuation = self.series_protocol_continuation
+            if (continuation.get("continuation_sha256") != canonical_sha(
+                    {k: v for k, v in continuation.items() if k != "continuation_sha256"})
+                    or continuation.get("repo_path") != str(self.initial_repo)
+                    or continuation.get("state_root") != str(self.state_root)
+                    or continuation.get("approval_digest") != self.series_protocol_requirement.get("approval_digest")
+                    or not continuation.get("child_campaign_id")):
+                raise ValueError("Full approved-child continuation differs from its immutable handoff")
+            from .series_protocol_admission import validate_approved_child_continuation
+            try:
+                validate_approved_child_continuation(
+                    continuation,
+                    approval_digest=self.series_protocol_requirement.get("approval_digest"),
+                    child_campaign_id=continuation.get("child_campaign_id"),
+                    child_spec_hash=continuation.get("child_spec_hash"),
+                    source_sha=self.base_sha, manifest_sha256=self.manifest_sha256,
+                )
+            except ValueError:
+                # Admission can succeed in the parent and the bounded pivot grant
+                # expire before this isolated worker is constructed. Defer only
+                # that already-terminal condition to run(), where the worker can
+                # persist a PROTOCOL_REJECTED receipt for the launcher. Every
+                # other stale or malformed continuation still fails construction.
+                grant_deadline = continuation.get("original_deadline_epoch")
+                if (isinstance(grant_deadline, bool)
+                        or not isinstance(grant_deadline, (int, float))
+                        or not math.isfinite(grant_deadline)
+                        or grant_deadline > time.time()):
+                    raise
 
     _kill_process = staticmethod(_terminate_arm_process)
 
@@ -1372,9 +1797,15 @@ class BananLoopFullBackend:
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
             return "TIMED_OUT_BEFORE_START", None
+        env = os.environ.copy()
+        package_root = str(ROOT)
+        existing_pythonpath = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = (package_root if not existing_pythonpath else
+                             package_root + os.pathsep + existing_pythonpath)
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             try:
                 process = subprocess.Popen(command, cwd=cwd, stdout=stdout, stderr=stderr,
+                                           env=env,
                                            start_new_session=(os.name != "nt" and inherited is None))
             except OSError:
                 return "FAILED_TO_START", None
@@ -1465,23 +1896,52 @@ class BananLoopFullBackend:
                 or runtime.get("instruction_sha256") != task.get("instruction_sha256")
                 or runtime.get("public_dev_image_id") != task.get("public_dev_image_id")):
             raise ValueError("Full runtime candidate or source pins differ from the frozen catalogue")
-        workspace_root = arm_root.parent / ".workspaces"
-        if workspace_root.is_symlink():
-            raise ValueError("Full backend workspace root is a symlink")
-        workspace_root.mkdir(mode=0o700, exist_ok=True)
-        repo = workspace_root / arm_id
-        if repo.exists() or repo.is_symlink():
-            raise ValueError("Full backend workspace already exists")
+        continuation = self.series_protocol_continuation or None
+        if continuation:
+            repo = Path(continuation["repo_path"]).resolve(strict=True)
+            if repo != self.initial_repo or repo.is_symlink():
+                raise ValueError("Full continuation repository changed after handoff verification")
+            head = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "HEAD"],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+            dirty = subprocess.run(["git", "-C", str(repo), "status", "--porcelain",
+                                    "--untracked-files=all"], check=True, capture_output=True,
+                                   text=True).stdout.strip()
+            if head != self.base_sha or dirty:
+                raise ValueError("Full continuation repository is not clean at the manifest source")
+        else:
+            workspace_root = arm_root.parent / ".workspaces"
+            if workspace_root.is_symlink():
+                raise ValueError("Full backend workspace root is a symlink")
+            workspace_root.mkdir(mode=0o700, exist_ok=True)
+            repo = workspace_root / arm_id
+            if repo.exists() or repo.is_symlink():
+                raise ValueError("Full backend workspace already exists")
         if self.state_root.is_symlink():
             raise ValueError("Full backend campaign state root is a symlink")
         self.state_root.mkdir(parents=True, mode=0o700, exist_ok=True)
-        state_dir = self.state_root / arm_id
-        state_dir.mkdir(mode=0o700, exist_ok=False)
+        child_deadline_failure: str | None = None
+        if continuation:
+            state_dir = self.state_root
+            child_database = state_dir / "campaigns" / continuation["child_campaign_id"] / "campaign.sqlite3"
+            if child_database.is_symlink() or not child_database.is_file():
+                raise ValueError("Full approved Optimization child is missing at dispatch")
+            try:
+                child_deadline_epoch = approved_child_deadline(
+                    arm_deadline_epoch=deadline_epoch,
+                    original_grant_deadline_epoch=continuation["original_deadline_epoch"],
+                )
+            except (KeyError, ValueError):
+                child_deadline_failure = "approved Optimization child deadline is expired"
+                child_deadline_epoch = deadline_epoch
+        else:
+            state_dir = self.state_root / arm_id
+            state_dir.mkdir(mode=0o700, exist_ok=False)
+            child_deadline_epoch = deadline_epoch
 
         observed_calls = 0
         optimization_calls = 0
         usage_unknown = False
-        source_overlay: dict[str, str] | None = None
+        source_overlay: dict[str, Any] | None = None
         evaluator_scope: dict[str, Any] | None = None
         def terminal(status: str, **extra: Any) -> dict[str, Any]:
             artifact = CodexDirectBackend.snapshot_final_artifacts(
@@ -1494,27 +1954,31 @@ class BananLoopFullBackend:
                     **({"source_overlay": source_overlay} if source_overlay else {}),
                     **({"evaluator_scope": evaluator_scope} if evaluator_scope else {}), **extra}
 
-        remaining = remaining_time()
-        if remaining <= 0:
-            return terminal("TIMED_OUT_BEFORE_CLONE")
-        try:
-            clone = subprocess.run(["git", "clone", "--no-hardlinks", "--quiet",
-                                    str(self.initial_repo), str(repo)],
-                                   capture_output=True, timeout=min(60, remaining))
-        except subprocess.TimeoutExpired:
-            return terminal("TIMED_OUT_DURING_CLONE")
-        if clone.returncode != 0:
-            return terminal("FAILED_TO_CLONE_INITIAL_REPOSITORY")
-        remaining = remaining_time()
-        if remaining <= 0:
-            return terminal("TIMED_OUT_BEFORE_CHECKOUT")
-        try:
-            checkout = subprocess.run(["git", "-C", str(repo), "checkout", "--detach", self.base_sha],
-                                      capture_output=True, timeout=min(30, remaining))
-        except subprocess.TimeoutExpired:
-            return terminal("TIMED_OUT_DURING_CHECKOUT")
-        if checkout.returncode != 0:
-            return terminal("FAILED_TO_PIN_INITIAL_REVISION")
+        if child_deadline_failure is not None:
+            return terminal("PROTOCOL_REJECTED", failure_reason=child_deadline_failure)
+
+        if not continuation:
+            remaining = remaining_time()
+            if remaining <= 0:
+                return terminal("TIMED_OUT_BEFORE_CLONE")
+            try:
+                clone = subprocess.run(["git", "clone", "--no-hardlinks", "--quiet",
+                                        str(self.initial_repo), str(repo)],
+                                       capture_output=True, timeout=min(60, remaining))
+            except subprocess.TimeoutExpired:
+                return terminal("TIMED_OUT_DURING_CLONE")
+            if clone.returncode != 0:
+                return terminal("FAILED_TO_CLONE_INITIAL_REPOSITORY")
+            remaining = remaining_time()
+            if remaining <= 0:
+                return terminal("TIMED_OUT_BEFORE_CHECKOUT")
+            try:
+                checkout = subprocess.run(["git", "-C", str(repo), "checkout", "--detach", self.base_sha],
+                                          capture_output=True, timeout=min(30, remaining))
+            except subprocess.TimeoutExpired:
+                return terminal("TIMED_OUT_DURING_CHECKOUT")
+            if checkout.returncode != 0:
+                return terminal("FAILED_TO_PIN_INITIAL_REVISION")
 
         source_task_in = Path(runtime["source_task_root"]).expanduser()
         fixture_path_in = Path(runtime["fixture_path"]).expanduser()
@@ -1528,8 +1992,13 @@ class BananLoopFullBackend:
 
         instruction_path = source_task / "instruction.md"
         task_toml = source_task / "task.toml"
-        if (instruction_path.is_symlink() or not instruction_path.is_file()
-                or hashlib.sha256(instruction_path.read_bytes()).hexdigest() != task["instruction_sha256"]
+        if instruction_path.is_symlink() or not instruction_path.is_file():
+            return terminal("FAILED_TASK_SOURCE_PIN")
+        try:
+            instruction_bytes = instruction_path.read_bytes()
+        except OSError:
+            return terminal("FAILED_TASK_SOURCE_PIN")
+        if (hashlib.sha256(instruction_bytes).hexdigest() != task["instruction_sha256"]
                 or task_toml.is_symlink() or not task_toml.is_file()
                 or hashlib.sha256(task_toml.read_bytes()).hexdigest() != task["task_sha256"]):
             return terminal("FAILED_TASK_SOURCE_PIN")
@@ -1549,6 +2018,7 @@ class BananLoopFullBackend:
         try:
             scoped_overlay = _copy_arm_scoped_harbor_task(
                 overlay_path, arm_root, arm_id, runtime["overlay_task_sha256"],
+                allowed_symlink_root=source_task,
             )
         except (OSError, ValueError, shutil.Error):
             return terminal("FAILED_SAFE_OVERLAY_PIN")
@@ -1562,53 +2032,113 @@ class BananLoopFullBackend:
             return terminal("FAILED_PROTOCOL_REVIEW_ATTESTATION_PIN")
         if attestation is not None:
             overlay_files.append(local_attestation)
-        if any((repo / name).exists() or (repo / name).is_symlink() for name in overlay_files):
+        if continuation:
+            approved_binding = continuation.get("benchmark_binding")
+            approved_instruction = (approved_binding.get("instruction_path")
+                                    if isinstance(approved_binding, dict) else None)
+            if (not isinstance(approved_instruction, str) or not approved_instruction
+                    or Path(approved_instruction).is_absolute()
+                    or ".." in Path(approved_instruction).parts):
+                return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+            local_instruction = approved_instruction
+            instruction_in_repo = repo / local_instruction
+            tracked_instruction = self.continuation_instruction_mode == "TRACKED_COMMIT"
+            if tracked_instruction:
+                if local_instruction == ".benchmark-task-instruction.md":
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                try:
+                    committed_bytes = _read_pinned_tracked_instruction(
+                        repo, self.base_sha, local_instruction, task["instruction_sha256"],
+                        timeout_seconds=stage_timeout(10),
+                    )
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                if committed_bytes != instruction_bytes:
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                overlay_files = [name for name in overlay_files if name != ".benchmark-task-instruction.md"]
+            else:
+                if local_instruction != ".benchmark-task-instruction.md":
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                if (instruction_in_repo.is_symlink() or not instruction_in_repo.is_file()
+                        or instruction_in_repo.read_bytes() != instruction_bytes):
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+            for name in overlay_files:
+                expected = instruction_bytes if name == local_instruction else attestation
+                if expected is None:
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+                path = repo / name
+                if path.is_symlink() or not path.is_file() or path.read_bytes() != expected:
+                    return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
+        elif any((repo / name).exists() or (repo / name).is_symlink() for name in overlay_files):
             return terminal("FAILED_INSTRUCTION_PATH_COLLISION")
         candidate_file = repo / candidate_path
         if candidate_file.is_symlink() or not candidate_file.is_file():
             return terminal("FAILED_INITIAL_CANDIDATE_MISSING", candidate_path=candidate_path)
         candidate_before_overlay = hashlib.sha256(candidate_file.read_bytes()).hexdigest()
-        shutil.copyfile(instruction_path, repo / local_instruction)
-        (repo / local_instruction).chmod(0o444)
-        if attestation is not None:
-            (repo / local_attestation).write_bytes(attestation)
-            (repo / local_attestation).chmod(0o444)
-        try:
-            subprocess.run(["git", "-C", str(repo), "add", "--", *overlay_files],
-                           check=True, capture_output=True, timeout=stage_timeout(15))
-            subprocess.run([
-                "git", "-C", str(repo), "-c", "user.name=BananLoop Benchmark",
-                "-c", "user.email=benchmark@localhost", "-c", "commit.gpgsign=false",
-                "commit", "--no-verify", "--only", "-m", "Freeze public task instruction",
-                "--", *overlay_files,
-            ], check=True, capture_output=True, timeout=stage_timeout(30))
-            overlay_commit = subprocess.check_output(
-                ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD^{commit}"],
-                stderr=subprocess.PIPE, text=True, timeout=stage_timeout(15),
-            ).strip().lower()
-            if not re.fullmatch(r"[0-9a-f]{40}", overlay_commit):
-                raise ValueError("Git returned an invalid instruction-overlay commit")
+        if continuation:
             source_overlay = {
                 "base_commit": self.base_sha,
-                "overlay_commit": overlay_commit,
+                "overlay_commit": None if tracked_instruction else self.base_sha,
                 "instruction_path": local_instruction,
-                "instruction_sha256": hashlib.sha256(instruction_path.read_bytes()).hexdigest(),
+                "instruction_sha256": hashlib.sha256(instruction_bytes).hexdigest(),
+                "instruction_materialization": (
+                    "TRACKED_IN_PINNED_BASE_COMMIT" if tracked_instruction
+                    else "APPROVED_TASK_OVERLAY"
+                ),
+                "instruction_materialization": (
+                    "TRACKED_IN_PINNED_BASE_COMMIT" if tracked_instruction
+                    else "APPROVED_TASK_OVERLAY"
+                ),
                 "candidate_path": candidate_path,
-                "candidate_sha256": hashlib.sha256((repo / candidate_path).read_bytes()).hexdigest(),
+                "candidate_sha256": hashlib.sha256(candidate_file.read_bytes()).hexdigest(),
             }
             if attestation is not None:
                 source_overlay["protocol_review_attestation_sha256"] = hashlib.sha256(attestation).hexdigest()
-            if source_overlay["candidate_sha256"] != candidate_before_overlay:
-                return terminal("FAILED_CANDIDATE_CHANGED_BY_INSTRUCTION_OVERLAY")
             (arm_root / "source-overlay.json").write_text(
                 json.dumps(source_overlay, sort_keys=True, indent=2) + "\n", encoding="utf-8",
             )
-        except subprocess.TimeoutExpired:
-            if remaining_time() <= 0:
-                return terminal("TIMED_OUT_DURING_INSTRUCTION_OVERLAY")
-            return terminal("FAILED_TO_FREEZE_TASK_INSTRUCTION_OVERLAY")
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return terminal("FAILED_TO_FREEZE_TASK_INSTRUCTION_OVERLAY")
+        else:
+            shutil.copyfile(instruction_path, repo / local_instruction)
+            (repo / local_instruction).chmod(0o444)
+            if attestation is not None:
+                (repo / local_attestation).write_bytes(attestation)
+                (repo / local_attestation).chmod(0o444)
+            try:
+                subprocess.run(["git", "-C", str(repo), "add", "--", *overlay_files],
+                               check=True, capture_output=True, timeout=stage_timeout(15))
+                subprocess.run([
+                    "git", "-C", str(repo), "-c", "user.name=BananLoop Benchmark",
+                    "-c", "user.email=benchmark@localhost", "-c", "commit.gpgsign=false",
+                    "commit", "--no-verify", "--only", "-m", "Freeze public task instruction",
+                    "--", *overlay_files,
+                ], check=True, capture_output=True, timeout=stage_timeout(30))
+                overlay_commit = subprocess.check_output(
+                    ["git", "-C", str(repo), "rev-parse", "--verify", "HEAD^{commit}"],
+                    stderr=subprocess.PIPE, text=True, timeout=stage_timeout(15),
+                ).strip().lower()
+                if not re.fullmatch(r"[0-9a-f]{40}", overlay_commit):
+                    raise ValueError("Git returned an invalid instruction-overlay commit")
+                source_overlay = {
+                    "base_commit": self.base_sha,
+                    "overlay_commit": overlay_commit,
+                    "instruction_path": local_instruction,
+                    "instruction_sha256": hashlib.sha256(instruction_path.read_bytes()).hexdigest(),
+                    "candidate_path": candidate_path,
+                    "candidate_sha256": hashlib.sha256((repo / candidate_path).read_bytes()).hexdigest(),
+                }
+                if attestation is not None:
+                    source_overlay["protocol_review_attestation_sha256"] = hashlib.sha256(attestation).hexdigest()
+                if source_overlay["candidate_sha256"] != candidate_before_overlay:
+                    return terminal("FAILED_CANDIDATE_CHANGED_BY_INSTRUCTION_OVERLAY")
+                (arm_root / "source-overlay.json").write_text(
+                    json.dumps(source_overlay, sort_keys=True, indent=2) + "\n", encoding="utf-8",
+                )
+            except subprocess.TimeoutExpired:
+                if remaining_time() <= 0:
+                    return terminal("TIMED_OUT_DURING_INSTRUCTION_OVERLAY")
+                return terminal("FAILED_TO_FREEZE_TASK_INSTRUCTION_OVERLAY")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return terminal("FAILED_TO_FREEZE_TASK_INSTRUCTION_OVERLAY")
 
         source_fixture = EvaluatorFixtureV1.load(fixture_path)
         source_fixture_digest = source_fixture.content_digest()
@@ -1616,6 +2146,9 @@ class BananLoopFullBackend:
         if dev_tier is None:
             return terminal("FAILED_PUBLIC_DEV_TIER_MISSING")
         fixture = source_fixture.model_copy(update={"tiers": (dev_tier,)})
+        if (self.series_protocol_requirement
+                and fixture.content_digest() != self.series_protocol_requirement.get("evaluator_fixture_sha256")):
+            return terminal("PROTOCOL_REJECTED", failure_reason="Full DEV fixture differs from per-arm protocol authority")
         effective_fixture_path = arm_root / "benchmark-public-dev-fixture.json"
         effective_fixture_path.write_bytes(fixture.canonical_bytes())
         effective_fixture_path.chmod(0o400)
@@ -1632,6 +2165,9 @@ class BananLoopFullBackend:
         )
         bundle = base64.b64decode(fixture.evaluator_bundle_base64, validate=True)
         bundle_sha = hashlib.sha256(bundle).hexdigest()
+        if (self.series_protocol_requirement
+                and bundle_sha != self.series_protocol_requirement.get("evaluator_bundle_sha256")):
+            return terminal("PROTOCOL_REJECTED", failure_reason="Full evaluator bundle differs from per-arm protocol authority")
         binding = {
             "schema": "bananloop-autonomous-v01-pivot-binding-v1",
             "manifest_sha256": self.manifest_sha256,
@@ -1648,7 +2184,10 @@ class BananLoopFullBackend:
             "metric_direction": adapter["direction"], "model": self.model,
             "permissions": {"read": sorted([candidate_path, local_instruction]),
                             "write": [candidate_path], "network_access": False},
-            "deadline_seconds": max(1, min(3600, int(remaining_time()))),
+            "deadline_seconds": (
+                continuation["benchmark_binding"]["deadline_seconds"] if continuation
+                else max(1, min(3600, int(remaining_time())))
+            ),
         }
         goal = ("BANANLOOP_BENCHMARK_BINDING_V1:" + json.dumps(
             binding, sort_keys=True, separators=(",", ":"),
@@ -1713,22 +2252,50 @@ class BananLoopFullBackend:
         ]
         if attestation is not None:
             explore_command.extend(["--protocol-review-attestation", local_attestation])
-        explore_status, explore_return = self._run_until_deadline(
-            explore_command, cwd=self.initial_repo, deadline_epoch=deadline_epoch,
-            deadline_monotonic=deadline_monotonic,
-            stdout_path=arm_root / "bananloop-exploration.jsonl",
-            stderr_path=arm_root / "bananloop-exploration.stderr",
-        )
-        try:
-            explore_report = self._read_json_object_from_output(
-                arm_root / "bananloop-exploration.jsonl",
+        if continuation:
+            pivot = {
+                "status": "BENCHMARK_AUTO_CHILD_CREATED",
+                "benchmark_binding": continuation["benchmark_binding"],
+                "benchmark_binding_sha256": continuation["benchmark_binding_sha256"],
+                "inherited_deadline_epoch": deadline_epoch,
+                "child_candidate_iteration_cap": continuation["child_candidate_iteration_cap"],
+                "child_agent_call_ceiling": continuation["child_agent_call_ceiling"],
+                "child_evaluator_call_ceiling": continuation["child_evaluator_call_ceiling"],
+                "changed_paths": continuation["changed_paths"],
+                "child_campaign_id": continuation["child_campaign_id"],
+                "child_spec_hash": continuation["child_spec_hash"],
+                "proposal_id": continuation["proposal_id"],
+                "proposal_digest": continuation["proposal_digest"],
+                "protocol_approval_digest": continuation["approval_digest"],
+                "pivot_authorization": "FROZEN_BENCHMARK_FULL_AUTO_SCOPE",
+                "role_registry_path": continuation["role_registry_path"],
+            }
+            explore_status, explore_return = "COMPLETED", 0
+            explore_report = {"status": "APPROVED_CHILD_CONTINUATION",
+                              "state_dir": str(state_dir), "request_history": [],
+                              "usage": {"input_tokens": 0, "output_tokens": 0},
+                              "live_model_called": False,
+                              "optimization_pivot": [pivot]}
+            (arm_root / "bananloop-exploration.jsonl").write_text(
+                json.dumps(explore_report, sort_keys=True) + "\n", encoding="utf-8",
             )
-        except (OSError, ValueError, IndexError):
-            usage_unknown = True
-            usage.record(arm_id, "bananloop_full_exploration", {
-                "model_turns_observed": 0, "usage": None, "usage_unknown": True,
-            })
-            return terminal("EXPLORATION_REPORT_INVALID")
+        else:
+            explore_status, explore_return = self._run_until_deadline(
+                explore_command, cwd=self.initial_repo, deadline_epoch=deadline_epoch,
+                deadline_monotonic=deadline_monotonic,
+                stdout_path=arm_root / "bananloop-exploration.jsonl",
+                stderr_path=arm_root / "bananloop-exploration.stderr",
+            )
+            try:
+                explore_report = self._read_json_object_from_output(
+                    arm_root / "bananloop-exploration.jsonl",
+                )
+            except (OSError, ValueError, IndexError):
+                usage_unknown = True
+                usage.record(arm_id, "bananloop_full_exploration", {
+                    "model_turns_observed": 0, "usage": None, "usage_unknown": True,
+                })
+                return terminal("EXPLORATION_REPORT_INVALID")
         request_history = explore_report.get("request_history", [])
         observed_calls = (sum(bool(item.get("dispatched")) for item in request_history
                               if isinstance(item, dict))
@@ -1739,6 +2306,33 @@ class BananLoopFullBackend:
             "usage": observed_usage,
             "usage_unknown": usage_unknown,
         })
+        if self.series_protocol_requirement:
+            created = [item for item in explore_report.get("optimization_pivot", [])
+                       if isinstance(item, dict)
+                       and item.get("status") == "BENCHMARK_AUTO_CHILD_CREATED"]
+            approval_digests = [item.get("protocol_approval_digest") for item in created]
+            if len(approval_digests) != 1 or not isinstance(approval_digests[0], str):
+                return terminal("PROTOCOL_REJECTED", failure_reason="approved protocol pivot is absent or ambiguous")
+            campaign_dir = (state_dir / "campaigns" / pivot["child_campaign_id"]
+                            if continuation else Path(str(explore_report.get("state_dir", ""))))
+            arm_state_root = state_dir.resolve(strict=True)
+            if (not campaign_dir.is_absolute() or campaign_dir.is_symlink()
+                    or not campaign_dir.resolve(strict=True).is_relative_to(arm_state_root)):
+                return terminal("PROTOCOL_REJECTED", failure_reason="Full campaign state directory is not bound to this arm")
+            database = campaign_dir / "campaign.sqlite3"
+            try:
+                from bananloop.evaluator_verification import EvaluatorProtocolAuthority
+                uri = database.resolve(strict=True).as_uri() + "?mode=ro"
+                with sqlite3.connect(uri, uri=True, timeout=5) as connection:
+                    authority = object.__new__(EvaluatorProtocolAuthority)
+                    authority.conn = connection
+                    matched = _series_protocol_approval_matches(
+                        authority, approval_digests[0], self.series_protocol_requirement,
+                    )
+            except Exception:
+                matched = False
+            if not matched:
+                return terminal("PROTOCOL_REJECTED", failure_reason="Full proposal approval differs from per-arm handoff")
         if explore_status != "COMPLETED":
             return terminal(
                 "TIMED_OUT_DURING_EXPLORATION" if explore_status.startswith("TIMED_OUT")
@@ -1774,7 +2368,7 @@ class BananLoopFullBackend:
                     "--source-task", str(source_task), "--fixture", str(fixture_path),
                     "--overlay", str(overlay_path), "--jobs-dir", str(jobs_dir),
                     "--output-dir", str(prepared_dir), "--adapter-id", adapter["adapter_id"],
-                    "--deadline-epoch", str(deadline_epoch),
+                    "--deadline-epoch", str(child_deadline_epoch),
                 ]
             else:
                 template = runtime.get("config_builder_command")
@@ -1796,7 +2390,7 @@ class BananLoopFullBackend:
                     "candidate_path": candidate_path,
                     "public_output_path": adapter["public_output_path"],
                     "public_dev_image_id": task["public_dev_image_id"],
-                    "deadline_epoch": str(deadline_epoch),
+                    "deadline_epoch": str(child_deadline_epoch),
                 }
                 prepare_command = self._fill(template, replacements)
             prepare_stdout = arm_root / "harbor-preparation.stdout"
@@ -1837,7 +2431,15 @@ class BananLoopFullBackend:
             bl_config["time_limit_seconds"] = max(1, min(3600, int(remaining)))
             bl_config["repo"] = str(repo)
             bl_config["state_dir"] = str(state_dir)
-            harbor_config["agents"][0]["override_timeout_sec"] = max(1, int(remaining))
+            if self.single_full_claim:
+                bl_config["single_full_claim_path"] = self.single_full_claim["path"]
+                bl_config["single_full_claim_token"] = self.single_full_claim["token"]
+            child_remaining = child_deadline_epoch - time.time()
+            if child_remaining <= 0:
+                return terminal("PROTOCOL_REJECTED", failure_reason="approved Optimization child grant expired during preparation")
+            bl_config["deadline_epoch"] = child_deadline_epoch
+            bl_config["time_limit_seconds"] = max(1, min(3600, int(child_remaining)))
+            harbor_config["agents"][0]["override_timeout_sec"] = max(1, min(int(remaining), int(child_remaining)))
             _atomic_json(bl_config_path, bl_config)
             _atomic_json(harbor_config_path, harbor_config)
         except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
@@ -2087,7 +2689,8 @@ def _prepare_series_manifest(*, catalogue: dict[str, Any], seed: int, model: str
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("preflight", "dry-run", "prepare"))
+    parser.add_argument("command", choices=("preflight", "dry-run", "prepare", "execute",
+                                             "create-protocol-handoff"))
     parser.add_argument("--catalogue", type=Path, default=CATALOGUE)
     parser.add_argument("--codex-auth-status")
     parser.add_argument("--codex-version")
@@ -2097,13 +2700,103 @@ def main() -> int:
         "BANANLOOP_AUTONOMOUS_V01_RUNTIME_ROOT",
         "/home/sonik/bananloop-benchmark-env/autonomous-v01-task-runtime-v1",
     )))
-    parser.add_argument("--out", type=Path)
+    parser.add_argument("--out", "--manifest", dest="out", type=Path)
     parser.add_argument("--resume", action="store_true", help="continue an unarchived dry run")
     parser.add_argument("--seed", type=int, help="freeze the paired arm order for prepare")
     parser.add_argument("--model", help="model pin for prepare")
     parser.add_argument("--reasoning", help="reasoning pin for prepare")
     parser.add_argument("--candidate-source-sha", help="proposed exact candidate checkout for prepare")
+    parser.add_argument("--candidate-checkout", type=Path)
+    parser.add_argument("--trusted-runner-checkout", type=Path,
+                        help="separate checkout containing the trusted series runner")
+    parser.add_argument("--trusted-runner-sha",
+                        help="full Git SHA pinned for the trusted runner checkout")
+    parser.add_argument("--trusted-runner-tree-sha256",
+                        help="content digest pinned for all tracked trusted-runner files")
+    parser.add_argument("--preflight", type=Path)
+    parser.add_argument("--series-manifest", type=Path,
+                        help="frozen series manifest used when creating a protocol handoff")
+    parser.add_argument("--protocol-handoff", type=Path,
+                        help="exact per-arm protocol authority handoff required for batch execution")
+    parser.add_argument("--arm-bindings", type=Path,
+                        help="JSON list of exact per-arm evaluator authority proofs")
+    parser.add_argument("--expires-at", help="UTC expiry for a one-batch protocol handoff")
+    parser.add_argument("--authorization", type=Path)
+    parser.add_argument("--authorization-mode", choices=("signed-ed25519", "local-interactive", "chat-audit"),
+                        default="signed-ed25519",
+                        help="approval mode; chat-audit uses a bounded prior user-chat grant")
+    parser.add_argument("--chat-authorization", type=Path,
+                        help="bounded user-chat grant file for batches 1..3 or exact batch 4")
+    parser.add_argument("--batch-index", type=int,
+                        help="dispatch exactly one of the manifest's eight ordered 3-arm batches")
+    parser.add_argument("--pre-dispatch-check", action="store_true",
+                        help="verify trusted runner and one-use admission inputs without starting providers")
+    parser.add_argument("--trust-policy", type=Path)
+    parser.add_argument("--state-root", type=Path)
+    parser.add_argument("--result-root", type=Path)
+    parser.add_argument("--archive-root", type=Path)
+    parser.add_argument("--codex-binary", default="codex")
+    parser.add_argument("--python-binary", default=sys.executable)
     args = parser.parse_args()
+    if args.pre_dispatch_check and args.command != "execute":
+        parser.error("--pre-dispatch-check is only valid with execute")
+    if args.command == "create-protocol-handoff":
+        required = (args.series_manifest, args.out, args.preflight, args.runtime_root, args.batch_index,
+                    args.arm_bindings, args.expires_at)
+        if any(value is None for value in required):
+            parser.error("create-protocol-handoff requires --out, --preflight, --runtime-root, "
+                         "--batch-index, --arm-bindings, and --expires-at")
+        try:
+            bindings = json.loads(args.arm_bindings.read_text(encoding="utf-8"))
+            if not isinstance(bindings, list):
+                raise ValueError("arm bindings must be a JSON list")
+            from .series_protocol_admission import create_series_protocol_handoff
+            report = create_series_protocol_handoff(
+                manifest_path=args.series_manifest,
+                preflight_path=args.preflight, runtime_root=args.runtime_root,
+                batch_index=args.batch_index, arm_bindings=bindings,
+                output_path=args.out, expires_at=args.expires_at,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0
+    if args.command == "execute":
+        required = (args.out, args.candidate_checkout, args.trusted_runner_checkout,
+                    args.trusted_runner_sha, args.trusted_runner_tree_sha256,
+                    args.preflight, args.protocol_handoff, args.authorization,
+                    args.state_root, args.result_root, args.archive_root)
+        if any(value is None for value in required):
+            parser.error("execute requires --manifest, --candidate-checkout, --trusted-runner-checkout, "
+                         "--trusted-runner-sha, --trusted-runner-tree-sha256, --preflight, "
+                         "--protocol-handoff, --authorization, --state-root, --result-root, "
+                         "and --archive-root")
+        if args.resume or args.seed is not None:
+            parser.error("--resume and --seed are not supported by execute")
+        from .production_series import execute_production_cli
+        try:
+            report = execute_production_cli(
+                manifest_path=args.out, preflight_path=args.preflight,
+                candidate_checkout=args.candidate_checkout,
+                runtime_root=args.runtime_root, authorization_path=args.authorization,
+                trust_policy_path=args.trust_policy, codex_binary=args.codex_binary,
+                harbor_binary=args.harbor_binary, python_binary=args.python_binary,
+                state_root=args.state_root, result_root=args.result_root,
+                archive_root=args.archive_root, authorization_mode=args.authorization_mode,
+                batch_index=args.batch_index, chat_authorization_path=args.chat_authorization,
+                trusted_runner_checkout=args.trusted_runner_checkout,
+                trusted_runner_sha=args.trusted_runner_sha,
+                trusted_runner_tree_sha256=args.trusted_runner_tree_sha256,
+                pre_dispatch_only=args.pre_dispatch_check,
+                protocol_handoff_path=args.protocol_handoff,
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report.get("status") in {
+            "ARCHIVED_AND_SCORED", "BATCH_COMPLETE_PENDING_SERIES",
+            "PREDISPATCH_READY_NO_DISPATCH",
+        } else 2
     if args.command == "prepare":
         if args.resume:
             parser.error("--resume is only supported by dry-run")

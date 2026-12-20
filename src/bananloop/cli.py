@@ -11,8 +11,9 @@ from pathlib import Path
 
 from .application import CampaignApplication
 from .bootstrap import BootstrapError, bootstrap_campaign
+from .bootstrap_state import bootstrap_status, write_bootstrap_status
 from .agent_profiles import AgentProfileError, load_agent_profiles
-from .contracts import AgentConfig, BudgetSpec, CampaignSpec, Direction, GuardrailSpec, MetricSpec, NonRegressionSpec, PairedComparison, PivotDecisionCommand, PivotProposal, RuntimePaths
+from .contracts import AgentConfig, BudgetSpec, CampaignSpec, Direction, GuardrailSpec, MetricSpec, NonRegressionSpec, PairedComparison, PivotDecisionCommand, PivotProposal, RuntimePaths, utc_now
 from .codex_hook import main as codex_hook_main
 from .engine import ControlledInterruption, Engine, EngineError
 from .export import export_champion
@@ -302,7 +303,7 @@ def cmd_campaigns_list(args: argparse.Namespace) -> int:
     payload = []
     for entry, active in registry.list():
         state = registry._validate_state_path(entry.state_path, entry.origin)
-        status = "RESERVED"
+        status = bootstrap_status(state)
         db = state / "campaign.sqlite3"
         if campaign_db_initialized(db):
             store = CampaignStore(db)
@@ -378,6 +379,9 @@ def cmd_campaign_inspect(args: argparse.Namespace) -> int:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    # The bootstrap budget belongs to the user's start request, so repository
+    # discovery and safety checks consume it too (not just the agent phase).
+    bootstrap_requested_at = utc_now()
     repo = Path(args.repo).resolve()
     discovery = discover_project(repo)
     print("[BananLoop] Inspecting repository", flush=True)
@@ -400,6 +404,8 @@ def cmd_start(args: argparse.Namespace) -> int:
         print("[BananLoop] No benchmark/data/config resources discovered by filename", flush=True)
     if not args.allow_dirty:
         assert_clean_source(repo)
+    bootstrap_started_at = bootstrap_requested_at
+    new_reservation = True
     if args.state_dir:
         paths = _paths(repo, args.state_dir)
         if campaign_db_initialized(paths.db):
@@ -408,10 +414,11 @@ def cmd_start(args: argparse.Namespace) -> int:
             )
     else:
         registry = CampaignRegistry(repo)
-        entry, state_root, _ = registry.reserve(args.goal, getattr(args, "request_id", None))
+        entry, state_root, new_reservation = registry.reserve(args.goal, getattr(args, "request_id", None))
         paths = RuntimePaths.for_repo(repo, state_root)
         paths.ensure()
         args.campaign_id = entry.campaign_id
+        bootstrap_started_at = entry.created_at
 
     reused_campaign = False
     if campaign_db_initialized(paths.db):
@@ -442,6 +449,10 @@ def cmd_start(args: argparse.Namespace) -> int:
                         print(json.dumps({"status": campaign["status"], "state": str(paths.root), "campaign_id": _display_campaign_id(args, paths)}, indent=2))
                         return 0
                 else:
+                    state_path = paths.root / "bootstrap-state.json"
+                    if (state_path.exists() or (paths.root / "bootstrap-plan.json").exists() or not new_reservation) and bootstrap_status(paths.root) != "PAUSED_NEEDS_INPUT":
+                        raise BootstrapError("bootstrap outcome is UNKNOWN; refusing automatic retry")
+                    write_bootstrap_status(paths.root, "STARTED")
                     plan, spec = bootstrap_campaign(
                         repo=repo,
                         goal=args.goal,
@@ -455,7 +466,10 @@ def cmd_start(args: argparse.Namespace) -> int:
                         deadline_seconds=args.deadline_seconds,
                         plateau_experiments=args.plateau,
                         selection_mode=getattr(args, "selector_mode", "deterministic"),
+                        started_at=bootstrap_started_at,
                     )
+                    if spec is None:
+                        write_bootstrap_status(paths.root, "PAUSED_NEEDS_INPUT")
         except CampaignLockError as exc:
             print(f"BananLoop error: {exc}", file=sys.stderr)
             return 2
@@ -845,8 +859,15 @@ def cmd_export(args: argparse.Namespace) -> int:
 def cmd_serve(args: argparse.Namespace) -> int:
     from .api import create_server
 
+    repo = args.repo
+    if getattr(args, "studio", False):
+        if args.repo != ".":
+            raise ValueError("--studio and --repo are mutually exclusive")
+        from .ui_studio import ensure_studio_repo, studio_path
+        repo = str(ensure_studio_repo(studio_path()))
     token = args.token or os.environ.get("BANANLOOP_API_TOKEN")
-    server = create_server(args.repo, args.host, args.port, token=token)
+    server = create_server(repo, args.host, args.port, token=token,
+                           studio_mode=bool(getattr(args, "studio", False)))
     print(f"BananLoop API listening on {server.server_address[0]}:{server.server_address[1]}", flush=True)
     try:
         server.serve_forever(poll_interval=0.2)
@@ -1295,6 +1316,10 @@ def parser() -> argparse.ArgumentParser:
                              help="approve calls for this invocation; a Full Auto resume defaults to its saved remainder")
     v2_optimize.add_argument("--resume", action="store_true",
                              help="resume a durably paused Optimization campaign after this invocation is approved")
+    v2_optimize.add_argument("--single-full-claim-path",
+                             help=argparse.SUPPRESS)
+    v2_optimize.add_argument("--single-full-claim-token",
+                             help=argparse.SUPPRESS)
     v2_optimize.add_argument("--timeout-seconds", type=int, default=120)
     v2_optimize.set_defaults(func=cmd_v2_optimize)
 
@@ -1327,6 +1352,7 @@ def parser() -> argparse.ArgumentParser:
 
     serve = sub.add_parser("serve", help="serve the loopback-first REST, OpenAPI and SSE API")
     serve.add_argument("--repo", default=".")
+    serve.add_argument("--studio", action="store_true", help="start without a project directory; use a managed local Studio workspace")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--token", help="bearer token; required when binding outside loopback (or BANANLOOP_API_TOKEN)")
