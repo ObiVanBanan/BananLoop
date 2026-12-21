@@ -478,7 +478,12 @@ def test_abrupt_worker_exit_after_dispatch_remains_unknown_and_is_not_retried(tm
         "from bananloop.worker_queue import DurableWorkerQueue\n"
         "from bananloop.process import run_process\n"
         "q=DurableWorkerQueue(%r)\n"
-        "lease=q.claim('crash','worker-crash',lease_seconds=1)\n"
+        # This test runs a real child process and a systemd scope. A one second
+        # lease can expire while a loaded CI runner is starting Python, before
+        # the worker reaches mark_dispatched, which makes the crash scenario
+        # fail before the behavior under test. Keep enough startup margin while
+        # preserving the real expiry/reaper path below.
+        "lease=q.claim('crash','worker-crash',lease_seconds=10)\n"
         "q.mark_dispatched('crash','worker-crash',lease['fence'])\n"
         "with q.process_guard('crash','worker-crash',lease['fence']):\n"
         "    run_process([sys.executable,'-c',%r],cwd=%r,timeout=30)\n"
