@@ -764,6 +764,8 @@ def _initial_optimization_task_nodes(nodes: list[dict[str, Any]]) -> list[dict[s
         node for node in nodes
         if node.get("phase") == "OPTIMIZATION"
         and isinstance(node.get("payload"), dict)
+        and isinstance(node["payload"].get("hypothesis_id"), str)
+        and node.get("node_id") == f"optimization-task-{node['payload']['hypothesis_id']}"
         and isinstance(node["payload"].get("hypothesis"), str)
         and node["payload"].get("owner_approved_task") is not False
     ]
