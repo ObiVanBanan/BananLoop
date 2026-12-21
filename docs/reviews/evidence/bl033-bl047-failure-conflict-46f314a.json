@@ -60,8 +60,9 @@
     "bl047_pending": ["broader reproducible browser/API coverage of actual Engine stages and terminal interruption cleanup"]
   },
   "exact_head_ci": {
-    "tests": "pending",
-    "dashboard_browser": "pending",
-    "studio_ui_smoke": "pending"
+    "recorded_head": "8a42b0054c3aa69577ec43047ed689f66c9afb30",
+    "tests": {"run_id": 50887067197, "conclusion": "success"},
+    "dashboard_browser": {"run_id": 50887067175, "conclusion": "success"},
+    "studio_ui_smoke": {"run_id": 50887067213, "conclusion": "success"}
   }
 }
