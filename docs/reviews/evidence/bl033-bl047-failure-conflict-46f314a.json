@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "source_sha": "46f314a18226384fc22c2ecea4d10c0627f725be",
+  "scope": "Reproducible local regression evidence for Studio launch failure and conflict UX; this is not a new authenticated live Engine run.",
+  "api_scenarios": {
+    "active_launch_conflict": {
+      "first_launch": "BOOTSTRAPPING_OR_RUNNING",
+      "second_launch_http_status": 409,
+      "error": "campaign_already_running",
+      "engine_process_count": 1,
+      "first_request_status_after_refusal": "BOOTSTRAPPING_OR_RUNNING",
+      "coverage": "real local API server with a deterministic fake Engine process"
+    },
+    "engine_failure": {
+      "launch_phase": "BOOTSTRAPPING_OR_RUNNING",
+      "fake_engine_exit_code": 2,
+      "terminal_phase": "FAILED",
+      "note": "Engine exited with code 2; check Mission Control for the persisted campaign outcome.",
+      "request_id_preserved": true,
+      "campaign_id_preserved": true,
+      "coverage": "real local API server with a deterministic fake Engine process"
+    },
+    "interruption": {
+      "command": "stop",
+      "request_receipt": "ACCEPTED",
+      "request_is_idempotent": true,
+      "persisted_kind": "end",
+      "coverage": "real local API and persisted operator-request store; acceptance only, not terminal Engine cleanup"
+    }
+  },
+  "browser_scenario": {
+    "launch_to_terminal_failure": "passed with mocked API responses",
+    "same_request_id_on_status_reads": true,
+    "campaign_id_and_failure_note_visible": true,
+    "mission_control_action_visible": true,
+    "active_conflict_message": "Другая кампания уже запускается или выполняется. Дождись её завершения и проверь Mission Control перед новым запуском.",
+    "coverage": "Playwright browser acceptance against local Vite with deterministic API routes"
+  },
+  "local_results": {
+    "focused_python_regressions": "5 passed",
+    "browser_playwright": "5 passed",
+    "studio_vitest": "6 passed",
+    "studio_build": "passed",
+    "ruff": "passed"
+  },
+  "related_historical_live_interruption": {
+    "source_sha": "cbc99dd3cfab1fabc1c42be03743e9cad99e2273",
+    "manifest": "docs/reviews/evidence/bl033-bl047-live-cbc99dd.json",
+    "request_id": "ui-811d1dadff7142a89d1575e1b9116934",
+    "campaign_id": "c-76d1e608a7a1d0f82f4b97032c5dc8e8",
+    "terminal": "STOPPED/USER_STOPPED",
+    "events": 32,
+    "provenance_note": "This remains historical live evidence at cbc99dd; it is not relabeled as a live run at source 46f314a."
+  },
+  "historical_unknown_campaigns": "preserved; not retried or reclassified",
+  "disposition": {
+    "bl033": "PARTIALLY_ACCEPTED",
+    "bl033_pending": ["actual Engine failure run with same-run browser/API parity; the tested failure above uses a deterministic fake process"],
+    "bl047": "PARTIALLY_ACCEPTED",
+    "bl047_pending": ["broader reproducible browser/API coverage of actual Engine stages and terminal interruption cleanup"]
+  },
+  "exact_head_ci": {
+    "tests": "pending",
+    "dashboard_browser": "pending",
+    "studio_ui_smoke": "pending"
+  }
+}
