@@ -164,6 +164,8 @@ def test_implement_prompt_does_not_block_on_supervisor_owned_tests(tmp_path: Pat
     )
 
     assert "supervisor runs configured evaluator and validation commands independently" in captured["input_text"]
+    assert "Do not inspect, locate, copy, or execute evaluator, validation, holdout, or other protected assets" in captured["input_text"]
+    assert "do not guess evaluator command paths" in captured["input_text"]
 
 def test_codex_uses_role_scoped_sandbox(tmp_path: Path, monkeypatch):
     adapter = CodexAdapter()

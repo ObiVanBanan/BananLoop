@@ -544,6 +544,8 @@ class CodexAdapter(AgentAdapter):
                 "Implement exactly the approved hypothesis in the current repository. "
                 "If task_document.status is available, use its embedded public requirements even when temporary TASK.md reading fails. "
                 "Modify only the allowed editable scope. Do not modify evaluator/protected artifacts. "
+                "Do not inspect, locate, copy, or execute evaluator, validation, holdout, or other protected assets, "
+                "including paths such as .bananloop_eval; do not guess evaluator command paths. "
                 "Do not decide whether the result is better; BananLoop will evaluate it independently. "
                 "The supervisor runs configured evaluator and validation commands independently. Do not mark "
                 "the implementation blocked only because optional local tooling for those checks is unavailable; "
