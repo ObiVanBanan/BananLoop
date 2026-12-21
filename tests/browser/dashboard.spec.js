@@ -302,3 +302,24 @@ test("mobile Studio keeps empty and authentication failure states readable", asy
   const viewport = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
   expect(viewport.scroll).toBeLessThanOrEqual(viewport.client);
 });
+
+test("mobile home does not report an empty project when API authentication fails", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/^\/api/, "");
+    if (path === "/v1/campaigns") return route.fulfill({ status: 401, json: { error: "unauthorized" } });
+    if (path === "/v1/providers/codex/status") return route.fulfill({ json: {
+      provider: "codex_cli", installed: true, authenticated: false, auth_mode: "none",
+      chatgpt_subscription: false, login_command: "codex login",
+    } });
+    if (path === "/v1/studio/info") return route.fulfill({ json: { enabled: true, workspace_kind: "managed", planning_provider: "codex_cli", modes: ["full_auto", "supervised"] } });
+    return route.fulfill({ status: 404, json: { error: "not_found" } });
+  });
+  await page.goto("http://127.0.0.1:5173/");
+  await expect(page.getByRole("alert")).toContainText("Требуется токен локального BananLoop API");
+  await expect(page.getByText("Не удалось загрузить список кампаний.")).toBeVisible();
+  await expect(page.getByText("Пока нет кампаний.")).toHaveCount(0);
+  const viewport = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+  expect(viewport.scroll).toBeLessThanOrEqual(viewport.client);
+});
