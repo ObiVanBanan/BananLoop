@@ -1376,6 +1376,20 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 _validate_decision_trace_references(
                     broken, campaign_id=child_id, conn=child_graph.conn,
                 )
+            foreign_integration = child_graph.conn.execute(
+                "SELECT receipt_digest FROM evaluator_integration_receipts "
+                "WHERE campaign_id=? AND candidate_snapshot_id<>? LIMIT 1",
+                (child_id, accepted_trace["candidate_snapshot_id"]),
+            ).fetchone()
+            assert foreign_integration is not None
+            wrong_candidate = json.loads(json.dumps(accepted_trace))
+            wrong_candidate["evidence_refs"].append(
+                "integration://receipt/" + foreign_integration["receipt_digest"]
+            )
+            with pytest.raises(V2OptimizationError, match="unresolved evidence reference"):
+                _validate_decision_trace_references(
+                    [wrong_candidate], campaign_id=child_id, conn=child_graph.conn,
+                )
             assert [item["decision"] for item in trace] == ["REJECTED", "REJECTED", "ACCEPTED"]
             assert accepted_trace["trace_status"] == "AVAILABLE"
             original_decision = accepted_trace["research_decision"]

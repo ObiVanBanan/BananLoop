@@ -400,8 +400,9 @@ def _validate_decision_trace_references(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='evaluator_integration_receipts'",
                 ).fetchone()
                 resolved = bool(table and conn.execute(
-                    "SELECT 1 FROM evaluator_integration_receipts WHERE campaign_id=? AND receipt_digest=?",
-                    (campaign_id, ref.rsplit("/", 1)[-1]),
+                    "SELECT 1 FROM evaluator_integration_receipts "
+                    "WHERE campaign_id=? AND receipt_digest=? AND candidate_snapshot_id=?",
+                    (campaign_id, ref.rsplit("/", 1)[-1], item.get("candidate_snapshot_id")),
                 ).fetchone())
             else:
                 resolved = False

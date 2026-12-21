@@ -17,8 +17,9 @@ Candidate decisions are `ACCEPTED`, `REJECTED`, or `PENDING`; trace states are
 
 Before a report is emitted, Core enforces exact one-to-one coverage between
 durable candidate nodes and trace rows. For `AVAILABLE` research-linked rows,
-Core also verifies that evaluator and integration receipt references exist in
-the campaign store and that artifact references belong to the independently
+Core also verifies that evaluator receipts belong to the row's candidate,
+integration receipts resolve in the campaign store and bind to the same
+candidate snapshot, and artifact references belong to that row's independently
 rebuilt research decision. A missing row, duplicate row, or unresolved
 reference fails report construction.
 

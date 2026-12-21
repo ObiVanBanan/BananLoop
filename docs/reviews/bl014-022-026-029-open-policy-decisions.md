@@ -118,5 +118,14 @@ At this revision, BL-024 real PUBLIC_DEV PASS/FAIL receipt restart scenario
 and BL-025 missing-source rejection E2E are present in the local stack
 targeting PR #156. For head `44e05b8`, dashboard run `50878943544` and tests
 run `50878943592` succeeded, including Windows Python 3.12. This result is for
-the older head only; it does not cover the current local commits. No
+the older head only; it does not cover the newer local commits. No
 live/HOLDOUT evidence is claimed.
+
+## Trace reference ownership follow-up
+
+The validator also requires integration receipts to match the trace row's
+candidate snapshot, using the durable campaign receipt table's
+`candidate_snapshot_id`. The integrated acceptance fixture supplies a valid
+receipt belonging to a sibling candidate and confirms that the production
+validator rejects it. This is a typed-reference integrity rule; it does not
+expand the BL-014 denominator or close BL-011.
