@@ -279,8 +279,7 @@ test("Studio launch refusal surfaces the API reason without hiding the campaign 
   expect(requests.filter(({ path }) => path.startsWith("/v1/studio/launch/status"))).toHaveLength(0);
 });
 
-test("mobile Studio keeps empty and authentication failure states readable", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+test("desktop and mobile Studio keep empty and sign-in failure states readable", async ({ page }) => {
   await page.route("**/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace(/^\/api/, "");
@@ -294,17 +293,19 @@ test("mobile Studio keeps empty and authentication failure states readable", asy
     if (path === "/v1/providers/codex/login/start") return route.fulfill({ status: 409, json: { error: "login_unavailable" } });
     return route.fulfill({ status: 404, json: { error: "not_found" } });
   });
-  await page.goto("http://127.0.0.1:5173/");
-  await expect(page.getByText("Пока нет кампаний.").first()).toBeVisible();
-  await page.getByRole("button", { name: "Settings" }).click();
-  await page.getByRole("button", { name: "Подключить ChatGPT" }).click();
-  await expect(page.getByRole("alert")).toContainText("Codex app-server недоступен или вход запрещён настройками");
-  const viewport = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
-  expect(viewport.scroll).toBeLessThanOrEqual(viewport.client);
+  for (const viewportSize of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewportSize);
+    await page.goto("http://127.0.0.1:5173/");
+    await expect(page.getByText("Пока нет кампаний.").first()).toBeVisible();
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "Подключить ChatGPT" }).click();
+    await expect(page.getByRole("alert")).toContainText("Codex app-server недоступен или вход запрещён настройками");
+    const viewport = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+    expect(viewport.scroll).toBeLessThanOrEqual(viewport.client);
+  }
 });
 
-test("mobile home does not report an empty project when API authentication fails", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+test("desktop and mobile home do not report an empty project when API authentication fails", async ({ page }) => {
   await page.route("**/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace(/^\/api/, "");
@@ -316,10 +317,13 @@ test("mobile home does not report an empty project when API authentication fails
     if (path === "/v1/studio/info") return route.fulfill({ json: { enabled: true, workspace_kind: "managed", planning_provider: "codex_cli", modes: ["full_auto", "supervised"] } });
     return route.fulfill({ status: 404, json: { error: "not_found" } });
   });
-  await page.goto("http://127.0.0.1:5173/");
-  await expect(page.getByRole("alert")).toContainText("Требуется токен локального BananLoop API");
-  await expect(page.getByText("Не удалось загрузить список кампаний.")).toBeVisible();
-  await expect(page.getByText("Пока нет кампаний.")).toHaveCount(0);
-  const viewport = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
-  expect(viewport.scroll).toBeLessThanOrEqual(viewport.client);
+  for (const viewportSize of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewportSize);
+    await page.goto("http://127.0.0.1:5173/");
+    await expect(page.getByRole("alert")).toContainText("Требуется токен локального BananLoop API");
+    await expect(page.getByText("Не удалось загрузить список кампаний.")).toBeVisible();
+    await expect(page.getByText("Пока нет кампаний.")).toHaveCount(0);
+    const viewport = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+    expect(viewport.scroll).toBeLessThanOrEqual(viewport.client);
+  }
 });

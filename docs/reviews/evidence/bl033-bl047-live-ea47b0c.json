@@ -47,6 +47,20 @@
       "incorrect_empty_state_suppressed": true
     }
   },
+  "responsive_home_states": {
+    "desktop_1280x900": {
+      "empty_state": "verified",
+      "sign_in_error": "verified",
+      "api_authentication_error": "verified",
+      "false_empty_state_on_401": false
+    },
+    "mobile_390x844": {
+      "empty_state": "verified",
+      "sign_in_error": "verified",
+      "api_authentication_error": "verified",
+      "false_empty_state_on_401": false
+    }
+  },
   "reproducible_tests": {
     "browser_playwright": "4 passed",
     "studio_ui_vitest": "6 passed",
