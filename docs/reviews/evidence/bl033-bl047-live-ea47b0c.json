@@ -74,5 +74,12 @@
     "bl047_pending": ["broader reproducible browser/API coverage across actual campaign stages and interruption"],
     "historical_unknown_campaigns": "preserved; not retried or reclassified"
   },
-  "local_evidence_directory": "/tmp/bl033-047-ea47b0c/evidence"
+  "local_evidence_directory": "/tmp/bl033-047-ea47b0c/evidence",
+  "published_browser_trace": "docs/reviews/evidence/bl033-bl047-browser-trace-ea47b0c.json",
+  "published_screenshots": [
+    "docs/reviews/evidence/studio-supervised-success-desktop-ea47b0c.png",
+    "docs/reviews/evidence/studio-supervised-success-mobile-ea47b0c.png",
+    "docs/reviews/evidence/studio-home-empty-mobile-cdf4dae.png",
+    "docs/reviews/evidence/studio-home-auth-error-mobile-cdf4dae.png"
+  ]
 }
