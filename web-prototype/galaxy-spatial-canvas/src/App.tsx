@@ -3,7 +3,7 @@ import {Galaxy} from './Galaxy';
 import {Studio} from './Studio';
 import {toGalaxyFixture} from './domain/live';
 import type {CampaignSummary,CampaignView,CampaignSnapshot,EngineEvent,CodexStatus} from './domain/live';
-import {cancelCodexLogin,getCampaigns,getCodexLogin,getCodexStatus,getEvents,getSnapshot,getView,getStudioInfo,startCodexLogin,streamEvents} from './api/client';
+import {cancelCodexLogin,getCampaigns,getCodexLogin,getCodexStatus,getEvents,getSnapshot,getView,getStudioInfo,startCodexLogin,stopCampaign,streamEvents} from './api/client';
 import type {DeviceLogin,StudioInfo} from './api/client';
 
 type Screen='home'|'studio'|'galaxy'|'mission'|'decisions'|'settings';
@@ -39,6 +39,9 @@ export function App(){
  const [loading,setLoading]=useState(true);
  const [connected,setConnected]=useState(false);
  const [eventStatus,setEventStatus]=useState('Подключение…');
+ const [stopBusy,setStopBusy]=useState(false);
+ const [stopReceipt,setStopReceipt]=useState('');
+ const [stopError,setStopError]=useState('');
  const cursor=useRef(0);
  const refreshProviders=useCallback(async()=>{
   try{setCodex(await getCodexStatus(token))}catch{setCodex(null)}
@@ -75,6 +78,18 @@ export function App(){
   try{setLogin(await cancelCodexLogin(token))}
   catch(e){setLoginError(String(e))}
   finally{setLoginBusy(false)}
+ };
+ const stopActiveCampaign=async()=>{
+  if(!campaignId||stopBusy)return;
+  setStopBusy(true);setStopError('');setStopReceipt('');
+  const requestId=`studio-stop-${campaignId}-${crypto.randomUUID()}`;
+  try{
+   const receipt=await stopCampaign(campaignId,token,requestId);
+   setStopReceipt(receipt.status);
+   const fresh=await getSnapshot(campaignId,token);
+   setSnapshot(fresh);
+  }catch(e){setStopError(String(e))}
+  finally{setStopBusy(false)}
  };
  useEffect(()=>{
   const abort=new AbortController();let alive=true;
@@ -160,8 +175,11 @@ export function App(){
    </div>}
    {screen==='galaxy'&&<><div className="live-head"><span className="live-tag">RESEARCH GALAXY · REAL DATA</span><h1>Исследовательское пространство</h1><p>Интерфейс ожидает реальный snapshot BananLoop. Синтетическая Galaxy здесь не подставляется.</p></div>
     {loading?<div className="live-empty">Подключение к локальному API…</div>:error?<div className="live-empty">Не удалось загрузить кампании. Проверь сообщение о подключении.</div>:!campaigns.length?<div className="live-empty"><strong>Пока нет кампаний.</strong><p>Создай кампанию через New Campaign: сначала обсуди цель с Codex, затем подтверди запуск.</p><button disabled={!studioInfo?.enabled} onClick={()=>setScreen('studio')}>+ New Campaign</button>{!studioInfo?.enabled&&<p>Для запуска без директории проекта используй <code>bananloop serve --studio</code>.</p>}</div>:!view?<div className="live-empty">Загрузка выбранной кампании…</div>:null}</>}
-   {screen==='mission'&&<><div className="live-head"><span className="live-tag">MISSION CONTROL · COMMITTED EVENTS</span><h1>Пульс исследования</h1><p>Только данные существующей кампании. Отправка chat-команд и управление Engine здесь не имитируются.</p></div>
-    <div className="live-cards"><section className="live-card"><h2>Кампания</h2><div className="live-metric">{snapshot?.status||view?.status||'—'}</div><p>{view?.goal||'Кампания не выбрана'}</p><p>Стадия: {snapshot?.display_stage||snapshot?.engine_stage||'Недоступна для этого формата'}</p><p>Ревизия: {view?.revision??'—'} · События: {events.length}</p><p className="live-status">{snapshot?.stale?'Снимок устарел · ':''}{eventStatus}</p></section>
+   {screen==='mission'&&<><div className="live-head"><span className="live-tag">MISSION CONTROL · COMMITTED EVENTS</span><h1>Пульс исследования</h1><p>Данные текущей кампании и Engine; чат-команды здесь не отправляются.</p></div>
+    <div className="live-cards"><section className="live-card"><h2>Кампания</h2><div className="live-metric" data-testid="mission-status">{snapshot?.status||view?.status||'—'}</div><p>{view?.goal||'Кампания не выбрана'}</p><p data-testid="mission-stage">Стадия: {snapshot?.display_stage||snapshot?.engine_stage||'Недоступна для этого формата'}</p>
+      {snapshot?.status==='RUNNING'&&<button type="button" disabled={stopBusy} onClick={()=>void stopActiveCampaign()}>{stopBusy?'Останавливаем…':'Остановить кампанию'}</button>}
+      {stopReceipt&&<p role="status" data-testid="mission-stop-receipt">Запрос остановки: {stopReceipt}</p>}{stopError&&<p className="live-warning" role="alert">{stopError}</p>}
+      <p>Ревизия: {view?.revision??'—'} · События: {events.length}</p><p className="live-status">{snapshot?.stale?'Снимок устарел · ':''}{eventStatus}</p></section>
       <section className="live-card"><h2>DEV / budget</h2><div className="live-metric">{formatMetric(snapshot?.metric?.champion)}</div><p>Champion DEV score · {snapshot?.metric?.name||'нет метрики'}</p><p>Baseline: {formatMetric(snapshot?.metric?.baseline)}</p><p>Эксперименты: {snapshot?.budget?.experiments??'—'} / {snapshot?.budget?.experiment_limit??'—'}</p><p>Вызовы агентов: {snapshot?.budget?.agent_calls??'—'} / {snapshot?.budget?.agent_call_limit??'—'}</p></section>
       <section className="live-card"><h2>Последние события</h2>{events.length?<ul className="live-events">{events.slice(-9).reverse().map(e=><li key={e.seq}>#{e.seq} · {e.type}<small>{e.created_at}</small></li>)}</ul>:<p>Пока нет подтверждённых событий.</p>}</section></div>
     </>}

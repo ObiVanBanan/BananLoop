@@ -91,6 +91,10 @@ test("real Studio launcher and Engine publish durable stage progression to the b
   const snapshot = await eventuallyJson(request, `/v1/campaigns/${launch.campaign_id}/snapshot`);
   const events = await eventuallyJson(request, `/v1/campaigns/${launch.campaign_id}/events?after=0&limit=100`);
   expect(snapshot.status, JSON.stringify(harness)).toBe("GOAL_MET");
+  await page.getByRole("button", { name: "Открыть Mission Control" }).click();
+  await expect(page.getByTestId("mission-status")).toHaveText("GOAL_MET");
+  const terminalStageText = snapshot.display_stage || snapshot.engine_stage || "Недоступна для этого формата";
+  await expect(page.getByTestId("mission-stage")).toHaveText(`Стадия: ${terminalStageText}`);
   const stages = events.events.filter(event => event.type === "STAGE_ENTERED");
   expect(stages.length).toBeGreaterThanOrEqual(5);
   expect(events.events.some(event => event.type === "CAMPAIGN_STOPPED")).toBeTruthy();
@@ -113,19 +117,26 @@ test("real Studio launcher and Engine stop an active action and clean its owned 
     return harness?.phase || "WAITING";
   }, { timeout: 30000 }).toBe("INTERRUPTION_BARRIER");
 
-  const stopId = `ui-e2e-stop-${launch.request_id}`;
-  const stopped = await request.post(
-    `${API}/v1/campaigns/${launch.campaign_id}/commands/stop`,
-    { headers: { Origin: API, "Content-Type": "application/json", "X-BananLoop-CSRF": "1", "Idempotency-Key": stopId },
-      data: { request_id: stopId } },
-  );
-  expect(stopped.ok()).toBeTruthy();
-  expect((await stopped.json()).status).toBe("ACCEPTED");
+  await page.getByRole("button", { name: "Открыть Mission Control" }).click();
+  const activeSnapshot = await eventuallyJson(request, `/v1/campaigns/${launch.campaign_id}/snapshot`);
+  expect(activeSnapshot.status).toBe("RUNNING");
+  const apiStageText = activeSnapshot.display_stage || activeSnapshot.engine_stage || "Недоступна для этого формата";
+  await expect(page.getByTestId("mission-status")).toHaveText("RUNNING");
+  await expect(page.getByTestId("mission-stage")).toHaveText(`Стадия: ${apiStageText}`);
+  await expect(page.getByRole("button", { name: "Остановить кампанию" })).toBeVisible();
+
+  const stopRequest = page.waitForRequest(req => req.url().includes("/commands/stop") && req.method() === "POST");
+  await page.getByRole("button", { name: "Остановить кампанию" }).click();
+  const stopReq = await stopRequest;
+  const stopId = stopReq.postDataJSON().request_id;
+  expect(stopReq.headers()["idempotency-key"]).toBe(stopId);
+  await expect(page.getByTestId("mission-stop-receipt")).toHaveText("Запрос остановки: ACCEPTED");
 
   await expect.poll(async () => {
     const snapshot = await jsonGet(request, `/v1/campaigns/${launch.campaign_id}/snapshot`);
     return snapshot?.status || "WAITING";
   }, { timeout: 30000 }).toBe("STOPPED");
+  await expect(page.getByTestId("mission-status")).toHaveText("STOPPED", { timeout: 30000 });
   const events = await jsonGet(request, `/v1/campaigns/${launch.campaign_id}/events?after=0&limit=100`);
   expect(events.events.some(event => event.type === "ACTION_CANCELLED")).toBeTruthy();
   expect(events.events.some(event => event.type === "CAMPAIGN_STOPPED")).toBeTruthy();
@@ -134,7 +145,9 @@ test("real Studio launcher and Engine stop an active action and clean its owned 
     { headers: { Origin: API, "Content-Type": "application/json", "X-BananLoop-CSRF": "1", "Idempotency-Key": stopId },
       data: { request_id: stopId } },
   );
-  expect((await reconciled.json()).status).toBe("COMPLETED");
+  const reconciledBody = await reconciled.json();
+  expect(reconciled.ok(), JSON.stringify(reconciledBody)).toBeTruthy();
+  expect(reconciledBody.status, JSON.stringify(reconciledBody)).toBe("COMPLETED");
   const harness = await jsonGet(request, `/_test/studio/evidence?request_id=${launch.request_id}`);
   expect(harness.phase).toBe("TERMINAL");
   expect(harness.status).toBe("STOPPED");

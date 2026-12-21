@@ -167,6 +167,7 @@ export function Studio({token,onBack,onOpenCampaign}:StudioProps){
       </div>}
      {current.launch&&<div className="studio-inline-plan">
        <div><strong>{statusText[current.launch.phase]||current.launch.phase}</strong><span>{current.launch.campaign_id||'Кампания подготавливается'}</span></div>
+       {!!current.launch.campaign_id&&<button onClick={()=>onOpenCampaign(current.launch!.campaign_id)}>Открыть Mission Control</button>}
        <button onClick={()=>setReview(true)}>Подробнее</button>
       </div>}
     </div>}

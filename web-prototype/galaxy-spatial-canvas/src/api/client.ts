@@ -25,6 +25,13 @@ export const getCampaigns=(token:string,signal?:AbortSignal)=>getJson<CampaignLi
 export const getView=(id:string,token:string,signal?:AbortSignal)=>getJson<CampaignView>(urlFor(id)+'/view',token,signal);
 export const getSnapshot=(id:string,token:string,signal?:AbortSignal)=>getJson<CampaignSnapshot>(urlFor(id)+'/snapshot',token,signal);
 export const getEvents=(id:string,after:number,token:string,signal?:AbortSignal)=>getJson<EventPage>(urlFor(id)+`/events?after=${after}&limit=100`,token,signal);
+export type ControlReceipt={request_id:string;status:'ACCEPTED'|'COMPLETED'|'REJECTED';campaign_id?:string;command?:string};
+export async function stopCampaign(id:string,token:string,requestId:string):Promise<ControlReceipt>{
+ const response=await fetch(endpoint+urlFor(id)+'/commands/stop',{method:'POST',headers:{'Content-Type':'application/json','X-BananLoop-CSRF':'1','Idempotency-Key':requestId,...(token?{'Authorization':`Bearer ${token}`}:{})},
+  cache:'no-store',body:JSON.stringify({request_id:requestId})});
+ if(!response.ok)throw new Error(response.status===401?'Требуется токен локального API':response.status===409?'Остановку отклонил API. Обнови состояние кампании.':`BananLoop stop: HTTP ${response.status}`);
+ return await response.json() as ControlReceipt;
+}
 export const getCodexStatus=(token:string,signal?:AbortSignal)=>getJson<CodexStatus>('/v1/providers/codex/status',token,signal);
 /** Authoritative replay cursor. SSE is a notification channel, not a command receipt. */
 export async function streamEvents(id:string,after:number,token:string,onEvent:(event:EngineEvent)=>void,signal:AbortSignal):Promise<void>{

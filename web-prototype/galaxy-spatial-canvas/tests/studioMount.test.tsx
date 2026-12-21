@@ -96,7 +96,7 @@ describe('Studio chat desktop runtime',()=>{
     expect(await screen.findByText('Запуск завершился с ошибкой')).toBeTruthy();
     fireEvent.click(screen.getByRole('button',{name:'Подробнее'}));
     expect(screen.getByText(/Engine exited with code 2/)).toBeTruthy();
-    expect(screen.getByRole('button',{name:'Открыть Mission Control'})).toBeTruthy();
+    expect(screen.getAllByRole('button',{name:'Открыть Mission Control'}).length).toBeGreaterThan(0);
   });
 });
 describe('Studio mobile navigation',()=>{
