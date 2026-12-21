@@ -235,3 +235,70 @@ test("keyboard, campaign switch, event recovery, controls, axe, and narrow viewp
   await page.keyboard.press("Enter");
   await expect(page.locator("#token-input")).toBeFocused();
 });
+
+test("Studio launch refusal surfaces the API reason without hiding the campaign outcome", async ({ page }) => {
+  const campaignId = "c-studio-refusal-0000000000000000000000000000";
+  let launchBody;
+  const requests = [];
+  await page.route("**/v1/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace(/^\/api/, "");
+    requests.push({ method: request.method(), path, body: request.postDataJSON?.() });
+    if (path === "/v1/campaigns") return route.fulfill({ json: { campaigns: [], next_cursor: null, as_of: now, source: "PERSISTED" } });
+    if (path === "/v1/providers/codex/status") return route.fulfill({ json: {
+      provider: "codex_cli", installed: true, authenticated: true, auth_mode: "chatgpt",
+      chatgpt_subscription: true, login_command: "codex login",
+    } });
+    if (path === "/v1/studio/info") return route.fulfill({ json: { enabled: true, workspace_kind: "managed", planning_provider: "codex_cli", modes: ["full_auto", "supervised"] } });
+    if (path === "/v1/studio/discuss") return route.fulfill({ json: {
+      reply: "План готов.", provider: "codex_cli", model_called: true,
+      draft: { goal: "Improve retrieval precision with a measured DEV evaluation", ready_for_bootstrap: true,
+        missing: [], budgets: { max_experiments: 4, max_attempts: 7, max_agent_calls: 18, max_evaluator_calls: 16, deadline_seconds: 14400 } },
+    } });
+    if (path === "/v1/studio/launch") {
+      launchBody = request.postDataJSON();
+      return route.fulfill({ status: 409, json: { error: "campaign_already_running" } });
+    }
+    if (path.startsWith("/v1/studio/launch/status")) return route.fulfill({ json: { phase: "UNKNOWN", request_id: "missing" } });
+    return route.fulfill({ status: 404, json: { error: "not_found" } });
+  });
+
+  await page.goto("http://127.0.0.1:5173/");
+  await expect(page.getByText("Пока нет кампаний.").first()).toBeVisible();
+  await page.getByRole("button", { name: /New Campaign/ }).first().click();
+  await page.getByRole("textbox", { name: "Сообщение в чате" }).fill("Улучшим точность поиска и проверим на DEV");
+  await page.getByRole("button", { name: "Отправить" }).click();
+  await expect(page.getByText("План готов.")).toBeVisible();
+  await page.getByRole("button", { name: "Посмотреть план" }).click();
+  await page.getByRole("button", { name: "Начать исследование" }).click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText("Запуск уже выполняется или не завершена подготовка");
+  expect(launchBody).toMatchObject({ goal: "Improve retrieval precision with a measured DEV evaluation", mode: "full_auto" });
+  expect(launchBody.request_id).toMatch(/^ui-[a-z0-9-]+$/);
+  expect(requests.filter(({ path }) => path === "/v1/studio/launch")).toHaveLength(1);
+  expect(requests.filter(({ path }) => path.startsWith("/v1/studio/launch/status"))).toHaveLength(0);
+});
+
+test("mobile Studio keeps empty and authentication failure states readable", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/^\/api/, "");
+    if (path === "/v1/campaigns") return route.fulfill({ json: { campaigns: [], next_cursor: null, as_of: now, source: "PERSISTED" } });
+    if (path === "/v1/providers/codex/status") return route.fulfill({ json: {
+      provider: "codex_cli", installed: true, authenticated: false, auth_mode: "none",
+      chatgpt_subscription: false, login_command: "codex login",
+    } });
+    if (path === "/v1/studio/info") return route.fulfill({ json: { enabled: true, workspace_kind: "managed", planning_provider: "codex_cli", modes: ["full_auto", "supervised"] } });
+    if (path === "/v1/providers/codex/login/status") return route.fulfill({ json: { phase: "idle", verification_url: null, user_code: null } });
+    if (path === "/v1/providers/codex/login/start") return route.fulfill({ status: 409, json: { error: "login_unavailable" } });
+    return route.fulfill({ status: 404, json: { error: "not_found" } });
+  });
+  await page.goto("http://127.0.0.1:5173/");
+  await expect(page.getByText("Пока нет кампаний.").first()).toBeVisible();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Подключить ChatGPT" }).click();
+  await expect(page.getByRole("alert")).toContainText("Codex app-server недоступен или вход запрещён настройками");
+  const viewport = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+  expect(viewport.scroll).toBeLessThanOrEqual(viewport.client);
+});

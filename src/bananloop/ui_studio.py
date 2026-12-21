@@ -209,9 +209,15 @@ class StudioLauncher:
             phase = "AWAITING_CONFIRMATION"
         else:
             phase = "FINISHED"
+        note = None
+        if phase == "NEEDS_INPUT":
+            note = "Engine bootstrap may require a real evaluator or additional project resources."
+        elif phase == "FAILED":
+            note = (f"Engine exited with code {code}; check Mission Control for the persisted "
+                    "campaign outcome.")
         return {"request_id": item["request_id"], "campaign_id": item["campaign_id"],
                 "phase": phase, "mode": item["plan"]["mode"], "exit_code": code,
-                "note": "Engine bootstrap may require a real evaluator or additional project resources." if phase == "NEEDS_INPUT" else None}
+                "note": note}
 
     def status(self, request_id: str) -> dict[str, Any]:
         if REQUEST_RE.fullmatch(request_id) is None:
