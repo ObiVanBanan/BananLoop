@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from bananloop.api import create_server
+from bananloop import api as api_module
+from bananloop.ui_studio import StudioLauncher, default_budget
 from bananloop.application import CampaignApplication
 from bananloop.contracts import AgentConfig, CampaignSpec, Direction, MetricSpec, RuntimePaths, parse_campaign_spec_document
 from bananloop.lock import CampaignLock
@@ -309,6 +311,111 @@ def test_api_commands_are_idempotent_scoped_and_redacted(api):
     assert other_store.control_request("pause-other") is not None
     assert store.control_request("pause-other") is None
     assert store.control_request("pause-1")["status"] == first["status"]
+
+
+def test_stop_interruption_command_is_durable_and_idempotent(api):
+    base, campaign_id, store, _, _ = api
+    url = f"{base}/v1/campaigns/{campaign_id}/commands/stop"
+    request_id = "ui-stop-acceptance-123456"
+    first_response = _request(url, method="POST", body={"request_id": request_id}, key=request_id)
+    first = json.loads(first_response.read())
+    first_response.close()
+    second_response = _request(url, method="POST", body={"request_id": request_id}, key=request_id)
+    second = json.loads(second_response.read())
+    second_response.close()
+    assert first["status"] == "ACCEPTED"
+    assert second == first
+    persisted = store.control_request(request_id)
+    assert persisted["kind"] == "end"
+    assert persisted["status"] == "ACCEPTED"
+
+
+def test_studio_active_launch_conflict_is_http_409_and_keeps_first_request(tmp_path, monkeypatch):
+    root = tmp_path / "studio"
+    root.mkdir()
+    (root / ".bananloop-studio-owner").write_text("managed\n")
+    processes = []
+
+    class Process:
+        def poll(self):
+            return None
+
+    def spawn(argv, **kwargs):
+        process = Process()
+        processes.append((argv, process))
+        return process
+
+    monkeypatch.setattr(api_module, "StudioLauncher",
+                        lambda repo: StudioLauncher(repo, process_factory=spawn))
+    server = create_server(str(root), port=0, token=TOKEN, studio_mode=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    body = {"goal": "Improve retrieval precision with a measured DEV evaluation",
+            "mode": "full_auto", "budgets": default_budget(),
+            "request_id": "ui-api-first-123456"}
+    try:
+        response = _request(f"{base}/v1/studio/launch", method="POST", body=body,
+                            origin=base, csrf="1")
+        first = json.loads(response.read())
+        response.close()
+        assert first["phase"] == "BOOTSTRAPPING_OR_RUNNING"
+        with pytest.raises(urllib.error.HTTPError) as conflict:
+            _request(f"{base}/v1/studio/launch", method="POST",
+                     body={**body, "request_id": "ui-api-second-123456"},
+                     origin=base, csrf="1")
+        assert conflict.value.code == 409
+        assert json.loads(conflict.value.read()) == {"error": "campaign_already_running"}
+        conflict.value.close()
+        assert len(processes) == 1
+        status = json.loads(_request(
+            f"{base}/v1/studio/launch/status?request_id={body['request_id']}"
+        ).read())
+        assert status["phase"] == "BOOTSTRAPPING_OR_RUNNING"
+        assert status["campaign_id"] == first["campaign_id"]
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()
+
+
+def test_studio_engine_failure_status_is_terminal_and_actionable(tmp_path, monkeypatch):
+    root = tmp_path / "studio"
+    root.mkdir()
+    (root / ".bananloop-studio-owner").write_text("managed\n")
+
+    class Process:
+        returncode = None
+        def poll(self):
+            return self.returncode
+
+    process = Process()
+    monkeypatch.setattr(api_module, "StudioLauncher",
+                        lambda repo: StudioLauncher(repo, process_factory=lambda *a, **k: process))
+    server = create_server(str(root), port=0, token=TOKEN, studio_mode=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    request_id = "ui-api-failed-123456"
+    body = {"goal": "Improve retrieval precision with a measured DEV evaluation",
+            "mode": "full_auto", "budgets": default_budget(), "request_id": request_id}
+    try:
+        response = _request(f"{base}/v1/studio/launch", method="POST", body=body,
+                            origin=base, csrf="1")
+        launched = json.loads(response.read())
+        response.close()
+        assert launched["phase"] == "BOOTSTRAPPING_OR_RUNNING"
+        process.returncode = 2
+        failed = json.loads(_request(
+            f"{base}/v1/studio/launch/status?request_id={request_id}"
+        ).read())
+        assert failed == {"request_id": request_id, "campaign_id": launched["campaign_id"],
+                          "phase": "FAILED", "mode": "full_auto", "exit_code": 2,
+                          "note": "Engine exited with code 2; check Mission Control for the persisted campaign outcome."}
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()
 
 
 def test_sse_reconnect_uses_campaign_cursor_and_allowlist(api):

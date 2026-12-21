@@ -70,13 +70,14 @@ async function studioPost<T>(path:string,token:string,body:object):Promise<T>{
    studio_provider_unavailable:'Локальный планировщик Codex недоступен.',
    origin_or_content_type_rejected:'API отклонил источник запроса. Открой UI через http://127.0.0.1:5173 и проверь адрес BananLoop API.',
    invalid_studio_request:'Некорректный запрос Studio. Перезагрузи страницу и попробуй снова.',
+   campaign_already_running:'Другая кампания уже запускается или выполняется. Дождись её завершения и проверь Mission Control перед новым запуском.',
   };
   throw new Error(
    response.status===401?'Нужен токен локального API':
    response.status===404?'Studio не включён. Запусти bananloop serve --studio':
    payload?.error&&errors[payload.error]?errors[payload.error]:
    response.status===503?'Локальный Codex планировщик недоступен':
-   response.status===409?'Запуск уже выполняется или не завершена подготовка':
+   response.status===409?'Запуск отклонён из-за конфликта с уже выполняющейся кампанией. Проверь Mission Control.':
    `Studio API: HTTP ${response.status}`);
  }
  return await response.json() as T;

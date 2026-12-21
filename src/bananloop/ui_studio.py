@@ -28,6 +28,10 @@ class StudioUnavailable(RuntimeError):
     pass
 
 
+class StudioConflict(StudioError):
+    """A valid Studio request cannot start because another launch is active."""
+
+
 BUDGET_FIELDS: dict[str, tuple[int, int, int]] = {
     "max_experiments": (1, 100, 4),
     "max_attempts": (1, 200, 7),
@@ -250,7 +254,7 @@ class StudioLauncher:
                         raise StudioError("idempotency key reused with different plan")
                     return self._stage(active)
                 if active["process"].poll() is None:
-                    raise StudioError("another campaign bootstrap or execution is still active")
+                    raise StudioConflict("another campaign bootstrap or execution is still active")
             return self._execute(plan, prepare_only=plan["mode"] == "supervised")
 
     def _execute(self, plan: dict[str, Any], *, prepare_only: bool) -> dict[str, Any]:
