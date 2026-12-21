@@ -15,6 +15,13 @@ the originating research decision where the frozen child task provides one.
 Candidate decisions are `ACCEPTED`, `REJECTED`, or `PENDING`; trace states are
 `AVAILABLE`, `PENDING_EVALUATION`, or `UNAVAILABLE_LEGACY_FIELDS`.
 
+Before a report is emitted, Core enforces exact one-to-one coverage between
+durable candidate nodes and trace rows. For `AVAILABLE` research-linked rows,
+Core also verifies that evaluator and integration receipt references exist in
+the campaign store and that artifact references belong to the independently
+rebuilt research decision. A missing row, duplicate row, or unresolved
+reference fails report construction.
+
 ## Evidence references
 
 Trace references are typed and must resolve to their durable source before a

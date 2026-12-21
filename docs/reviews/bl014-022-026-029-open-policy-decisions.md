@@ -7,6 +7,11 @@ PR: #156, head `44e05b80e280d21cad4e0b15e9ced180642719a6`, base
 This note separates checked software contracts from open product policy. It
 does not promote offline or PUBLIC_DEV receipts into causal claims.
 
+The production decision-trace report path now enforces exact coverage of
+durable candidate nodes and resolves artifact, evaluator, and integration
+references on AVAILABLE research-linked rows. The integrated acceptance test
+checks a dropped row and a forged receipt reference both fail construction.
+
 ## BL-014 — trace coverage denominator
 
 The current integrated acceptance trace walks every durable candidate node in

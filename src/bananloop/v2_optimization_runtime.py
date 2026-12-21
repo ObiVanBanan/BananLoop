@@ -364,6 +364,53 @@ def _validate_decision_trace_coverage(nodes: list[dict[str, Any]],
         raise V2OptimizationError("decision trace does not cover every durable candidate exactly once")
 
 
+def _validate_decision_trace_references(
+    trace: list[dict[str, Any]], *, campaign_id: str, conn: sqlite3.Connection,
+    research_decision: dict[str, Any] | None,
+) -> None:
+    """Resolve every reference on an AVAILABLE research decision trace row."""
+    if research_decision is None or research_decision.get("status") != "AVAILABLE":
+        return
+    research_refs = {
+        ref for alternative in research_decision.get("alternatives", ())
+        for ref in alternative.get("resolved_evidence_refs", ())
+    }
+    portfolio_digest = research_decision.get("portfolio_sha256")
+    if isinstance(portfolio_digest, str):
+        research_refs.add("artifact://sha256/" + portfolio_digest)
+    for item in trace:
+        if item.get("trace_status") != "AVAILABLE":
+            continue
+        receipt_refs = {
+            "evaluator://receipt/" + row["receipt_digest"]
+            for row in item.get("evaluation_receipts", ())
+        }
+        for ref in item.get("evidence_refs", ()):
+            if not isinstance(ref, str):
+                raise V2OptimizationError("decision trace contains a malformed evidence reference")
+            if ref.startswith("artifact://sha256/"):
+                resolved = ref in research_refs
+            elif ref.startswith("evaluator://receipt/"):
+                resolved = ref in receipt_refs and conn.execute(
+                    "SELECT 1 FROM evaluator_run_receipts WHERE campaign_id=? AND receipt_digest=?",
+                    (campaign_id, ref.rsplit("/", 1)[-1]),
+                ).fetchone() is not None
+            elif ref.startswith("integration://receipt/"):
+                table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='evaluator_integration_receipts'",
+                ).fetchone()
+                resolved = bool(table and conn.execute(
+                    "SELECT 1 FROM evaluator_integration_receipts WHERE campaign_id=? AND receipt_digest=?",
+                    (campaign_id, ref.rsplit("/", 1)[-1]),
+                ).fetchone())
+            else:
+                resolved = False
+            if not resolved:
+                raise V2OptimizationError(
+                    "decision trace contains an unresolved evidence reference: " + ref
+                )
+
+
 def _safe_path(value: str) -> str:
     if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
         raise V2OptimizationError("candidate paths must be nonempty POSIX relative paths")
@@ -2211,6 +2258,10 @@ class V2OptimizationRuntime:
                                        "status": "UNAVAILABLE", "alternatives": [],
                                        "unavailable_reason": "Legacy child has no frozen Researcher task"})})
         _validate_decision_trace_coverage(nodes, decision_trace)
+        _validate_decision_trace_references(
+            decision_trace, campaign_id=self.campaign_id,
+            conn=self.graph.conn, research_decision=research_decision,
+        )
         provider_calls = _provider_call_summaries(self.graph.conn)
         report = {
             "schema_version": 1, "campaign_id": self.campaign_id,

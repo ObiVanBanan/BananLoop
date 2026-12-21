@@ -1338,6 +1338,7 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             trace = final_report["optimization_report"]["decision_trace"]
             from bananloop.v2_optimization_runtime import (
                 V2OptimizationError, _validate_decision_trace_coverage,
+                _validate_decision_trace_references,
             )
 
             durable_candidates = {node["node_id"] for node in child_graph.scheduling_snapshot()["nodes"]
@@ -1347,11 +1348,22 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             # third, and the durable report keeps the decision trace for all
             # three attempts.
             assert len(trace) == len(durable_candidates) == 3
+            accepted_trace = trace[-1]
             _validate_decision_trace_coverage(final_report["optimization_report"]["nodes"], trace)
             with pytest.raises(V2OptimizationError, match="does not cover every durable candidate"):
                 _validate_decision_trace_coverage(final_report["optimization_report"]["nodes"], trace[:-1])
+            _validate_decision_trace_references(
+                trace, campaign_id=child_id, conn=child_graph.conn,
+                research_decision=accepted_trace["research_decision"],
+            )
+            broken = json.loads(json.dumps(trace))
+            broken[0]["evidence_refs"][0] = "evaluator://receipt/" + "0" * 64
+            with pytest.raises(V2OptimizationError, match="unresolved evidence reference"):
+                _validate_decision_trace_references(
+                    broken, campaign_id=child_id, conn=child_graph.conn,
+                    research_decision=accepted_trace["research_decision"],
+                )
             assert [item["decision"] for item in trace] == ["REJECTED", "REJECTED", "ACCEPTED"]
-            accepted_trace = trace[-1]
             assert accepted_trace["trace_status"] == "AVAILABLE"
             original_decision = accepted_trace["research_decision"]
             assert original_decision["status"] == "AVAILABLE"
@@ -1364,41 +1376,6 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert any(row["metric"] is not None and row["budget_proofs"]
                        for row in accepted_trace["evaluation_receipts"] if row["tier"] == "dev")
 
-            def validate_refs(items):
-                for item in items:
-                    for ref in item["evidence_refs"]:
-                        if ref.startswith("evaluator://receipt/"):
-                            assert child_graph.conn.execute(
-                                "SELECT 1 FROM evaluator_run_receipts WHERE campaign_id=? AND receipt_digest=?",
-                                (child_id, ref.rsplit("/", 1)[-1]),
-                            ).fetchone(), ref
-                        elif ref.startswith("integration://receipt/"):
-                            assert child_graph.conn.execute(
-                                "SELECT 1 FROM evaluator_integration_receipts WHERE campaign_id=? AND receipt_digest=?",
-                                (child_id, ref.rsplit("/", 1)[-1]),
-                            ).fetchone(), ref
-                        elif ref.startswith("artifact://sha256/"):
-                            digest = ref.rsplit("/", 1)[-1]
-                            found = False
-                            for row in child_queue.conn.execute(
-                                "SELECT job_id FROM worker_jobs WHERE campaign_id=? AND state='COMPLETED'",
-                                (entry.campaign_id,),
-                            ).fetchall():
-                                source_result = child_queue.get_result(row[0])
-                                for artifact in source_result["result"].get("artifacts", ()):
-                                    if artifact.get("sha256") == digest:
-                                        path = (state_root / "rpdi05" / "artifacts" /
-                                                f"{row[0]}-f{source_result['fence']}" / artifact["path"])
-                                        found = path.is_file() and not path.is_symlink() and (
-                                            hashlib.sha256(path.read_bytes()).hexdigest() == digest)
-                            assert found, ref
-                        else:
-                            raise AssertionError(f"unsupported reference {ref}")
-            validate_refs(trace)
-            broken = json.loads(json.dumps(trace))
-            broken[0]["evidence_refs"][0] = "evaluator://receipt/" + "0" * 64
-            with pytest.raises(AssertionError):
-                validate_refs(broken)
             from bananloop.research_tree import ResearchTree, ResearchTreeError
 
             receipt_row = child_graph.conn.execute(
