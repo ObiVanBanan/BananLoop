@@ -352,6 +352,18 @@ def _candidate_iteration_limit_reached(limit: int | None, iteration: int) -> boo
     return limit is not None and iteration >= limit
 
 
+def _validate_decision_trace_coverage(nodes: list[dict[str, Any]],
+                                      trace: list[dict[str, Any]]) -> None:
+    """Require one report row for every durable candidate decision."""
+    expected = {
+        item.get("node_id") for item in nodes
+        if isinstance(item.get("candidate_snapshot_id"), str)
+    }
+    actual = [item.get("node_id") for item in trace]
+    if (None in expected or len(actual) != len(set(actual)) or set(actual) != expected):
+        raise V2OptimizationError("decision trace does not cover every durable candidate exactly once")
+
+
 def _safe_path(value: str) -> str:
     if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
         raise V2OptimizationError("candidate paths must be nonempty POSIX relative paths")
@@ -2198,6 +2210,7 @@ class V2OptimizationRuntime:
                                    "research_decision": (item_decision or {
                                        "status": "UNAVAILABLE", "alternatives": [],
                                        "unavailable_reason": "Legacy child has no frozen Researcher task"})})
+        _validate_decision_trace_coverage(nodes, decision_trace)
         provider_calls = _provider_call_summaries(self.graph.conn)
         report = {
             "schema_version": 1, "campaign_id": self.campaign_id,

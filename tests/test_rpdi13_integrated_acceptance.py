@@ -1336,6 +1336,10 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             ]
             assert final_report["optimization_report"]["integration_evidence"][-1]["decision"] == "PASS"
             trace = final_report["optimization_report"]["decision_trace"]
+            from bananloop.v2_optimization_runtime import (
+                V2OptimizationError, _validate_decision_trace_coverage,
+            )
+
             durable_candidates = {node["node_id"] for node in child_graph.scheduling_snapshot()["nodes"]
                                   if node["payload"].get("candidate_snapshot_id") is not None}
             assert {item["node_id"] for item in trace} == durable_candidates
@@ -1343,6 +1347,9 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             # third, and the durable report keeps the decision trace for all
             # three attempts.
             assert len(trace) == len(durable_candidates) == 3
+            _validate_decision_trace_coverage(final_report["optimization_report"]["nodes"], trace)
+            with pytest.raises(V2OptimizationError, match="does not cover every durable candidate"):
+                _validate_decision_trace_coverage(final_report["optimization_report"]["nodes"], trace[:-1])
             assert [item["decision"] for item in trace] == ["REJECTED", "REJECTED", "ACCEPTED"]
             accepted_trace = trace[-1]
             assert accepted_trace["trace_status"] == "AVAILABLE"
