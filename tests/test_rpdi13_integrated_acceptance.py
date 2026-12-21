@@ -1354,14 +1354,27 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 _validate_decision_trace_coverage(final_report["optimization_report"]["nodes"], trace[:-1])
             _validate_decision_trace_references(
                 trace, campaign_id=child_id, conn=child_graph.conn,
-                research_decision=accepted_trace["research_decision"],
+            )
+            # Each available trace row resolves artifact references against its
+            # own frozen research decision, even when sibling candidates came
+            # from different portfolio artifacts.
+            distinct_source = json.loads(json.dumps(accepted_trace))
+            second_portfolio = "f" * 64
+            distinct_source["research_decision"]["portfolio_sha256"] = second_portfolio
+            distinct_source["evidence_refs"] = [
+                "artifact://sha256/" + second_portfolio
+                if ref.startswith("artifact://sha256/") else ref
+                for ref in distinct_source["evidence_refs"]
+            ]
+            _validate_decision_trace_references(
+                [accepted_trace, distinct_source], campaign_id=child_id,
+                conn=child_graph.conn,
             )
             broken = json.loads(json.dumps(trace))
             broken[0]["evidence_refs"][0] = "evaluator://receipt/" + "0" * 64
             with pytest.raises(V2OptimizationError, match="unresolved evidence reference"):
                 _validate_decision_trace_references(
                     broken, campaign_id=child_id, conn=child_graph.conn,
-                    research_decision=accepted_trace["research_decision"],
                 )
             assert [item["decision"] for item in trace] == ["REJECTED", "REJECTED", "ACCEPTED"]
             assert accepted_trace["trace_status"] == "AVAILABLE"

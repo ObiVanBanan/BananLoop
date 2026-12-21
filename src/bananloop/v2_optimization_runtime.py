@@ -366,21 +366,21 @@ def _validate_decision_trace_coverage(nodes: list[dict[str, Any]],
 
 def _validate_decision_trace_references(
     trace: list[dict[str, Any]], *, campaign_id: str, conn: sqlite3.Connection,
-    research_decision: dict[str, Any] | None,
 ) -> None:
     """Resolve every reference on an AVAILABLE research decision trace row."""
-    if research_decision is None or research_decision.get("status") != "AVAILABLE":
-        return
-    research_refs = {
-        ref for alternative in research_decision.get("alternatives", ())
-        for ref in alternative.get("resolved_evidence_refs", ())
-    }
-    portfolio_digest = research_decision.get("portfolio_sha256")
-    if isinstance(portfolio_digest, str):
-        research_refs.add("artifact://sha256/" + portfolio_digest)
     for item in trace:
         if item.get("trace_status") != "AVAILABLE":
             continue
+        research_decision = item.get("research_decision")
+        if not isinstance(research_decision, dict) or research_decision.get("status") != "AVAILABLE":
+            raise V2OptimizationError("available decision trace has no resolved research decision")
+        research_refs = {
+            ref for alternative in research_decision.get("alternatives", ())
+            for ref in alternative.get("resolved_evidence_refs", ())
+        }
+        portfolio_digest = research_decision.get("portfolio_sha256")
+        if isinstance(portfolio_digest, str):
+            research_refs.add("artifact://sha256/" + portfolio_digest)
         receipt_refs = {
             "evaluator://receipt/" + row["receipt_digest"]
             for row in item.get("evaluation_receipts", ())
@@ -2260,7 +2260,7 @@ class V2OptimizationRuntime:
         _validate_decision_trace_coverage(nodes, decision_trace)
         _validate_decision_trace_references(
             decision_trace, campaign_id=self.campaign_id,
-            conn=self.graph.conn, research_decision=research_decision,
+            conn=self.graph.conn,
         )
         provider_calls = _provider_call_summaries(self.graph.conn)
         report = {

@@ -1,6 +1,6 @@
 # BL-014 / BL-022 / BL-026 / BL-029: remaining policy decisions
 
-Date: 2026-12-22  
+Date: 2026-12-22
 PR: #156, head `44e05b80e280d21cad4e0b15e9ced180642719a6`, base
 `cbc99dd3cfab1fabc1c42be03743e9cad99e2273`.
 
@@ -114,8 +114,9 @@ evaluator/validation/holdout evidence must remain sealed in every option.
 
 ## Verification state
 
-At this revision, the local BL-024 real PUBLIC_DEV PASS/FAIL receipt restart
-scenario and prior BL-025 missing-source rejection E2E are in PR #156. For
-head `44e05b8`, dashboard run `50878943544` succeeded; tests run `50878943592`
-has Linux Python 3.11/3.12/3.13 success and Windows Python 3.12 still running
-as of this note. No live/HOLDOUT evidence is claimed.
+At this revision, BL-024 real PUBLIC_DEV PASS/FAIL receipt restart scenario
+and BL-025 missing-source rejection E2E are present in the local stack
+targeting PR #156. For head `44e05b8`, dashboard run `50878943544` and tests
+run `50878943592` succeeded, including Windows Python 3.12. This result is for
+the older head only; it does not cover the current local commits. No
+live/HOLDOUT evidence is claimed.
