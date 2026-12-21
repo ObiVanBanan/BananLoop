@@ -23,6 +23,15 @@ from bananloop.migrations import migrate_v4_to_v5
 TOKEN = "test-api-token"
 
 
+@pytest.fixture(autouse=True)
+def isolate_user_state(tmp_path, monkeypatch):
+    # RuntimePaths defaults resolve through Path.home(); keep every API test
+    # away from persistent user campaign registries and databases.
+    isolated_home = tmp_path / "home"
+    isolated_home.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: isolated_home)
+
+
 def _campaign(repo, goal: str):
     registry = CampaignRegistry(repo)
     entry, state_path, _ = registry.reserve(goal)
@@ -39,11 +48,6 @@ def _campaign(repo, goal: str):
 
 @pytest.fixture
 def api(tmp_path, monkeypatch):
-    # Registry defaults resolve through Path.home(); isolate that state per test
-    # so concurrent pytest roots cannot share or lock the same user registry.
-    isolated_home = tmp_path / "home"
-    isolated_home.mkdir()
-    monkeypatch.setattr(Path, "home", lambda: isolated_home)
     first_id, first_store = _campaign(tmp_path, "first campaign")
     second_id, second_store = _campaign(tmp_path, "second campaign")
     server = create_server(str(tmp_path), port=0, token=TOKEN, poll_seconds=0.05)
