@@ -57,3 +57,26 @@ The previously observed bootstrap deadline and RESERVED-state reconciliation rem
 Bootstrap now uses the reservation timestamp for its budget, carries it into the initialized campaign, and applies the existing process cancellation mechanism during agent and readiness subprocesses. Focused offline tests exercise a blocked agent, a blocked readiness subprocess, an already-expired request, and the persisted start time. The deadline still begins at reservation, after the initial repository discovery, and the existing Windows tree cleanup does not independently prove every descendant is gone; this is not yet a full end-to-end deadline or cleanup acceptance.
 
 A durable pre-dispatch bootstrap state now causes an uninitialized campaign with an uncertain result to appear as `UNKNOWN` in status, index, and Studio view, and prevents automatic repeat dispatch. A completed `needs_input` is persisted as `PAUSED_NEEDS_INPUT`; the initialized campaign database remains authoritative when present. This does not reconstruct historical terminal events, distinguish every known pre-dispatch failure, or provide bootstrap cancellation through the Studio UI.
+
+## Follow-up — exact-193c394 live campaigns (2026-12-21)
+
+The following live evidence was produced with the Studio API and Vite frontend launched from source head `193c3941a5c0a8fcdd48b1ed0a11fa77b9bd5872`. A private project workspace was prepared from baseline `c7d56198954a8f6d1cc0ddec540dce046263d478`; its input evaluator had eight cases and returned baseline quality `0.25`. The evaluator SHA-256 before and after the successful campaign was `54edf62595680d88ac2da02d646933e2ef60f2f2d1b345aab966389fcc95ef98`. The isolated Codex home reported an authenticated ChatGPT login. Runtime data and Orca browser evidence remain local in `/home/sonik/.cache/bl033-live-193c394/evidence`; no raw browser trace or screenshots are committed or published.
+
+### Full Auto success
+
+Studio prepared and launched campaign `c-3c8d2e434cfd9ce0f4bd8e6be1899fee` from UI request `ui-d9f927e5fc0d48eb830b392f30d6d220`. Launcher status finished with exit code 0; API snapshot reached `GOAL_MET`, revision 49, with 49 committed events, one accepted experiment, baseline quality `0.25`, and candidate quality `1.0`. The candidate proof records only `src/answer.py` in `changed_paths`; the evaluator hash stayed identical. Same-run browser network entries include launch/status and campaign view, snapshot, and events requests, and Mission Control showed the same campaign ID, terminal state, metric, and event count. Desktop and 390×844 mobile Mission Control were inspected.
+
+### Supervised user interruption
+
+A separate Supervised campaign `c-402cce78d6a69053ab63004b1f1b1fa8` was planned and confirmed through the Studio UI. It reached `RUNNING` / `PROPOSE` with an active hypothesis and one agent call. While the UI showed the same campaign executing, a durable `stop` command was sent using request ID `ui-e2e-stop-20261221-01`; the API acknowledged it, then recorded `STOPPED` with `USER_STOPPED`. The final snapshot and mobile Mission Control both show quality `0.25`, baseline `0.25`, and revision 20. The persisted event sequence includes `ACTION_STARTED`, `OPERATOR_REQUEST_ACCEPTED`, `STOP_REQUESTED`, `ACTION_CANCELLED`, `ATTEMPT_CANCELLED`, `CAMPAIGN_STOPPED`, and `OPERATOR_REQUEST_FINISHED`. This verifies the actual interruption path and same-run terminal parity; it does not demonstrate a successful Supervised candidate evaluation.
+
+### Other observed Supervised outcomes
+
+Campaign `c-d517c121b1a0d0486c118b97d59fa599` used one evaluator check, which the baseline consumed, and stopped as `BUDGET_EXHAUSTED` before any agent call. Campaign `c-e97594f17841925a248746ab097d1229` used sufficient limits and reached `STOPPED` / `NO_HYPOTHESIS` after one agent call. These are retained as failure outcomes, not successful Supervised evaluations or user interruptions.
+
+### Card disposition at source 193c394
+
+- **BL-033: ACCEPTANCE_NOT_MET.** A real evaluated Full Auto success, a controlled interruption, campaign IDs, committed events, terminal API states, and matching UI projections are now evidenced. The separate budget-exhausted outcome is visible in the UI as launch completion but does not expose a detailed refusal reason there; a complete refusal/failure UX gate and a shareable reviewed browser trace are still not established.
+- **BL-047: ACCEPTANCE_NOT_MET.** Full Auto success and a real Supervised launch/interruption are evidenced. A successful evaluated Supervised run is missing. The live mobile success and interruption views were inspected, but mobile empty and authentication-error coverage and reproducible browser/API acceptance tests remain unverified. Local screenshots/network metadata are retained for review; they are not published as a raw HAR.
+
+These runs do not transfer the older campaign results to source `193c394`; they are distinct runs started against this source head. Existing CI on `193c394` is regression evidence only. The comparison against the integration branch still needs CI on the final updated PR head before integration.
