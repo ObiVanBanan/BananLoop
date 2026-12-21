@@ -119,7 +119,13 @@ def normalize_portfolio(payload: dict[str, Any]) -> HypothesisPortfolio:
                        and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}", candidate_id)
                        else f"invalid-{index}")
             try:
-                parsed = HypothesisCandidate.model_validate(raw)
+                # Strict Codex JSON schemas require nullable optional fields
+                # to be present; normalize the wire null to our empty-list
+                # in-memory default before contract validation.
+                normalized_raw = dict(raw) if isinstance(raw, dict) else raw
+                if isinstance(normalized_raw, dict) and normalized_raw.get("composite_steps") is None:
+                    normalized_raw["composite_steps"] = []
+                parsed = HypothesisCandidate.model_validate(normalized_raw)
                 safe_refs = []
                 for ref in parsed.evidence_refs:
                     if ref == "INSUFFICIENT_EVIDENCE" or re.fullmatch(r"exp:[1-9][0-9]{0,8}", ref) \
