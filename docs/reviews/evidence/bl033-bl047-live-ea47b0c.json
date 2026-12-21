@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "campaign_source_sha": "ea47b0c0a109a4e6346d6e1c58bbe75ff15c105c",
+  "mobile_error_fix_source_sha": "cdf4dae044c9ce3238ca446dcf20b555f861610f",
+  "workspace_baseline_sha": "c7d56198954a8f6d1cc0ddec540dce046263d478",
+  "supervised_success": {
+    "request_id": "ui-d4936f4012f9452391055d830529fadb",
+    "campaign_id": "c-2d3419c51ebb8a5217e289393a76dbbf",
+    "mode": "supervised",
+    "launcher_phase_sequence": ["PREPARING", "AWAITING_CONFIRMATION", "BOOTSTRAPPING_OR_RUNNING", "FINISHED"],
+    "launcher_exit_code": 0,
+    "terminal_status": "GOAL_MET",
+    "revision": 45,
+    "committed_events": 45,
+    "baseline_quality": 0.25,
+    "champion_quality": 1.0,
+    "accepted_experiments": 1,
+    "agent_calls": 2,
+    "evaluator_calls": 2,
+    "candidate_commit": "25cbc8ca4baae7f8277cdb60f1f5a6cf171bef16",
+    "candidate_changed_paths": ["src/answer.py"],
+    "candidate_full_evaluator": {
+      "status": "ok",
+      "quality": 1.0,
+      "case_count": 8
+    },
+    "evaluator_sha256_before_and_after": "54edf62595680d88ac2da02d646933e2ef60f2f2d1b345aab966389fcc95ef98",
+    "input_workspace_git_status": "clean",
+    "same_run_ui_api_parity": true,
+    "desktop_mission_control": true,
+    "mobile_390x844_mission_control": true,
+    "browser_console_errors": 0
+  },
+  "mobile_states": {
+    "empty_state": {
+      "status": "verified",
+      "width": 390,
+      "height": 844,
+      "api_authentication": "valid local test bearer token",
+      "campaign_count": 0
+    },
+    "authentication_error": {
+      "status": "verified",
+      "width": 390,
+      "height": 844,
+      "api_http_status": 401,
+      "incorrect_empty_state_suppressed": true
+    }
+  },
+  "reproducible_tests": {
+    "browser_playwright": "4 passed",
+    "studio_ui_vitest": "6 passed",
+    "studio_python": "8 passed",
+    "studio_frontend_build": "passed"
+  },
+  "disposition": {
+    "bl033": "PARTIALLY_ACCEPTED",
+    "bl033_pending": ["published reviewed browser trace tied to same-run refusal evidence"],
+    "bl047": "PARTIALLY_ACCEPTED",
+    "bl047_pending": ["broader reproducible browser/API coverage across actual campaign stages and interruption"],
+    "historical_unknown_campaigns": "preserved; not retried or reclassified"
+  },
+  "local_evidence_directory": "/tmp/bl033-047-ea47b0c/evidence"
+}
