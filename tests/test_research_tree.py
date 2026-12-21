@@ -1,4 +1,7 @@
 """Research tree behavior through the real v2 graph, worker queue and ledger."""
+import hashlib
+from types import SimpleNamespace
+
 import pytest
 
 pytestmark = pytest.mark.usefixtures("offline_lease_supervision")
@@ -135,6 +138,66 @@ def test_fork_and_child_evidence_survive_restart(tmp_path, monkeypatch):
         assert "baseline=1.0" in summary and "candidate=1.2" in summary and "candidate=0.8" in summary
         with pytest.raises(Exception, match="immutable"):
             graph.conn.execute("DELETE FROM research_parent_decisions")
+    finally:
+        queue.close()
+        graph.close()
+
+
+def test_completed_child_without_source_finding_is_rejected_end_to_end(tmp_path, monkeypatch):
+    runtime, graph, queue = _runtime(tmp_path, max_agent_calls=3, role_calls_per_instance=3)
+    calls = 0
+
+    def reply(public_input, **_pin):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            observation = "root observation"
+            digest = hashlib.sha256(observation.encode()).hexdigest()
+            return {
+                "hypotheses": [{
+                    "id": "child", "hypothesis": "Check a branch.", "rationale": "Need a child.",
+                    "next_experiment": "Run the child check.", "falsification_condition": "It fails.",
+                    "expected_evidence": "A child observation.",
+                }, {
+                    "id": "alternate", "hypothesis": "Check another branch.", "rationale": "Need a control.",
+                    "next_experiment": "Run the alternate check.", "falsification_condition": "It fails.",
+                    "expected_evidence": "An alternate observation.",
+                }],
+                "selected_hypothesis_id": "child", "artifact_text": {"root.txt": observation},
+                "research_findings": [{
+                    "claim_key": "mechanism:root", "statement": "Root source observation.",
+                    "stance": "SUPPORTS", "kind": "OBSERVATION", "confidence": 0.5,
+                    "evidence_refs": [f"artifact://sha256/{digest}"],
+                }],
+            }
+        return {"next_experiment": "Run the child check.", "artifact_text": {"child.txt": "child ran"}}
+
+    try:
+        runtime.run_one(node_id="explore", visible_paths=["README.md"],
+                        invoke=make_researcher_invoke(reply))
+        child_id = runtime.idea_tree().fork("explore", candidate_ids=("child",))[0]
+        child_run = runtime.run_one(node_id=child_id, visible_paths=["README.md"],
+                                    invoke=make_researcher_invoke(reply))
+        assert child_run["status"] == "EXPLORATION_COMPLETED"
+        assert runtime.idea_tree()._nodes()[0][child_id]["payload"].get("portfolio_candidate_id") == "child"
+        assert runtime.idea_tree()._nodes()[0][child_id]["payload"].get("parent_node_id") == "explore"
+        assert runtime.idea_tree()._nodes()[0][child_id]["status"] == "COMPLETED"
+        assert calls == 2
+        child_job_id = child_run["job_id"]
+        project = ResearchTree._projection
+
+        def omit_child_source(tree, job):
+            projection = project(tree, job)
+            if job["job_id"] == child_job_id:
+                return SimpleNamespace(evidence=[])
+            return projection
+
+        monkeypatch.setattr(ResearchTree, "_projection", omit_child_source)
+        with pytest.raises(ResearchTreeError, match="completed child has no verified source record"):
+            runtime.idea_tree().parent_decision("explore")
+        assert graph.conn.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='research_parent_decisions'"
+        ).fetchone()[0] == 0
     finally:
         queue.close()
         graph.close()
