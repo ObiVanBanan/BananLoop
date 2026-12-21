@@ -84,6 +84,8 @@ def test_fork_and_child_evidence_survive_restart(tmp_path, monkeypatch):
         conflict = runtime.idea_tree().parent_decision("explore")
         assert conflict["action"] == "INVESTIGATE_CONFLICT"
         assert {item["stance"] for item in conflict["evidence"]} == {"SUPPORTS", "REFUTES"}
+        assert conflict["evaluator_arbitration"]["status"] == "INSUFFICIENT_COMPARABLE_EVALUATORS"
+        assert conflict["evaluator_arbitration"]["claim_resolution"] == "NONE"
         assert decision["digest"] != conflict["digest"]
         assert graph.conn.execute("SELECT COUNT(*) FROM research_parent_decisions").fetchone()[0] == 2
         def verified(_self, node_id, child_id, receipt):
@@ -93,6 +95,7 @@ def test_fork_and_child_evidence_survive_restart(tmp_path, monkeypatch):
                     "decision": "PASS" if child_id == "child-pass" else "FAIL",
                     "metric_field": "quality", "direction": "MAXIMIZE", "baseline_metric": 1.0,
                     "candidate_metric": 1.2 if child_id == "child-pass" else 0.8,
+                    "protocol_digest": "protocol-1", "source_snapshot_id": "source-1",
                     "baseline_receipt_digest": "base-" + child_id,
                     "candidate_receipt_digest": "candidate-" + child_id,
                     "verifier_receipt_digest": receipt}
@@ -103,6 +106,12 @@ def test_fork_and_child_evidence_survive_restart(tmp_path, monkeypatch):
         conflict = tree.parent_decision("explore")
         assert conflict["action"] == "INVESTIGATE_CONFLICT"
         assert len(conflict["verified_dev_evaluations"]) == 2
+        arbitration = conflict["evaluator_arbitration"]
+        assert arbitration["status"] == "COMPARABLE"
+        winner = next(item["research_node_id"] for item in conflict["verified_dev_evaluations"]
+                      if item["optimization_campaign_id"] == "child-pass")
+        assert arbitration["winner_node_id"] == winner
+        assert arbitration["claim_resolution"] == "NONE"
         grandchildren = tree.fork(remaining, candidate_ids=("memory_followup", "independent_alternative"))
         graph.close()
         queue.close()
@@ -115,6 +124,8 @@ def test_fork_and_child_evidence_survive_restart(tmp_path, monkeypatch):
                         invoke=make_researcher_invoke(reply))
         summary = observed[-1]["role_context"]["dev_summary"]
         assert "INVESTIGATE_CONFLICT" in summary
+        assert "Public DEV evaluator arbitration: status=COMPARABLE" in summary
+        assert "claim_resolution=NONE" in summary
         for campaign in ("child-pass", "child-fail"):
             for detail in (campaign, "base-" + campaign, "candidate-" + campaign, "verifier-" + campaign):
                 assert detail in summary

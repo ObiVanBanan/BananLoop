@@ -356,6 +356,19 @@ class EvidenceOnlyAttemptAdapter:
                                     f"Parent research follow-up {decision['digest']}: "
                                     f"{decision['action']}; unverified evidence_ids={ids}. "
                                     "This is not an evaluator verdict or verified causal claim.")
+                                arbitration = decision.get("evaluator_arbitration")
+                                if arbitration is not None:
+                                    receipts = ",".join(
+                                        str(item.get("verifier_receipt_digest"))
+                                        for item in arbitration.get("evidence", ())
+                                        if item.get("verifier_receipt_digest")
+                                    ) or "none"
+                                    summaries.append(
+                                        f"Public DEV evaluator arbitration: status={arbitration['status']}, "
+                                        f"winner_branch={arbitration.get('winner_node_id') or 'none'}, "
+                                        f"claim_resolution={arbitration['claim_resolution']}, "
+                                        f"verifier_receipts={receipts}. "
+                                        "Measured result prioritization does not resolve a research claim.")
                                 for outcome in decision.get("verified_dev_evaluations", ()):
                                     source_node = nodes[outcome["research_node_id"]]
                                     source_job, source_result = tree._completed(source_node)

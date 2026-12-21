@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -676,6 +677,8 @@ class ResearchTree:
                 "status": "UNVERIFIED_RESEARCH_FOLLOWUP"}
         if verified:
             body["verified_dev_evaluations"] = verified
+        if action == "INVESTIGATE_CONFLICT":
+            body["evaluator_arbitration"] = self._arbitrate_conflict_evaluators(records, verified)
         encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         conn = self.graph.conn
@@ -701,6 +704,55 @@ class ResearchTree:
             conn.execute("RELEASE SAVEPOINT research_parent_decision")
             raise
         return {**body, "digest": digest}
+
+    @staticmethod
+    def _arbitrate_conflict_evaluators(
+        evidence: list[dict[str, Any]], evaluations: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Compare only matched, same-scope PUBLIC_DEV measurements; never settle claims."""
+        claims: dict[str, set[str]] = {}
+        for item in evidence:
+            claims.setdefault(item["claim_key"], set()).add(item["stance"])
+        contested_nodes = {
+            item["node_id"] for item in evidence
+            if {"SUPPORTS", "REFUTES"} <= claims[item["claim_key"]]
+        }
+        candidates = [item for item in evaluations
+                      if item.get("classification") == "PUBLIC_DEV"
+                      and item.get("research_node_id") in contested_nodes]
+        refs = [{"research_node_id": item.get("research_node_id"),
+                 "optimization_campaign_id": item.get("optimization_campaign_id"),
+                 "verifier_receipt_digest": item.get("verifier_receipt_digest"),
+                 "candidate_receipt_digest": item.get("candidate_receipt_digest"),
+                 "candidate_metric": item.get("candidate_metric"),
+                 "metric_field": item.get("metric_field"), "direction": item.get("direction"),
+                 "protocol_digest": item.get("protocol_digest"),
+                 "source_snapshot_id": item.get("source_snapshot_id")}
+                for item in candidates]
+        result: dict[str, Any] = {"schema": "research-evaluator-arbitration-v1",
+                                  "purpose": "PRIORITIZE_MEASURED_DEV_RESULT",
+                                  "claim_resolution": "NONE", "evidence": refs}
+        candidate_nodes = [item.get("research_node_id") for item in candidates]
+        if (len(candidates) < 2 or set(candidate_nodes) != contested_nodes
+                or len(candidate_nodes) != len(set(candidate_nodes))):
+            result.update(status="INSUFFICIENT_COMPARABLE_EVALUATORS", winner_node_id=None)
+            return result
+        scopes = {(item.get("protocol_digest"), item.get("source_snapshot_id"),
+                   item.get("metric_field"), item.get("direction")) for item in candidates}
+        metrics = [item.get("candidate_metric") for item in candidates]
+        if (len(scopes) != 1 or candidates[0].get("direction") not in {"MAXIMIZE", "MINIMIZE"}
+                or any(not isinstance(metric, (int, float)) or isinstance(metric, bool)
+                                    or not math.isfinite(metric) for metric in metrics)):
+            result.update(status="INCOMPARABLE_EVALUATORS", winner_node_id=None)
+            return result
+        direction = candidates[0]["direction"]
+        best = max(metrics) if direction == "MAXIMIZE" else min(metrics)
+        winners = [item["research_node_id"] for item in candidates if item["candidate_metric"] == best]
+        result.update(status="COMPARABLE" if len(winners) == 1 else "TIED",
+                      winner_node_id=winners[0] if len(winners) == 1 else None,
+                      metric_field=candidates[0]["metric_field"], direction=direction,
+                      compared_research_nodes=sorted(item["research_node_id"] for item in candidates))
+        return result
 
 
 def matches_digest(result: dict[str, Any]) -> str:

@@ -26,7 +26,12 @@ evidence IDs and artifact references; conflicting stances result in
 `INVESTIGATE_CONFLICT`. Its digest and status enter the next sibling's
 allowlisted DEV summary. Role-authored findings remain explicitly
 `UNVERIFIED_ROLE_FINDING`; evaluator results do not turn an interpretation into
-a verified causal claim.
+a verified causal claim. When every contested branch has one revalidated,
+scope-matched PUBLIC_DEV evaluator receipt, the decision also records which
+branch has the stronger measured metric (respecting direction). Missing or
+incomparable receipts are recorded as such; ties have no winner. This
+arbitration prioritizes a measured result for follow-up and never resolves the
+underlying research claim.
 
 For a child Optimization campaign, `bananloop graph record-evaluation` imports
 an existing independent integration receipt into the research campaign. The
