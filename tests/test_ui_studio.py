@@ -78,7 +78,40 @@ def test_launcher_idempotency_and_supervised_prepare(tmp_path,monkeypatch):
     assert "--prepare-only" not in calls[1][0]
     assert len(calls)==2
     calls[1][2].returncode=3
-    assert launcher.status(p["request_id"])["phase"]=="NEEDS_INPUT"
+    needs_input=launcher.status(p["request_id"])
+    assert needs_input["phase"]=="NEEDS_INPUT"
+    assert "real evaluator" in needs_input["note"]
+
+
+def test_failed_engine_launch_surfaces_exit_code_and_authoritative_campaign_location(tmp_path):
+    root=tmp_path/"studio";root.mkdir();(root/".bananloop-studio-owner").write_text("ok")
+    processes=[]
+    def spawn(argv,**kwargs):
+        p=FakeProcess();processes.append(p);return p
+    launcher=mod.StudioLauncher(root,process_factory=spawn)
+    receipt=launcher.launch(plan())
+    assert receipt["phase"]=="BOOTSTRAPPING_OR_RUNNING"
+    processes[0].returncode=2
+    failed=launcher.status(receipt["request_id"])
+    assert failed["phase"]=="FAILED"
+    assert failed["exit_code"]==2
+    assert "Engine exited with code 2" in failed["note"]
+    assert "Mission Control" in failed["note"]
+
+
+def test_active_campaign_refusal_never_dispatches_a_second_engine_process(tmp_path):
+    root=tmp_path/"studio";root.mkdir();(root/".bananloop-studio-owner").write_text("ok")
+    processes=[]
+    def spawn(argv,**kwargs):
+        p=FakeProcess();processes.append((argv,p));return p
+    launcher=mod.StudioLauncher(root,process_factory=spawn)
+    first=launcher.launch(plan())
+    second=plan();second["request_id"]="ui-test-second123"
+    with pytest.raises(mod.StudioError,match="another campaign bootstrap or execution is still active"):
+        launcher.launch(second)
+    assert len(processes)==1
+    assert first["request_id"]=="ui-test-12345678"
+    assert processes[0][1].returncode is None
 
 
 def test_chat_run_no_fallback(monkeypatch,tmp_path):

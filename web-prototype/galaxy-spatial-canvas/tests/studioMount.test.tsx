@@ -3,7 +3,7 @@ import React from 'react';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {Studio} from '../src/Studio';
-import {discussStudio} from '../src/api/client';
+import {discussStudio,launchStudio} from '../src/api/client';
 
 vi.mock('../src/api/client',()=>({
   discussStudio:vi.fn(),
@@ -12,11 +12,21 @@ vi.mock('../src/api/client',()=>({
   getStudioLaunch:vi.fn(),
 }));
 const mockDiscuss=vi.mocked(discussStudio);
+const mockLaunch=vi.mocked(launchStudio);
 let counter=0;
 
 beforeEach(()=>{
+  if(!window.localStorage){
+    const values=new Map<string,string>();
+    Object.defineProperty(window,'localStorage',{configurable:true,value:{
+      get length(){return values.size;},clear:()=>values.clear(),getItem:(key:string)=>values.get(key)??null,
+      key:(index:number)=>[...values.keys()][index]??null,removeItem:(key:string)=>values.delete(key),
+      setItem:(key:string,value:string)=>values.set(key,String(value)),
+    } as Storage});
+  }
   window.localStorage.clear();
   mockDiscuss.mockReset();
+  mockLaunch.mockReset();
   counter=0;
   if(!globalThis.crypto.randomUUID){
     Object.defineProperty(globalThis.crypto,'randomUUID',{configurable:true,value:()=>`chat-${++counter}-0000-0000-0000-000000000000`});
@@ -67,6 +77,26 @@ describe('Studio chat desktop runtime',()=>{
     expect(mockDiscuss).toHaveBeenCalledTimes(2);
     expect(mockDiscuss.mock.calls[1][1].message).toBe('Улучшим RAG-поиск');
     expect(document.querySelectorAll('.studio-transcript-turn.turn-user')).toHaveLength(1);
+  });
+
+  it('shows an engine failure reason and directs the operator to persisted campaign evidence',async()=>{
+    mockDiscuss.mockResolvedValue({reply:'План готов.',provider:'codex_cli',model_called:true,draft:{
+      goal:'Improve retrieval precision with a measured DEV evaluation',
+      budgets:{max_experiments:4,max_attempts:7,max_agent_calls:18,max_evaluator_calls:16,deadline_seconds:14400},
+      missing:[],ready_for_bootstrap:true,
+    }});
+    mockLaunch.mockResolvedValue({request_id:'ui-test-12345678',campaign_id:'c-123',phase:'FAILED',mode:'full_auto',exit_code:2,
+      note:'Engine exited with code 2; check Mission Control for the persisted campaign outcome.'});
+    render(<Studio token="" onBack={()=>{}} onOpenCampaign={()=>{}}/>);
+    fireEvent.change(screen.getByRole('textbox',{name:'Сообщение в чате'}),{target:{value:'Улучшим точность поиска'}});
+    fireEvent.click(screen.getByRole('button',{name:'Отправить'}));
+    await screen.findByText('План готов.');
+    fireEvent.click(screen.getByRole('button',{name:'Посмотреть план'}));
+    fireEvent.click(screen.getByRole('button',{name:'Начать исследование'}));
+    expect(await screen.findByText('Запуск завершился с ошибкой')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Подробнее'}));
+    expect(screen.getByText(/Engine exited with code 2/)).toBeTruthy();
+    expect(screen.getByRole('button',{name:'Открыть Mission Control'})).toBeTruthy();
   });
 });
 describe('Studio mobile navigation',()=>{

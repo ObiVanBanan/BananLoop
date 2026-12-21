@@ -28,6 +28,10 @@ class StudioUnavailable(RuntimeError):
     pass
 
 
+class StudioConflict(StudioError):
+    """A valid Studio request cannot start because another launch is active."""
+
+
 BUDGET_FIELDS: dict[str, tuple[int, int, int]] = {
     "max_experiments": (1, 100, 4),
     "max_attempts": (1, 200, 7),
@@ -209,9 +213,15 @@ class StudioLauncher:
             phase = "AWAITING_CONFIRMATION"
         else:
             phase = "FINISHED"
+        note = None
+        if phase == "NEEDS_INPUT":
+            note = "Engine bootstrap may require a real evaluator or additional project resources."
+        elif phase == "FAILED":
+            note = (f"Engine exited with code {code}; check Mission Control for the persisted "
+                    "campaign outcome.")
         return {"request_id": item["request_id"], "campaign_id": item["campaign_id"],
                 "phase": phase, "mode": item["plan"]["mode"], "exit_code": code,
-                "note": "Engine bootstrap may require a real evaluator or additional project resources." if phase == "NEEDS_INPUT" else None}
+                "note": note}
 
     def status(self, request_id: str) -> dict[str, Any]:
         if REQUEST_RE.fullmatch(request_id) is None:
@@ -244,7 +254,7 @@ class StudioLauncher:
                         raise StudioError("idempotency key reused with different plan")
                     return self._stage(active)
                 if active["process"].poll() is None:
-                    raise StudioError("another campaign bootstrap or execution is still active")
+                    raise StudioConflict("another campaign bootstrap or execution is still active")
             return self._execute(plan, prepare_only=plan["mode"] == "supervised")
 
     def _execute(self, plan: dict[str, Any], *, prepare_only: bool) -> dict[str, Any]:

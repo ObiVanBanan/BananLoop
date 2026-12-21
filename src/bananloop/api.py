@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from .application import CampaignApplication
 from .ui_read_models import campaign_ui_view, codex_connection_status
 from .ui_codex_login import CodexDeviceLogin, LoginUnavailable
-from .ui_studio import StudioLauncher, StudioError, StudioUnavailable, discuss_via_codex
+from .ui_studio import StudioConflict, StudioLauncher, StudioError, StudioUnavailable, discuss_via_codex
 from .contracts import PivotDecisionCommand, PivotProposal
 from .graph_store import GraphStoreError
 from .operator_snapshot import EventCursorError
@@ -419,6 +419,8 @@ def create_server(
                     else:
                         response = studio.launch(data, confirm=True)
                     self._json(HTTPStatus.OK, response)
+                except StudioConflict:
+                    self._json(HTTPStatus.CONFLICT, {"error": "campaign_already_running"})
                 except OverflowError:
                     self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request_too_large"})
                 except (StudioError, TypeError, ValueError):
