@@ -290,7 +290,7 @@ def _create_local_public_dev_evaluation(*, registry, queue, parent_entry, parent
         node_id="candidate", baseline_run_receipt_digest=baseline.receipt_digest,
         executor=executor, worker_id=f"integration-{label}",
     )
-    assert child_spec.benchmark_integration_tier == "dev" and integration_receipt.decision == "PASS"
+    assert child_spec.benchmark_integration_tier == "dev"
     return child_entry, child_graph, baseline, candidate_receipt, integration_receipt
 
 
@@ -431,7 +431,11 @@ def test_two_independent_public_dev_receipts_arbitrate_conflict_after_restart(tm
     children = []
     try:
         evaluations = {}
-        for branch, score in zip(branches, (0.8, 0.9)):
+        # One real durable evaluator receipt must record a measured regression,
+        # while the sibling records a measured improvement. This exercises the
+        # success+failure memory contract without promoting either result to a
+        # causal claim.
+        for branch, score in zip(branches, (0.5, 0.9)):
             source_job, source_result = sources[branch]
             child, child_graph, baseline, candidate, integration = _create_local_public_dev_evaluation(
                 registry=context["registry"], queue=context["queue"],
@@ -444,7 +448,7 @@ def test_two_independent_public_dev_receipts_arbitrate_conflict_after_restart(tm
             )
             children.append(child_graph)
             assert baseline.tier == candidate.tier == "dev"
-            assert integration.decision == "PASS"
+            assert integration.decision == ("FAIL" if score < 0.6 else "PASS")
             evaluations[branch] = (child.campaign_id, integration.receipt_digest)
 
         tree = runtime.idea_tree()
@@ -459,7 +463,8 @@ def test_two_independent_public_dev_receipts_arbitrate_conflict_after_restart(tm
         assert arbitration["status"] == "COMPARABLE"
         assert arbitration["winner_node_id"] == branches[1]
         assert arbitration["claim_resolution"] == "NONE"
-        assert {item["candidate_metric"] for item in arbitration["evidence"]} == {0.8, 0.9}
+        assert {item["candidate_metric"] for item in arbitration["evidence"]} == {0.5, 0.9}
+        assert {item["decision"] for item in before["verified_dev_evaluations"]} == {"PASS", "FAIL"}
         assert len({item["verifier_receipt_digest"] for item in arbitration["evidence"]}) == 2
 
         with pytest.raises(ResearchTreeError):
@@ -510,6 +515,9 @@ def test_two_independent_public_dev_receipts_arbitrate_conflict_after_restart(tm
             assert "winner_branch=" + branches[1] in summary
             assert all(receipt in summary for _, receipt in evaluations.values())
             assert "claim_resolution=NONE" in summary
+            assert "decision=PASS" in summary and "decision=FAIL" in summary
+            for record in before["evidence"]:
+                assert record["evidence_id"] in str(observed[0]["available_research_memory"])
         finally:
             queue.close()
             graph.close()
