@@ -121,7 +121,7 @@ Local verification on the source code included 5 focused Python regressions, 5 P
 
 Exact documentation head `8a42b0054c3aa69577ec43047ed689f66c9afb30` passed the full Linux/Windows tests matrix [50887067197](https://github.com/ObiVanBanan/BananLoop/actions/runs/50887067197), dashboard-browser [50887067175](https://github.com/ObiVanBanan/BananLoop/actions/runs/50887067175), and Studio UI Smoke [50887067213](https://github.com/ObiVanBanan/BananLoop/actions/runs/50887067213). Windows Python 3.12 passed. Keep the PR Draft because live Engine failure and full reproducible actual-stage/interruption cleanup evidence remain open.
 
-## Internal Engine test seam — working tree based on `d11d0d6`
+## Internal Engine test seam — code introduced at `03d93f3`, UI acceptance at `d17fc15`
 
 The Engine constructor accepts an optional `test_agent_factory`; it is dependency injection only and is not read from campaign input, HTTP JSON, or CLI arguments. `StudioLauncher` accepts an internal `test_engine_argv_factory`, and `create_server` has private launcher and evidence-reader hooks for the browser harness. The production API and CLI keep their configured Codex launch path. The controlled adapter supplies deterministic agent responses; Engine still owns action dispatch, durable action receipts, lifecycle events, and terminal state.
 
@@ -131,7 +131,7 @@ The tests attach Playwright traces under `test-results/` and use a harness-only 
 
 **Acceptance crosswalk:** these runs add reproducible same-request failure and actual Engine stage/terminal evidence for BL-033/047. They do not prove a real Codex provider failure, successful real-provider signed-in execution on this source SHA, a UI-driven stop gesture, or visual UI stage-by-stage parity; keep those claims open. The stage success and interruption are offline controlled-adapter E2E, distinct from historical live campaigns pinned to earlier source SHAs. Historical `UNKNOWN` records remain untouched.
 
-## Mission Control stop and visual stage parity · working tree after `03d93f3`
+## Mission Control stop and visual stage parity · `d17fc153c20bffe5158504c5b1c27c357f88574b`
 
 Mission Control now exposes “Остановить кампанию” while the Engine snapshot is `RUNNING`. The browser E2E launches the controlled Engine through Studio, opens Mission Control from the active Studio thread, compares its rendered status and stage label with the same campaign's API snapshot, clicks the UI stop button, observes the UI's `ACCEPTED` receipt and terminal `STOPPED` status, then replays the same idempotency key and confirms the durable `COMPLETED` receipt. The worker's evidence route also verifies the interrupted action and child-process cleanup. The successful stage scenario compares terminal status and stage label against the API snapshot after the committed `STAGE_ENTERED` event sequence.
 
