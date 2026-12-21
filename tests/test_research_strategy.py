@@ -5,6 +5,8 @@ exercise genuine receipts and must not be inferred from these score fixtures.
 """
 import pytest
 
+pytestmark = pytest.mark.usefixtures("offline_lease_supervision")
+
 from bananloop.graph_store import GraphRepository
 from bananloop.research_strategy import ResearchStrategy, _diagnose
 from bananloop.research_tree import ResearchTree, ResearchTreeError

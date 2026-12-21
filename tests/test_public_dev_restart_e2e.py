@@ -9,6 +9,8 @@ import zipfile
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("offline_lease_supervision")
+
 from bananloop.budget_ledger import BudgetLedger
 from bananloop.contracts import (
     AutonomyScopeV2, CapabilityPolicyV2, ExplorationCampaignSpecV2,

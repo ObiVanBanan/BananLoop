@@ -1,6 +1,8 @@
 """Research tree behavior through the real v2 graph, worker queue and ledger."""
 import pytest
 
+pytestmark = pytest.mark.usefixtures("offline_lease_supervision")
+
 from bananloop.graph_store import GraphRepository
 from bananloop.research_tree import ResearchTree, ResearchTreeError
 from bananloop.v2_research_runtime import V2ResearchRuntime
