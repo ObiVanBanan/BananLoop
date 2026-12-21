@@ -112,6 +112,8 @@ def _safe_json(value: Any) -> bytes:
 def create_server(
     repo: str, host: str = "127.0.0.1", port: int = 8765, *, token: str | None = None,
     poll_seconds: float = 0.5, studio_mode: bool = False,
+    _studio_launcher_factory: Any | None = None,
+    _studio_test_evidence_reader: Any | None = None,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only HTTP server for local clients and dashboards."""
     if not 0.05 <= poll_seconds <= 10:
@@ -120,7 +122,10 @@ def create_server(
         raise ValueError("API binds are restricted to loopback until TLS transport is configured")
 
     device_login = CodexDeviceLogin()
-    studio = StudioLauncher(repo) if studio_mode else None
+    # Private dependency-injection seam for the isolated browser acceptance
+    # harness. No HTTP field can select or configure this factory.
+    studio_factory = _studio_launcher_factory or StudioLauncher
+    studio = studio_factory(repo) if studio_mode else None
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "BananLoopAPI/0.2"
@@ -174,12 +179,17 @@ def create_server(
 
         def _json(self, status: int, payload: dict[str, Any]) -> None:
             body = _safe_json(payload)
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                # Polling clients can cancel a slow read when the next poll
+                # completes; a closed peer must not trigger a second response.
+                return
 
         def _body(self) -> dict[str, Any]:
             raw_length = self.headers.get("Content-Length")
@@ -241,6 +251,17 @@ def create_server(
                     "workspace_kind": "managed_local" if studio else None,
                     "planning_provider": "codex_cli" if studio else None,
                     "modes": ["full_auto", "supervised"] if studio else []})
+                return
+            if parsed.path == "/_test/studio/evidence" and _studio_test_evidence_reader is not None:
+                try:
+                    values = parse_qs(parsed.query, strict_parsing=True).get("request_id", [])
+                    if len(values) != 1 or re.fullmatch(r"[A-Za-z0-9_-]{8,100}", values[0]) is None:
+                        raise ValueError
+                    evidence = _studio_test_evidence_reader(values[0])
+                    self._json(HTTPStatus.OK if evidence is not None else HTTPStatus.NOT_FOUND,
+                               evidence or {"error": "test_evidence_unavailable"})
+                except (ValueError, TypeError):
+                    self._json(HTTPStatus.BAD_REQUEST, {"error": "invalid_test_request"})
                 return
             if parsed.path == "/v1/studio/launch/status":
                 if studio is None:

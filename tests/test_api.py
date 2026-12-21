@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -412,6 +413,54 @@ def test_studio_engine_failure_status_is_terminal_and_actionable(tmp_path, monke
         assert failed == {"request_id": request_id, "campaign_id": launched["campaign_id"],
                           "phase": "FAILED", "mode": "full_auto", "exit_code": 2,
                           "note": "Engine exited with code 2; check Mission Control for the persisted campaign outcome."}
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()
+
+
+def test_studio_test_launcher_factory_is_internal_and_used_for_real_api_launch(tmp_path):
+    root = tmp_path / "studio"
+    root.mkdir()
+    (root / ".bananloop-studio-owner").write_text("managed\n")
+    processes = []
+
+    class Process:
+        def poll(self):
+            return None
+
+    class TestLauncher(StudioLauncher):
+        def __init__(self, repo):
+            def spawn(argv, **kwargs):
+                process = Process()
+                processes.append((argv, kwargs, process))
+                return process
+            super().__init__(repo, process_factory=spawn,
+                             test_engine_argv_factory=lambda _repo, _plan, _prepare:
+                             [sys.executable, "-m", "bananloop.cli", "start"])
+
+    server = create_server(str(root), port=0, token=TOKEN, studio_mode=True,
+                           _studio_launcher_factory=TestLauncher)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    body = {"goal": "Improve retrieval precision with a measured DEV evaluation",
+            "mode": "full_auto", "budgets": default_budget(),
+            "request_id": "test-seam-launch-123456"}
+    try:
+        response = _request(f"{base}/v1/studio/launch", method="POST", body=body,
+                            origin=base, csrf="1")
+        receipt = json.loads(response.read())
+        response.close()
+        assert receipt["phase"] == "BOOTSTRAPPING_OR_RUNNING"
+        assert len(processes) == 1
+        assert processes[0][0][:4] == [sys.executable, "-m", "bananloop.cli", "start"]
+        assert "--max-experiments" in processes[0][0]
+        status = json.loads(_request(
+            f"{base}/v1/studio/launch/status?request_id={body['request_id']}"
+        ).read())
+        assert status["request_id"] == body["request_id"]
+        assert status["campaign_id"] == receipt["campaign_id"]
     finally:
         server.shutdown()
         thread.join(timeout=3)

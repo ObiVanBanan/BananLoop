@@ -16,7 +16,7 @@ module.exports = defineConfig({
       url: "http://127.0.0.1:8765/",
       reuseExistingServer: false,
       timeout: 30000,
-      env: { PYTHONPATH: "src" },
+      env: { PYTHONPATH: "src", BANANLOOP_STUDIO_ENGINE_E2E: "1" },
     },
     {
       command: "npm --prefix web-prototype/galaxy-spatial-canvas run dev",

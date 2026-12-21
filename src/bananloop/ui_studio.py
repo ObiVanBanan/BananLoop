@@ -194,11 +194,17 @@ def _campaign_id(request_id: str) -> str:
 class StudioLauncher:
     """One bounded, local operator-launch owner for this API server."""
 
-    def __init__(self, repo: str | Path, *, process_factory: Any = subprocess.Popen) -> None:
+    def __init__(self, repo: str | Path, *, process_factory: Any = subprocess.Popen,
+                 test_engine_argv_factory: Any | None = None) -> None:
         self.repo = Path(repo).resolve()
         self._lock = threading.RLock()
         self._active: dict[str, Any] | None = None
         self._spawn = process_factory
+        # Deliberately available only through Python dependency injection. The
+        # HTTP API and CLI never accept a command or adapter from the browser.
+        # Acceptance harnesses use this to launch the real Engine CLI with a
+        # deterministic command adapter in an isolated workspace.
+        self._test_engine_argv_factory = test_engine_argv_factory
 
     def _stage(self, item: dict[str, Any]) -> dict[str, Any]:
         child = item["process"]
@@ -263,8 +269,14 @@ class StudioLauncher:
         logs = self.repo / ".bananloop-studio"
         logs.mkdir(exist_ok=True)
         request_id = plan["request_id"]
-        argv = [sys.executable, "-m", "bananloop.cli", "start", "--repo", str(self.repo),
-                "--goal", plan["goal"], "--request-id", request_id, "--agent", "codex"]
+        if self._test_engine_argv_factory is None:
+            argv = [sys.executable, "-m", "bananloop.cli", "start", "--repo", str(self.repo),
+                    "--goal", plan["goal"], "--request-id", request_id, "--agent", "codex"]
+        else:
+            argv = self._test_engine_argv_factory(self.repo, plan, prepare_only)
+            if (not isinstance(argv, list) or not argv or
+                    not all(isinstance(item, str) and item for item in argv)):
+                raise StudioUnavailable("invalid internal Studio test command")
         for field, value in plan["budgets"].items():
             argv.extend(["--" + field.replace("_", "-"), str(value)])
         if prepare_only:
