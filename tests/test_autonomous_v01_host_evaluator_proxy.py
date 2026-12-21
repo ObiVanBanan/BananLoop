@@ -350,6 +350,7 @@ def test_host_proxy_records_safe_worker_error_and_retains_unknown_scratch(
     error_record = {
         "schema": "bananloop-autonomous-v01-host-public-dev-worker-error-v1",
         "status": "ERROR", "error_class": "ValueError",
+        "failure_code": "PUBLIC_DEV_CONTAINER_START_TIMEOUT",
         "cleanup_status": worker_cleanup,
     }
     command = [sys.executable, "-c",
@@ -363,15 +364,24 @@ def test_host_proxy_records_safe_worker_error_and_retains_unknown_scratch(
     proxy.start()
     response = _run_wrapper(proxy, repo, runtime["dev_command"])
     assert response.returncode != 0
+    # Once the trusted worker has failed, later retries must fail closed
+    # immediately instead of waiting until the arm deadline for an absent worker.
+    started = time.monotonic()
+    retry = _run_wrapper(proxy, repo, runtime["dev_command"])
+    assert time.monotonic() - started < 2
+    assert retry.returncode != 0
+    assert json.loads(retry.stdout)["error"] == "PINNED_PUBLIC_DEV_PROXY_FAILED"
     summary = proxy.close()
     assert summary["status"] == "UNKNOWN"
     assert summary["failure"] == expected_failure
     assert summary["worker_error_class"] == "ValueError"
+    assert summary["worker_failure_code"] == "PUBLIC_DEV_CONTAINER_START_TIMEOUT"
     assert summary["worker_cleanup_status"] == worker_cleanup
     receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[-1])
     assert receipt["status"] == "ERROR"
     assert receipt["proxy_failure"] == expected_failure
     assert receipt["worker_error_class"] == "ValueError"
+    assert receipt["worker_failure_code"] == "PUBLIC_DEV_CONTAINER_START_TIMEOUT"
     assert receipt["worker_cleanup_status"] == worker_cleanup
     scratch = proxy.scratch
     manager = proxy._scratch

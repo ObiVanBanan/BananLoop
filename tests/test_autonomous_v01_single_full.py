@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -319,6 +320,50 @@ def test_exploration_rechecks_public_fixture_digest_before_provider_dispatch(tmp
         )
     assert not dispatched
 
+    # A bad interpreter is a local no-dispatch preflight failure: preserve the
+    # single-use claim for a correctly prepared future run.
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    monkeypatch.setattr(runner, "_read_pinned_tracked_instruction",
+                        lambda *args, **kwargs: "Public DEV instruction")
+    bad_python = tmp_path / "python-without-runtime-dependencies"
+    bad_python.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    bad_python.chmod(0o700)
+    exploration_root = tmp_path / "python-preflight-rejected"
+    with pytest.raises(single_full.SingleFullAdmissionError, match="preflight.*before claim"):
+        single_full.run_single_full_exploration(
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            expected_manifest_sha256=manifest["manifest_sha256"],
+            candidate_checkout=checkout, runtime_root=runtime_root,
+            task_id=task["task_id"], candidate_source_sha=sha,
+            state_root=tmp_path / "unused-state", exploration_root=exploration_root,
+            model="gpt-6-luna", python_binary=str(bad_python), deadline=ArmDeadline.start(600),
+        )
+    assert not (exploration_root / "exploration-dispatch-claim.json").exists()
+    assert not (exploration_root / "python-preflight.json").exists()
+
+
+def test_exploration_python_preflight_imports_pinned_checkout_without_resolving_venv(tmp_path, monkeypatch):
+    checkout = tmp_path / "checkout"
+    package = checkout / "src" / "bananloop"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("\n", encoding="utf-8")
+    (package / "cli.py").write_text("PINNED_CLI = True\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(checkout / "src"))
+
+    evidence = single_full._preflight_exploration_python(sys.executable, checkout)
+
+    assert evidence["executable"] == sys.executable
+    assert evidence["pydantic"]
+    assert evidence["cli"] == str((package / "cli.py").resolve())
+
+    # Resolving the current venv shim loses site-packages and must fail closed.
+    # When sys.executable is already the base interpreter, use a missing binary
+    # to retain this assertion across platforms and CI installations.
+    wrong_python = str(Path(sys.executable).resolve())
+    if wrong_python != sys.executable:
+        with pytest.raises(single_full.SingleFullAdmissionError, match="preflight"):
+            single_full._preflight_exploration_python(wrong_python, checkout)
+
 
 def test_exploration_claim_is_durable_and_denies_retry_after_unknown_dispatch(tmp_path, monkeypatch):
     import base64
@@ -367,6 +412,10 @@ def test_exploration_claim_is_durable_and_denies_retry_after_unknown_dispatch(tm
         raise subprocess.TimeoutExpired(command, timeout=600)
 
     monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", unknown_dispatch)
+    monkeypatch.setattr(single_full, "_preflight_exploration_python",
+                        lambda binary, checkout: {
+                            "executable": binary, "pydantic": "test", "cli": str(checkout / "src/bananloop/cli.py"),
+                        })
     exploration_root = tmp_path / "exploration"
     state_root = tmp_path / "state"
     arguments = dict(
@@ -384,6 +433,10 @@ def test_exploration_claim_is_durable_and_denies_retry_after_unknown_dispatch(tm
     assert json.loads(claim.read_text(encoding="utf-8"))["state"] == (
         "CONSUMED_BEFORE_PROVIDER_DISPATCH_NO_REPLAY"
     )
+    claim_json = json.loads(claim.read_text(encoding="utf-8"))
+    assert claim_json["python_preflight_sha256"] == hashlib.sha256(
+        (exploration_root / "python-preflight.json").read_bytes()
+    ).hexdigest()
     assert len(dispatched) == 1
 
     # Simulate lost non-authority artifacts after an ambiguous result. The

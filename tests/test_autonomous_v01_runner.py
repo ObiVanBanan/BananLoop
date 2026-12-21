@@ -843,6 +843,18 @@ def test_codex_jsonl_marks_malformed_tail_as_unknown(tmp_path):
     assert usage["usage"] is None
 
 
+def test_codex_jsonl_marks_failed_or_unclosed_turn_usage_unknown(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text("\n".join([
+        json.dumps({"type": "turn.started"}),
+        json.dumps({"type": "item.completed", "item": {"type": "tool_call"}}),
+        json.dumps({"type": "error", "message": "provider usage limit reached"}),
+        json.dumps({"type": "turn.failed", "error": {"message": "provider usage limit reached"}}),
+    ]) + "\n", encoding="utf-8")
+    usage = parse_codex_jsonl_usage(path)
+    assert usage == {"model_turns_observed": 0, "usage": None, "usage_unknown": True}
+
+
 def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
         tmp_path, monkeypatch, offline_artifact_inventory):
     initial = tmp_path / "initial"
@@ -862,6 +874,7 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
         "#!/usr/bin/env python3\n"
         "import json,os,sys,time\n"
         "prompt=sys.stdin.read()\n"
+        "if os.environ.get('ARE_TEST_CODEX_ARGS'): open(os.environ['ARE_TEST_CODEX_ARGS'],'w').write(json.dumps(sys.argv[1:]))\n"
         "os.makedirs('benchmarks/fake',exist_ok=True)\n"
         "open('benchmarks/fake/solution.py','w').write('final candidate')\n"
         "if 'sleep past deadline' in prompt: time.sleep(30)\n"
@@ -869,6 +882,8 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
         encoding="utf-8")
     fake_codex.chmod(0o755)
     _dispatch_fake_executables_through_python(monkeypatch, fake_codex)
+    args_log = tmp_path / "codex-args.json"
+    monkeypatch.setenv("ARE_TEST_CODEX_ARGS", str(args_log))
     backend = CodexDirectBackend(
         codex_binary=str(fake_codex), model="fake-model", reasoning="high",
         task_instruction=instruction, dev_command=["python", "fake_dev.py"],
@@ -889,6 +904,9 @@ def test_codex_direct_backend_uses_fake_cli_and_enforces_deadline(
     completed = backend.run("arm-fake", task, complete_root,
                             time.time() + 10, usage)
     assert completed["status"] == "COMPLETED"
+    codex_args = json.loads(args_log.read_text(encoding="utf-8"))
+    assert "--approve-for-me" in codex_args
+    assert "--sandbox" not in codex_args
     assert completed["model_turns_observed"] == 1
     assert completed["usage"] == {"input_tokens": 7, "output_tokens": 3}
     assert completed["codex_log_limits"]["output_truncated"] is False

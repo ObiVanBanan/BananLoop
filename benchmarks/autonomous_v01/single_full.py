@@ -178,6 +178,46 @@ def _exploration_stage_seconds(deadline_budget: int, remaining_seconds: float) -
     return seconds
 
 
+def _preflight_exploration_python(python_binary: str, candidate_checkout: Path) -> dict[str, str]:
+    """Prove the selected interpreter can import the pinned checkout before claiming dispatch.
+
+    Calling ``Path.resolve()`` on a venv's ``bin/python`` symlink drops the
+    venv context on POSIX.  Probe the exact argv spelling supplied by the
+    operator, and require the imported CLI to come from this clean checkout.
+    This is an offline child process; it must run before the durable one-use
+    exploration claim is created.
+    """
+    if not isinstance(python_binary, str) or not python_binary.strip():
+        raise SingleFullAdmissionError("Full exploration Python executable is missing")
+    probe = (
+        "import json, pathlib, pydantic, bananloop.cli; "
+        "expected=(pathlib.Path.cwd()/'src/bananloop/cli.py').resolve(strict=True); "
+        "observed=pathlib.Path(bananloop.cli.__file__).resolve(strict=True); "
+        "assert observed == expected, f'CLI source is outside pinned checkout: {observed}'; "
+        "print(json.dumps({'pydantic':pydantic.__version__,'cli':str(observed)}))"
+    )
+    try:
+        result = subprocess.run(
+            [python_binary, "-c", probe], cwd=Path(candidate_checkout),
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        evidence = json.loads(result.stdout.strip()) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+        raise SingleFullAdmissionError(
+            "Full exploration Python preflight failed before claim creation"
+        ) from exc
+    expected_cli = (Path(candidate_checkout) / "src/bananloop/cli.py").resolve(strict=False)
+    if (result.returncode != 0 or not isinstance(evidence, dict)
+            or evidence.get("cli") != str(expected_cli)
+            or not isinstance(evidence.get("pydantic"), str) or not evidence["pydantic"]):
+        detail = (result.stderr or result.stdout or "interpreter returned no import evidence").strip()
+        raise SingleFullAdmissionError(
+            f"Full exploration Python preflight rejected interpreter before claim creation: {detail[:500]}"
+        )
+    return {"executable": python_binary, "pydantic": evidence["pydantic"],
+            "cli": evidence["cli"]}
+
+
 def create_single_full_preflight(*, manifest_path: Path,
                                  expected_manifest_sha256: str,
                                  candidate_checkout: Path,
@@ -281,6 +321,8 @@ def create_single_full_preflight(*, manifest_path: Path,
                      "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m", "--entrypoint", "python",
                      image, "-c", "print('bananloop-single-full-sandbox-smoke')"]
     smoke_status = "BLOCKED"
+    cleanup_status = "NOT_REQUIRED"
+    cleanup_errors: list[str] = []
     try:
         smoke = subprocess.run(smoke_command, capture_output=True, text=True,
                                timeout=45, check=False)
@@ -291,16 +333,53 @@ def create_single_full_preflight(*, manifest_path: Path,
             blockers.append("public DEV image failed the constrained Docker sandbox smoke")
     except subprocess.TimeoutExpired:
         blockers.append("public DEV image sandbox smoke timed out")
-        subprocess.run([docker_binary, "rm", "-f", smoke_name], capture_output=True,
-                       text=True, timeout=10, check=False)
+        cleanup_status = "REQUESTED"
+        try:
+            cleanup = subprocess.run([docker_binary, "rm", "-f", smoke_name],
+                                     capture_output=True, text=True, timeout=10, check=False)
+            if cleanup.returncode != 0:
+                cleanup_errors.append("Docker removal returned a nonzero status")
+        except (OSError, subprocess.TimeoutExpired):
+            # A timed-out client does not prove that the daemon ignored its
+            # removal request. Always inspect the exact generated container
+            # name below and preserve the uncertainty in the preflight receipt.
+            cleanup_errors.append("Docker removal request did not return before its deadline")
     except OSError:
         blockers.append("Docker sandbox smoke could not start")
-    remaining = subprocess.run([docker_binary, "inspect", smoke_name], capture_output=True,
-                               text=True, timeout=10, check=False)
-    if remaining.returncode == 0:
-        blockers.append("sandbox smoke left a named Docker container behind")
-        subprocess.run([docker_binary, "rm", "-f", smoke_name], capture_output=True,
-                       text=True, timeout=10, check=False)
+    try:
+        remaining = subprocess.run([docker_binary, "inspect", smoke_name], capture_output=True,
+                                   text=True, timeout=10, check=False)
+        absent = (remaining.returncode != 0 and
+                  ("no such object" in remaining.stderr.lower()
+                   or "no such container" in remaining.stderr.lower()))
+        if remaining.returncode == 0:
+            blockers.append("sandbox smoke left a named Docker container behind")
+            cleanup_status = "REQUESTED"
+            try:
+                cleanup = subprocess.run([docker_binary, "rm", "-f", smoke_name],
+                                         capture_output=True, text=True, timeout=10, check=False)
+                if cleanup.returncode != 0:
+                    cleanup_errors.append("Docker removal returned a nonzero status")
+            except (OSError, subprocess.TimeoutExpired):
+                cleanup_errors.append("Docker removal request did not return before its deadline")
+            try:
+                verified = subprocess.run([docker_binary, "inspect", smoke_name],
+                                          capture_output=True, text=True, timeout=10, check=False)
+                absent = (verified.returncode != 0 and
+                          ("no such object" in verified.stderr.lower()
+                           or "no such container" in verified.stderr.lower()))
+                if verified.returncode == 0:
+                    cleanup_errors.append("named sandbox container remains after removal")
+            except (OSError, subprocess.TimeoutExpired):
+                cleanup_errors.append("Docker removal verification did not return before its deadline")
+        elif not absent:
+            cleanup_errors.append("Docker inspect could not prove the sandbox container absent")
+        cleanup_status = "CLEAN" if absent else "UNKNOWN"
+    except (OSError, subprocess.TimeoutExpired):
+        cleanup_status = "UNKNOWN"
+        cleanup_errors.append("Docker container inventory did not return before its deadline")
+    if cleanup_status == "UNKNOWN":
+        blockers.append("sandbox container cleanup could not be verified")
     generated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     report = {
         "schema": "bananloop-autonomous-v01-preflight-v1",
@@ -315,6 +394,11 @@ def create_single_full_preflight(*, manifest_path: Path,
         "runtime_descriptor_sha256": sha256_file(descriptor_path),
         "public_dev_image_id": observed_image_id,
         "sandbox_smoke": smoke_status,
+        "sandbox_container_cleanup": {
+            "status": cleanup_status,
+            "container_name": smoke_name,
+            "errors": cleanup_errors,
+        },
         "codex_auth_status": "Logged in using ChatGPT",
         "codex_version": codex_version,
         "harbor_version": harbor_version,
@@ -481,13 +565,33 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
     )
     goal = _exploration_goal_guidance(goal, task_id)
     state_root, exploration_root = Path(state_root), Path(exploration_root)
+    claim = exploration_root / "exploration-dispatch-claim.json"
+    if claim.exists() or claim.is_symlink():
+        raise SingleFullAdmissionError("single Full exploration claim already consumed; retry denied")
+    # Validate the exact interpreter spelling and pinned source import before
+    # writing the consumed-before-dispatch claim. A broken venv is a preflight
+    # rejection, not an ambiguous live attempt.
+    python_preflight = _preflight_exploration_python(python_binary, checkout)
+    python_preflight_path = exploration_root / "python-preflight.json"
+    _write_json(python_preflight_path, {
+        "schema": "bananloop-single-full-python-preflight-v1",
+        "status": "READY_NO_DISPATCH",
+        "python_binary": python_preflight["executable"],
+        "pydantic_version": python_preflight["pydantic"],
+        "pinned_cli_path": python_preflight["cli"],
+        "candidate_source_sha": candidate_source_sha,
+        "manifest_sha256": digest,
+        "model_calls_started": False,
+        "evaluator_calls_started": False,
+    }, create_new=True)
+    python_preflight_sha256 = sha256_file(python_preflight_path)
     if state_root.exists() or state_root.is_symlink():
         raise SingleFullAdmissionError("single Full protocol state root already exists; replay denied")
     exploration_root.mkdir(parents=True, exist_ok=True)
-    claim = exploration_root / "exploration-dispatch-claim.json"
     claim_payload = {
         "schema": "bananloop-single-full-exploration-claim-v1",
         "manifest_sha256": digest, "task_id": task_id,
+        "python_preflight_sha256": python_preflight_sha256,
         "deadline_epoch": deadline.epoch, "state": "CONSUMED_BEFORE_PROVIDER_DISPATCH_NO_REPLAY",
     }
     _consume_once(claim, claim_payload)

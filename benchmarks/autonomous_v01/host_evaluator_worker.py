@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -120,6 +121,10 @@ def main() -> int:
         error = {"schema": WORKER_ERROR_SCHEMA, "status": "ERROR",
                  "error_class": type(exc).__name__,
                  "cleanup_status": getattr(exc, _CLEANUP_STATUS_ATTR, "NOT_REQUIRED")}
+        failure_code = getattr(exc, "failure_code", None)
+        if (isinstance(failure_code, str)
+                and re.fullmatch(r"PUBLIC_DEV_[A-Z0-9_]{1,72}", failure_code)):
+            error["failure_code"] = failure_code
         sys.stdout.write(json.dumps(error, sort_keys=True, separators=(",", ":")) + "\n")
         return 2
 

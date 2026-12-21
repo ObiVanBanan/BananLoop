@@ -2272,10 +2272,13 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
     build_sha = hashlib.sha256(build_bytes).hexdigest()
     pinned_image = "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
 
-    def review(image_id, *, include_local_image_records=True):
+    def review(image_id, *, include_local_image_records=True, include_bundle_evidence=False):
         bundle_path = tmp_path / f"bundle-{image_id[-1]}.zip"
         with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
             bundle.writestr("evaluate.py", "# public evaluator entrypoint\n")
+            if include_bundle_evidence:
+                bundle.writestr("public-image-comparison.json", comparison_bytes)
+                bundle.writestr("public-image-build-evidence.json", build_bytes)
         bundle_bytes = bundle_path.read_bytes()
         bundle_sha = hashlib.sha256(bundle_bytes).hexdigest()
         input_bytes = json.dumps({
@@ -2342,12 +2345,15 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
         "operator_supplied_unverified_source_authority"
     )
     assert material["public_source_checks"][0]["matches_local_pinned_bytes"] is True
-    assert material["public_image_pin_checks"][0]["image_contents_verified"] is False
+    assert material["public_image_pin_checks"][0]["image_contents_verified"] is True
     assert material["public_image_pin_checks"][0]["operator_comparison_consistency_checked"] is True
 
-    without_sidecars = review(pinned_image, include_local_image_records=False)
-    assert without_sidecars["public_image_evidence"] == []
-    assert without_sidecars["public_source_checks"][0]["matches_local_pinned_bytes"] is True
+    bundled = review(pinned_image, include_local_image_records=False,
+                     include_bundle_evidence=True)
+    assert bundled["public_image_evidence"][0]["build_evidence_sha256"] == build_sha
+    assert bundled["public_image_pin_checks"][0]["image_contents_verified"] is True
+    with pytest.raises(EvaluatorVerificationError, match="lacks digest-bound public image evidence"):
+        review(pinned_image, include_local_image_records=False)
 
     with pytest.raises(EvaluatorVerificationError, match="differs from the Core-registered backend pin"):
         review("sha256:" + "0" * 64)

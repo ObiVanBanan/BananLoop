@@ -5,8 +5,51 @@ import argparse
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
+
+
+class PublicDevScoringError(RuntimeError):
+    """A pinned public evaluator returned a non-graded result."""
+
+    def __init__(self, message: str, *, failure_code: str | None = None):
+        self.failure_code = failure_code
+        super().__init__(message)
+
+
+def _require_graded(raw: Any, *, task_id: str,
+                    required_fields: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Reject evaluator failure records before task adapters index score keys."""
+    if not isinstance(raw, dict) or raw.get("status") != "GRADED":
+        # Public adapters use fixed machine-readable failure codes. Do not
+        # include arbitrary evaluator output or paths in the exception text.
+        failure = raw.get("failure") if isinstance(raw, dict) else None
+        if (isinstance(failure, str) and failure.startswith("PUBLIC_DEV_")
+                and failure.replace("_", "").isalnum()):
+            raise PublicDevScoringError(
+                f"pinned public DEV evaluation failed: {failure}", failure_code=failure,
+            )
+        raise PublicDevScoringError(
+            f"pinned public DEV evaluation failed for {task_id}",
+            failure_code="PUBLIC_DEV_FAILURE_UNCLASSIFIED",
+        )
+    if any(field not in raw for field in required_fields):
+        raise PublicDevScoringError(
+            f"pinned public DEV aggregate is incomplete for {task_id}",
+            failure_code="PUBLIC_DEV_AGGREGATE_INCOMPLETE",
+        )
+    return raw
+
+
+def _require_carps_panel_budget(timeout_seconds: int) -> None:
+    from .public_carps_dev import MIN_PANEL_TIMEOUT_SECONDS
+
+    if timeout_seconds < MIN_PANEL_TIMEOUT_SECONDS:
+        raise PublicDevScoringError(
+            f"CARPS public DEV needs at least {MIN_PANEL_TIMEOUT_SECONDS} seconds for its panel",
+            failure_code="PUBLIC_DEV_PANEL_BUDGET_TOO_SMALL",
+        )
 
 
 def score(*, task_id: str, candidate_path: Path, source_task: Path,
@@ -57,11 +100,13 @@ def score(*, task_id: str, candidate_path: Path, source_task: Path,
         result = {"dev_score": raw["dev_score"], "dev_cells": raw["dev_cells"]}
     elif task_id == "carps-star-discrepancy-subset-select":
         from .public_carps_dev import evaluate_carps_public_dev
-        raw = evaluate_carps_public_dev(
+        _require_carps_panel_budget(timeout_seconds)
+        raw = _require_graded(evaluate_carps_public_dev(
             candidate, public_task_root=source_task, image=image,
             expected_image_id=image_id, total_timeout_seconds=min(300, timeout_seconds),
             docker_binary=docker_binary,
-        )
+        ), task_id=task_id,
+            required_fields=("mean_exact_linf_star_discrepancy", "panel_count"))
         result = {"dev_score": -float(raw["mean_exact_linf_star_discrepancy"]),
                   "dev_cells": raw["panel_count"]}
     elif task_id == "cpu-decoder-graph-executor":
@@ -164,8 +209,13 @@ def main() -> int:
                        image_id=args.image_id, timeout_seconds=args.timeout_seconds,
                        docker_binary=args.docker_binary)
     except Exception as exc:
-        print(json.dumps({"status": "FAILED", "task_id": args.task_id,
-                          "failure_type": type(exc).__name__}, sort_keys=True))
+        failure_code = getattr(exc, "failure_code", None)
+        response = {"status": "FAILED", "task_id": args.task_id,
+                    "failure_type": type(exc).__name__}
+        if (isinstance(failure_code, str)
+                and re.fullmatch(r"PUBLIC_DEV_[A-Z0-9_]{1,72}", failure_code)):
+            response["failure"] = failure_code
+        print(json.dumps(response, sort_keys=True))
         return 2
     print(json.dumps(result, sort_keys=True, allow_nan=False))
     return 0

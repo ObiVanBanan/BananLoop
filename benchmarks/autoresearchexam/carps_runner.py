@@ -28,6 +28,7 @@ from .public_carps_dev import (
     EXAMPLE_CLOUD_SHA256,
     EXAMPLES_MANIFEST_SHA256,
     INSTRUCTION_SHA256,
+    MIN_PANEL_TIMEOUT_SECONDS,
     TASK_ID,
     TASK_TOML_SHA256,
     TASK_VERSION,
@@ -64,6 +65,8 @@ _BACKEND_FILES = (
     "task-instruction.md",
     "task-README.md",
     "examples-manifest.json",
+    "public-image-comparison.json",
+    "public-image-build-evidence.json",
     *(f"examples/{name}" for name in EXAMPLE_CLOUD_SHA256),
 )
 _RUNTIME_SOURCES = {
@@ -99,8 +102,10 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
     ):
         if (isinstance(total_dev_timeout_seconds, bool)
                 or not isinstance(total_dev_timeout_seconds, int)
-                or not 1 <= total_dev_timeout_seconds <= 300):
-            raise ValueError("CARPS public DEV panel timeout must be from 1 to 300 seconds")
+                or not MIN_PANEL_TIMEOUT_SECONDS <= total_dev_timeout_seconds <= 300):
+            raise ValueError(
+                f"CARPS public DEV panel timeout must be from {MIN_PANEL_TIMEOUT_SECONDS} to 300 seconds"
+            )
         self._active_public_task_root = active_public_task_root
         self.total_dev_timeout_seconds = total_dev_timeout_seconds
         super().__init__(
@@ -219,6 +224,14 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                 instruction = archive.read("task-instruction.md")
                 task_readme = archive.read("task-README.md")
                 examples_manifest = archive.read("examples-manifest.json")
+                image_comparison = archive.read("public-image-comparison.json")
+                image_build_evidence = archive.read("public-image-build-evidence.json")
+                image_comparison_value = json.loads(image_comparison)
+                if (image_comparison_value.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
+                        or image_comparison_value.get("build_evidence_sha256")
+                        != hashlib.sha256(image_build_evidence).hexdigest()
+                        or image_comparison_value.get("pinned_image", {}).get("id") != self.dev_image_id):
+                    raise ValueError
                 contract_bytes = archive.read("public-mcp-contract.json")
                 cloud_digests = {
                     name.removeprefix("examples/"): hashlib.sha256(archive.read(name)).hexdigest()
@@ -261,6 +274,8 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                     "validation_metric_semantics": VALIDATION_METRIC_SEMANTICS,
                     "public_dev_image": self.dev_image,
                     "public_dev_image_id": self.dev_image_id,
+                    "public_image_comparison_sha256": hashlib.sha256(image_comparison).hexdigest(),
+                    "public_image_build_evidence_sha256": hashlib.sha256(image_build_evidence).hexdigest(),
                     "public_dev_example_count": 8,
                     "per_select_time_budget_seconds": 10,
                     "per_select_process_wall_cap_seconds": 15,

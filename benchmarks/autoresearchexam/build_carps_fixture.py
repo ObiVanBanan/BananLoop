@@ -128,6 +128,20 @@ def build_fixture(
     for archive_name, relative_path in _PUBLIC_TASK_FILES.items():
         raw = _read_public_file(source_task / relative_path, root=source_task, limit=_MAX_FILE_BYTES)
         task_files[archive_name] = raw
+    image_evidence_root = repo / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    image_comparison = _read_public_file(
+        image_evidence_root / "carps-public-image-comparison.json",
+        root=repo, limit=128_000,
+    )
+    image_build_evidence = _read_public_file(
+        image_evidence_root / "carps-public-image-rebuild-evidence.json",
+        root=repo, limit=128_000,
+    )
+    image_comparison_value = json.loads(image_comparison)
+    if (image_comparison_value.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
+            or image_comparison_value.get("build_evidence_sha256") != _digest(image_build_evidence)
+            or image_comparison_value.get("pinned_image", {}).get("id") != public_dev_image_id):
+        raise ValueError("CARPS public image evidence does not bind the selected image pin")
     task_toml = task_files["task.toml"]
     instruction = task_files["task-instruction.md"]
     readme = task_files["task-README.md"]
@@ -205,6 +219,8 @@ def build_fixture(
         "validation_result_field": "validation_score",
         "public_dev_image": public_dev_image,
         "public_dev_image_id": public_dev_image_id,
+        "public_image_comparison_sha256": _digest(image_comparison),
+        "public_image_build_evidence_sha256": _digest(image_build_evidence),
         "public_dev_example_count": 8,
         "per_select_time_budget_seconds": 10,
         "per_select_process_wall_cap_seconds": 15,
@@ -225,6 +241,8 @@ def build_fixture(
     files: dict[str, bytes] = {
         **runtime,
         "public-mcp-contract.json": contract_raw,
+        "public-image-comparison.json": image_comparison,
+        "public-image-build-evidence.json": image_build_evidence,
         "task.toml": task_toml,
         "task-instruction.md": instruction,
         "task-README.md": readme,

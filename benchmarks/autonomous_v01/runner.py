@@ -1194,6 +1194,7 @@ def archive_series_results(*, manifest: dict[str, Any], run_records: list[dict[s
 def parse_codex_jsonl_usage(path: Path) -> dict[str, Any]:
     """Summarize observed Codex JSONL turn and token events; malformed tail is unknown."""
     turns = 0
+    started_turns = 0
     input_tokens = output_tokens = 0
     unknown = False
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -1205,7 +1206,14 @@ def parse_codex_jsonl_usage(path: Path) -> dict[str, Any]:
         if not isinstance(event, dict):
             unknown = True
             continue
-        if event.get("type") == "turn.completed":
+        event_type = event.get("type")
+        if event_type == "turn.started":
+            started_turns += 1
+        elif event_type in {"error", "turn.failed"}:
+            # A failed/incomplete provider turn may have incurred usage even
+            # when Codex emitted no terminal token-usage receipt.
+            unknown = True
+        elif event_type == "turn.completed":
             turns += 1
             usage = event.get("usage") or event.get("token_usage")
             if isinstance(usage, dict):
@@ -1220,6 +1228,8 @@ def parse_codex_jsonl_usage(path: Path) -> dict[str, Any]:
                         unknown = True
             else:
                 unknown = True
+    if started_turns > turns:
+        unknown = True
     return {"model_turns_observed": turns, "usage": None if unknown else {
         "input_tokens": input_tokens, "output_tokens": output_tokens},
         "usage_unknown": unknown}
@@ -1233,7 +1243,8 @@ class CodexDirectBackend:
                  initial_repo: Path, base_sha: str,
                  runtime_root: Path | None = None,
                  host_evaluator_scorer: Callable[[bytes, int], Mapping[str, Any]] | None = None,
-                 host_evaluator_binding: Mapping[str, str] | None = None):
+                 host_evaluator_binding: Mapping[str, str] | None = None,
+                 workspace_root: Path | None = None):
         self.codex_binary = codex_binary
         self.model = model
         self.reasoning = reasoning
@@ -1244,6 +1255,7 @@ class CodexDirectBackend:
         self.runtime_root = runtime_root.expanduser().resolve(strict=True) if runtime_root else None
         self.host_evaluator_scorer = host_evaluator_scorer
         self.host_evaluator_binding = dict(host_evaluator_binding or {})
+        self.workspace_root = Path(workspace_root) if workspace_root is not None else None
 
     def run(self, arm_id: str, task: dict[str, Any], arm_root: Path,
             deadline_epoch: float, usage: UsageLedger) -> dict[str, Any]:
@@ -1254,7 +1266,7 @@ class CodexDirectBackend:
         # Keep mutable worktrees beside, not inside, the immutable result root:
         # archive_series_results intentionally refuses .git metadata. Only the
         # final task artifacts and logs belong in the arm archive.
-        workspace_root = arm_root.parent / ".workspaces"
+        workspace_root = self.workspace_root or arm_root.parent / ".workspaces"
         repo = workspace_root / arm_id
 
         def terminal(status: str, *, model_turns_observed: int = 0,
@@ -1374,7 +1386,9 @@ class CodexDirectBackend:
             if host_evaluator is not None:
                 host_evaluator.close()
             return terminal("TIMED_OUT_BEFORE_START")
-        command = [self.codex_binary, "exec", "--json", "--sandbox", "workspace-write",
+        # Current Codex CLI makes --approve-for-me select its workspace-write
+        # sandbox and rejects an explicit --sandbox when both are supplied.
+        command = [self.codex_binary, "exec", "--json", "--approve-for-me",
                    "--model", self.model, "-c", f"model_reasoning_effort={self.reasoning}",
                    "-C", str(repo), "--output-last-message",
                    str(arm_root / "codex-last-message.txt"), "-"]

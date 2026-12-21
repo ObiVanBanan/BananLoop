@@ -50,6 +50,11 @@ _IMAGE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$")
 _MAX_CANDIDATE_BYTES = 1_000_000
 _MAX_STDOUT_BYTES = 256_000
 _MAX_PANEL_COUNT = 8
+_PER_CLOUD_WALL_CAP_SECONDS = 15
+_PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS = 30
+MIN_PANEL_TIMEOUT_SECONDS = (
+    _MAX_PANEL_COUNT * _PER_CLOUD_WALL_CAP_SECONDS + _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS
+)
 _CANDIDATE_PATH = "select_subset.py"
 _PANEL = (
     ("cloud_00.npy", 2436, 30),
@@ -69,6 +74,18 @@ class PublicCARPSEvaluatorError(RuntimeError):
 
 class PublicCARPSCandidateTimeout(PublicCARPSEvaluatorError):
     """A candidate exceeded the fixed per-cloud wall-time cap."""
+
+
+class PublicCARPSContainerStartTimeout(PublicCARPSEvaluatorError):
+    """Docker created a container but did not start its pinned process in time."""
+
+
+class PublicCARPSCleanupUnknown(PublicCARPSEvaluatorError):
+    """The evaluator could not prove that the private container/client stopped."""
+
+    def __init__(self, message: str, *, cause_code: str = "UNCLASSIFIED"):
+        self.cause_code = cause_code
+        super().__init__(message)
 
 
 _CONTAINER_RUNNER = r'''import importlib.util, json, math, sys, time
@@ -364,32 +381,110 @@ def _run_bounded_docker(
             return output.decode("utf-8")
         except UnicodeDecodeError:
             raise PublicCARPSEvaluatorError("candidate result was not UTF-8") from None
-    except BaseException:
-        _stop_container(docker_binary, container_name)
+    except BaseException as exc:
+        container_state = _read_container_state(docker_binary, container_name)
+        container_cleanup_error: PublicCARPSCleanupUnknown | None = None
         try:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=2)
-        except OSError:
-            pass
+            container_absent = _stop_container(docker_binary, container_name)
+        except PublicCARPSCleanupUnknown as cleanup_error:
+            container_absent = False
+            container_cleanup_error = cleanup_error
+        process_group_absent = _stop_docker_client_group(process)
+        if not container_absent:
+            assert container_cleanup_error is not None
+            raise container_cleanup_error from None
+        if not process_group_absent:
+            raise PublicCARPSCleanupUnknown(
+                "public CARPS Docker client process group could not be reaped",
+                cause_code="DOCKER_CLIENT_PROCESS_GROUP",
+            ) from None
+        if isinstance(exc, PublicCARPSCandidateTimeout) and container_state == "CREATED_NOT_STARTED":
+            raise PublicCARPSContainerStartTimeout(
+                "public CARPS container did not start before its evaluator deadline"
+            ) from None
         raise
     finally:
         process.stdout.close()
 
 
-def _stop_container(docker_binary: str, container_name: str) -> None:
-    for args in (("kill", container_name), ("rm", "-f", container_name)):
-        try:
-            subprocess.run(
-                [docker_binary, *args], stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=5, check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            continue
+def _read_container_state(docker_binary: str, container_name: str) -> str:
+    try:
+        inspected = subprocess.run(
+            [docker_binary, "inspect", "--format", "{{.State.Status}}|{{.State.StartedAt}}",
+             container_name], capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "UNKNOWN"
+    if inspected.returncode != 0:
+        return "ABSENT"
+    status, _, started_at = inspected.stdout.strip().partition("|")
+    if status == "created" and started_at.startswith("0001-"):
+        return "CREATED_NOT_STARTED"
+    if status in {"running", "exited"} and started_at and not started_at.startswith("0001-"):
+        return "STARTED"
+    return "UNKNOWN"
+
+
+def _stop_container(docker_binary: str, container_name: str) -> bool:
+    """Force-remove and verify absence of the named public DEV container."""
+    try:
+        subprocess.run(
+            [docker_binary, "rm", "-f", container_name], stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=10, check=False,
+        )
+        inspected = subprocess.run(
+            [docker_binary, "ps", "-aq", "--filter", f"name=^/{container_name}$"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise PublicCARPSCleanupUnknown(
+            "public CARPS container absence could not be verified",
+            cause_code="DOCKER_ABSENCE_VERIFY_FAILED",
+        ) from None
+    if inspected.returncode != 0:
+        raise PublicCARPSCleanupUnknown(
+            "public CARPS container absence could not be verified",
+            cause_code="DOCKER_ABSENCE_VERIFY_FAILED",
+        )
+    if inspected.stdout.strip():
+        raise PublicCARPSCleanupUnknown(
+            "public CARPS container remains after cleanup",
+            cause_code="CONTAINER_REMAINS",
+        )
+    return True
+
+
+def _stop_docker_client_group(process: subprocess.Popen[bytes]) -> bool:
+    """Stop and verify the private Docker CLI process group after a timeout."""
+    import signal
+
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    try:
+        process.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        return False
+    try:
+        os.killpg(process.pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def evaluate_carps_public_dev(
@@ -423,8 +518,10 @@ def evaluate_carps_public_dev(
     if not isinstance(expected_image_id, str) or not _IMAGE_ID_RE.fullmatch(expected_image_id):
         raise ValueError("expected_image_id must be a pinned Docker SHA-256 image ID")
     if (isinstance(total_timeout_seconds, bool) or not isinstance(total_timeout_seconds, int)
-            or not 1 <= total_timeout_seconds <= 300):
-        raise ValueError("total_timeout_seconds must be from 1 to 300")
+            or not MIN_PANEL_TIMEOUT_SECONDS <= total_timeout_seconds <= 300):
+        raise ValueError(
+            f"total_timeout_seconds must be from {MIN_PANEL_TIMEOUT_SECONDS} to 300"
+        )
     if not isinstance(docker_binary, str) or not docker_binary or docker_binary.startswith("-"):
         raise ValueError("docker_binary is malformed")
 
@@ -450,7 +547,7 @@ def evaluate_carps_public_dev(
             remaining = total_timeout_seconds - (time.monotonic() - started)
             if remaining <= 0.25:
                 return {"status": "FAILED", "failure": "PUBLIC_DEV_TOTAL_TIMEOUT"}
-            call_cap = min(15, max(1, int(remaining)))
+            call_cap = min(_PER_CLOUD_WALL_CAP_SECONDS, max(1, int(remaining)))
             indices = _run_one_cloud(
                 candidate=candidate, cloud_bytes=cloud_bytes, filename=filename,
                 image=image,
@@ -461,6 +558,10 @@ def evaluate_carps_public_dev(
             if not math.isfinite(metric):
                 return {"status": "FAILED", "failure": "PUBLIC_DEV_INVALID_METRIC"}
             metrics.append(metric)
+    except PublicCARPSCleanupUnknown as exc:
+        return {"status": "FAILED", "failure": f"PUBLIC_DEV_CLEANUP_UNKNOWN_{exc.cause_code}"}
+    except PublicCARPSContainerStartTimeout:
+        return {"status": "FAILED", "failure": "PUBLIC_DEV_CONTAINER_START_TIMEOUT"}
     except PublicCARPSCandidateTimeout:
         return {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT"}
     except PublicCARPSEvaluatorError:

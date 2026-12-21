@@ -30,6 +30,7 @@ WORKER_ERROR_SCHEMA = "bananloop-autonomous-v01-host-public-dev-worker-error-v1"
 MAX_CANDIDATE_BYTES = 2 * 1024 * 1024
 MAX_REQUEST_BYTES = 4096
 MAX_RESPONSE_BYTES = 16 * 1024
+FATAL_RESPONSE_NAME = "_proxy-failed.json"
 HOST_EVALUATOR_CLEANUP_GRACE_SECONDS = 60
 _REQUEST_ID = re.compile(r"^[0-9a-f]{32}$")
 
@@ -145,6 +146,7 @@ class HostEvaluatorProxy:
         self._worker: threading.Thread | None = None
         self._error: str | None = None
         self._worker_error_class: str | None = None
+        self._worker_failure_code: str | None = None
         self._worker_cleanup_status: str | None = None
         self._lock = threading.Lock()
         self._evaluation_count = 0
@@ -208,6 +210,7 @@ class HostEvaluatorProxy:
                     "last_candidate_sha256": self._last_candidate_sha,
                     "receipt_path": str(self.host_log), "failure": self._error,
                     "worker_error_class": self._worker_error_class,
+                    "worker_failure_code": self._worker_failure_code,
                     "worker_cleanup_status": self._worker_cleanup_status,
                     "cleanup_status": "RETAINED" if retained else "UNKNOWN",
                     "scratch_retained": str(self.scratch) if retained else None}
@@ -232,6 +235,7 @@ class HostEvaluatorProxy:
                 "receipt_path": str(self.host_log),
                 "failure": self._error,
                 "worker_error_class": self._worker_error_class,
+                "worker_failure_code": self._worker_failure_code,
                 "worker_cleanup_status": self._worker_cleanup_status,
                 "cleanup_status": "CLEAN" if cleaned else "UNKNOWN",
                 **({"scratch_retained": str(self.scratch)} if not cleaned else {})}
@@ -268,10 +272,34 @@ class HostEvaluatorProxy:
                         break
                     self._handle_request(request_name)
                     if self._error:
+                        self._write_failure_marker()
                         self._stop.set()
                         break
         except BaseException as exc:
             self._error = f"HOST_EVALUATOR_PROXY_{type(exc).__name__}"
+            self._write_failure_marker()
+
+    def _write_failure_marker(self) -> None:
+        """Wake queued and future wrappers immediately after scorer failure."""
+        if self._response_fd is None:
+            return
+        data = (json.dumps({"status": "ERROR", "error": "PINNED_PUBLIC_DEV_PROXY_FAILED"},
+                           sort_keys=True, separators=(",", ":")) + "\n").encode()
+        try:
+            fd = os.open(FATAL_RESPONSE_NAME, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                         | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=self._response_fd)
+        except FileExistsError:
+            return
+        except OSError:
+            self._error = self._error or "HOST_EVALUATOR_FAILURE_MARKER_WRITE_FAILED"
+            return
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except OSError:
+            self._error = self._error or "HOST_EVALUATOR_FAILURE_MARKER_WRITE_FAILED"
 
     def _handle_request(self, name: str) -> None:
         job_id = name[:-5] if name.endswith(".json") else ""
@@ -366,6 +394,7 @@ class HostEvaluatorProxy:
                                   "error_class": type(exc).__name__,
                                   "proxy_failure": self._error,
                                   "worker_error_class": self._worker_error_class,
+                                  "worker_failure_code": self._worker_failure_code,
                                   "worker_cleanup_status": self._worker_cleanup_status,
                                   "completed_at_epoch": time.time()})
         finally:
@@ -430,8 +459,12 @@ class HostEvaluatorProxy:
                     and result.get("status") == "ERROR"
                     and isinstance(result.get("error_class"), str)
                     and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,80}", result["error_class"])
+                    and (result.get("failure_code") is None
+                         or isinstance(result.get("failure_code"), str)
+                         and re.fullmatch(r"PUBLIC_DEV_[A-Z0-9_]{1,72}", result["failure_code"]))
                     and result.get("cleanup_status") in {"CLEAN", "UNKNOWN", "NOT_REQUIRED"}):
                 self._worker_error_class = result["error_class"]
+                self._worker_failure_code = result.get("failure_code")
                 self._worker_cleanup_status = result["cleanup_status"]
                 self._error = ("HOST_EVALUATOR_WORKER_FAILED_CLEANUP_UNKNOWN"
                                if result["cleanup_status"] == "UNKNOWN"
@@ -523,7 +556,19 @@ with os.fdopen(fd, "w") as stream:
 os.replace(temporary, request)
 deadline = min(time.monotonic() + timeout, time.monotonic() + max(0.0, CFG["deadline_epoch"] - time.time()))
 response_path = response_dir / (rid + ".json")
+failure_path = response_dir / "_proxy-failed.json"
 while time.monotonic() < deadline:
+    if failure_path.is_symlink():
+        print(json.dumps({"status":"ERROR","error":"PINNED_PUBLIC_DEV_PROXY_FAILED"}))
+        raise SystemExit(1)
+    try:
+        if failure_path.is_file() and failure_path.stat().st_size <= 16384:
+            result = json.loads(failure_path.read_text(encoding="utf-8"))
+            if isinstance(result, dict):
+                print(json.dumps({"status":"ERROR","error":"PINNED_PUBLIC_DEV_PROXY_FAILED"}))
+                raise SystemExit(1)
+    except (OSError, ValueError, json.JSONDecodeError):
+        pass
     if response_path.is_symlink():
         break
     try:

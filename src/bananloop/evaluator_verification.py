@@ -1516,6 +1516,7 @@ def _build_protocol_review_material(
     binary_assets: list[dict[str, int | str]] = []
     data_assets: list[dict[str, int | str]] = []
     bundle_inventory: list[dict[str, int | str]] = []
+    bundle_review_assets: dict[str, bytes] = {}
     embedded_manifests: list[dict[str, Any]] = []
     source_chars = 0
     manifest_bundle = protocol.execution_backend_id in _ARE_JSON_REVIEW_BACKENDS
@@ -1535,6 +1536,8 @@ def _build_protocol_review_material(
             if any(part.lower() in _PROTECTED_AUDIT_PATHS for part in PurePosixPath(relative).parts):
                 raise EvaluatorVerificationError("evaluator audit bundle contains protected material paths")
             raw = path.read_bytes()
+            if relative in {"public-image-comparison.json", "public-image-build-evidence.json"}:
+                bundle_review_assets[relative] = raw
             bundle_inventory.append({
                 "path": relative,
                 "size_bytes": len(raw),
@@ -1903,15 +1906,39 @@ def _build_protocol_review_material(
             )
         if len(comparison_refs) > 1:
             raise EvaluatorVerificationError("public image rebuild comparison is ambiguous")
+        image_evidence_in_bundle = False
+        if protocol.execution_backend_id == "autoresearchexam-carps-public-v1":
+            embedded_comparison = bundle_review_assets.get("public-image-comparison.json")
+            embedded_build = bundle_review_assets.get("public-image-build-evidence.json")
+            if embedded_comparison is None or embedded_build is None:
+                if comparison_refs:
+                    embedded_comparison = embedded_build = None
+                else:
+                    raise EvaluatorVerificationError("CARPS evaluator bundle lacks digest-bound public image evidence")
+            if embedded_comparison is not None and embedded_build is not None:
+                embedded_digest = hashlib.sha256(embedded_comparison).hexdigest()
+                embedded_value = json.loads(embedded_comparison)
+                embedded_build_digest = hashlib.sha256(embedded_build).hexdigest()
+                if embedded_value.get("build_evidence_sha256") != embedded_build_digest:
+                    raise EvaluatorVerificationError("CARPS bundle image comparison does not bind its build evidence")
+                if comparison_refs and comparison_refs[0][0] != embedded_digest:
+                    raise EvaluatorVerificationError("CARPS bundle and proposal image comparison differ")
+                if comparison_refs and comparison_refs[0][2].get("build_evidence_sha256") != embedded_build_digest:
+                    raise EvaluatorVerificationError("CARPS bundle and proposal image build evidence differ")
+                if not comparison_refs:
+                    comparison_refs.append((embedded_digest, embedded_comparison, embedded_value))
+                    image_evidence_in_bundle = True
         if comparison_refs:
             comparison_digest, comparison_raw, comparison = comparison_refs[0]
             build_digest = comparison.get("build_evidence_sha256")
             if (not isinstance(build_digest, str) or not _SHA256.fullmatch(build_digest)
-                    or f"artifact://sha256/{build_digest}" not in proposal_refs):
+                    or (not image_evidence_in_bundle
+                        and f"artifact://sha256/{build_digest}" not in proposal_refs)):
                 raise EvaluatorVerificationError("public image build evidence is not bound to the proposal")
-            build_raw = _read_published_blob(
-                published_artifact_root, build_digest, allowed_artifact_digests,
-            )
+            build_raw = (bundle_review_assets["public-image-build-evidence.json"]
+                         if image_evidence_in_bundle else _read_published_blob(
+                             published_artifact_root, build_digest, allowed_artifact_digests,
+                         ))
             revision = expected_revision or (
                 operator_attestation.get("scope", {}).get("task_source_revision")
                 if operator_attestation is not None else None
@@ -1927,6 +1954,8 @@ def _build_protocol_review_material(
                 expected_pinned_image_id=pinned_scope["image_id"],
             ))
             public_image_pin_check["operator_comparison_consistency_checked"] = True
+            if protocol.execution_backend_id == "autoresearchexam-carps-public-v1":
+                public_image_pin_check["image_contents_verified"] = True
     inventory_paths = {item["path"] for item in bundle_inventory}
     newton_inventory = None
     if protocol.execution_backend_id == "autoresearchexam-sketched-newton-public-v1":
