@@ -1,0 +1,134 @@
+{
+  "registry_id": "rpdi13-integrated-roles",
+  "version": 1,
+  "roles": [
+    {
+      "role_id": "integration_verifier",
+      "adapter": "codex",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "model_version": "siwc-responses-v1",
+      "prompt_digest": "e30f9669db3f2c2174c2d29e711179b1a9eaea1fd42bac42399d578d2de67d97",
+      "capability_policy": {
+        "policy_version": 1,
+        "tools": [],
+        "read_paths": [],
+        "write_paths": [],
+        "backend": "ISOLATED",
+        "network_access": false
+      },
+      "context_fields": [
+        "campaign_goal",
+        "public_task"
+      ],
+      "priority": 1,
+      "min_instances": 0,
+      "max_instances": 1,
+      "calls_per_instance": 3,
+      "tokens_per_instance": 6000
+    },
+    {
+      "role_id": "optimizer",
+      "adapter": "codex",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "model_version": "siwc-responses-v1",
+      "prompt_digest": "598fdcd55231265fd1d26a4aef0e3fd1f0e5c5779bb8badf084f2d44fc37f62f",
+      "capability_policy": {
+        "policy_version": 1,
+        "tools": [
+          "commit_candidate",
+          "read_file",
+          "write_file"
+        ],
+        "read_paths": [
+          "src/**"
+        ],
+        "write_paths": [
+          "src/**"
+        ],
+        "backend": "LOCAL",
+        "network_access": false
+      },
+      "context_fields": [
+        "campaign_goal",
+        "constraints",
+        "dev_summary",
+        "evidence_refs",
+        "node_id",
+        "node_phase",
+        "public_task"
+      ],
+      "priority": 1,
+      "min_instances": 0,
+      "max_instances": 1,
+      "calls_per_instance": 3,
+      "tokens_per_instance": 6000
+    },
+    {
+      "role_id": "independent_verifier",
+      "adapter": "codex",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "model_version": "rpdi13-test-pin",
+      "prompt_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "capability_policy": {
+        "policy_version": 1,
+        "tools": [],
+        "read_paths": [],
+        "write_paths": [],
+        "backend": "ISOLATED",
+        "network_access": false
+      },
+      "context_fields": [
+        "campaign_goal",
+        "public_task"
+      ],
+      "priority": 2,
+      "min_instances": 0,
+      "max_instances": 1,
+      "calls_per_instance": 3,
+      "tokens_per_instance": 100
+    },
+    {
+      "role_id": "researcher",
+      "adapter": "codex",
+      "provider": "openai",
+      "model": "gpt-6-luna",
+      "model_version": "test-pin-v1",
+      "prompt_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "capability_policy": {
+        "policy_version": 1,
+        "tools": [
+          "commit_candidate",
+          "list_files",
+          "read_file",
+          "write_artifact"
+        ],
+        "read_paths": [
+          "README.md",
+          "src/optimizer/model/ranker.py"
+        ],
+        "write_paths": [
+          "**"
+        ],
+        "backend": "LOCAL",
+        "network_access": false
+      },
+      "context_fields": [
+        "budget_remaining",
+        "campaign_goal",
+        "dev_summary",
+        "evidence_refs",
+        "node_id",
+        "node_phase",
+        "public_task"
+      ],
+      "priority": 100,
+      "min_instances": 0,
+      "max_instances": 1,
+      "calls_per_instance": 3,
+      "tokens_per_instance": 200
+    }
+  ]
+}

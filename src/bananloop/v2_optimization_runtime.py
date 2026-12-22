@@ -352,6 +352,66 @@ def _candidate_iteration_limit_reached(limit: int | None, iteration: int) -> boo
     return limit is not None and iteration >= limit
 
 
+def _validate_decision_trace_coverage(nodes: list[dict[str, Any]],
+                                      trace: list[dict[str, Any]]) -> None:
+    """Require one report row for every durable candidate decision."""
+    expected = {
+        item.get("node_id") for item in nodes
+        if isinstance(item.get("candidate_snapshot_id"), str)
+    }
+    actual = [item.get("node_id") for item in trace]
+    if (None in expected or len(actual) != len(set(actual)) or set(actual) != expected):
+        raise V2OptimizationError("decision trace does not cover every durable candidate exactly once")
+
+
+def _validate_decision_trace_references(
+    trace: list[dict[str, Any]], *, campaign_id: str, conn: sqlite3.Connection,
+) -> None:
+    """Resolve every reference on an AVAILABLE research decision trace row."""
+    for item in trace:
+        if item.get("trace_status") != "AVAILABLE":
+            continue
+        research_decision = item.get("research_decision")
+        if not isinstance(research_decision, dict) or research_decision.get("status") != "AVAILABLE":
+            raise V2OptimizationError("available decision trace has no resolved research decision")
+        research_refs = {
+            ref for alternative in research_decision.get("alternatives", ())
+            for ref in alternative.get("resolved_evidence_refs", ())
+        }
+        portfolio_digest = research_decision.get("portfolio_sha256")
+        if isinstance(portfolio_digest, str):
+            research_refs.add("artifact://sha256/" + portfolio_digest)
+        receipt_refs = {
+            "evaluator://receipt/" + row["receipt_digest"]
+            for row in item.get("evaluation_receipts", ())
+        }
+        for ref in item.get("evidence_refs", ()):
+            if not isinstance(ref, str):
+                raise V2OptimizationError("decision trace contains a malformed evidence reference")
+            if ref.startswith("artifact://sha256/"):
+                resolved = ref in research_refs
+            elif ref.startswith("evaluator://receipt/"):
+                resolved = ref in receipt_refs and conn.execute(
+                    "SELECT 1 FROM evaluator_run_receipts WHERE campaign_id=? AND receipt_digest=?",
+                    (campaign_id, ref.rsplit("/", 1)[-1]),
+                ).fetchone() is not None
+            elif ref.startswith("integration://receipt/"):
+                table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='evaluator_integration_receipts'",
+                ).fetchone()
+                resolved = bool(table and conn.execute(
+                    "SELECT 1 FROM evaluator_integration_receipts "
+                    "WHERE campaign_id=? AND receipt_digest=? AND candidate_snapshot_id=?",
+                    (campaign_id, ref.rsplit("/", 1)[-1], item.get("candidate_snapshot_id")),
+                ).fetchone())
+            else:
+                resolved = False
+            if not resolved:
+                raise V2OptimizationError(
+                    "decision trace contains an unresolved evidence reference: " + ref
+                )
+
+
 def _safe_path(value: str) -> str:
     if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
         raise V2OptimizationError("candidate paths must be nonempty POSIX relative paths")
@@ -1041,7 +1101,11 @@ class V2OptimizationCandidateAdapter:
             "source_snapshot_id": result["source_snapshot_id"],
             "candidate_snapshot_id": candidate_id,
             "hypothesis_id": result["hypothesis_id"],
+            "hypothesis": parent["payload"].get("hypothesis"),
             "candidate_rationale": result["rationale"],
+            "changed_paths": result["changed_paths"],
+            "evidence_refs": list(parent["payload"].get("evidence_refs", ())),
+            "research_source": parent["payload"].get("research_source"),
             "parent_node_id": node_id,
             "candidate_limitations": result["limitations"],
             "candidate_iteration": 1 + sum(
@@ -1415,6 +1479,7 @@ class V2OptimizationRuntime:
                             "hypothesis_id": task_payload["hypothesis_id"],
                             "hypothesis": task_payload["hypothesis"],
                             "evidence_refs": [evidence_ref],
+                            "research_source": candidate_payload.get("research_source"),
                             "dev_summary": dev_summary,
                             "owner_approved_task": False,
                             "candidate_iteration": next_iteration,
@@ -2035,13 +2100,22 @@ class V2OptimizationRuntime:
         snapshot = self.graph.scheduling_snapshot()
         nodes = []
         for node in snapshot["nodes"]:
-            transition = node["payload"].get("last_phase_transition", {})
+            payload = node["payload"]
+            transition = payload.get("last_phase_transition", {})
             nodes.append({
                 "node_id": node["node_id"], "phase": node["phase"],
                 "status": node["status"],
-                "candidate_snapshot_id": node["payload"].get("candidate_snapshot_id"),
+                "candidate_snapshot_id": payload.get("candidate_snapshot_id"),
+                "source_snapshot_id": payload.get("source_snapshot_id"),
+                "hypothesis_id": payload.get("hypothesis_id"),
+                "hypothesis": payload.get("hypothesis"),
+                "rationale": payload.get("candidate_rationale"),
+                "changed_paths": list(payload.get("changed_paths", ())),
+                "candidate_iteration": payload.get("candidate_iteration"),
+                "research_source": payload.get("research_source"),
                 "guard": transition.get("guard"),
-                "evidence_refs": list(transition.get("evidence_refs", ())),
+                "evidence_refs": list(dict.fromkeys((*payload.get("evidence_refs", ()),
+                                                     *transition.get("evidence_refs", ())))),
             })
         spec = self.graph.campaign_spec()
         from .champion_promotion import ChampionPromotionError, ChampionPromotionService
@@ -2069,10 +2143,18 @@ class V2OptimizationRuntime:
             receipt = json.loads(row["receipt_json"])
             if receipt.get("tier") not in {"dev", "validation"}:
                 continue
+            from .trusted_evaluator import EvaluatorRunReceiptV1
+            durable_receipt = EvaluatorRunReceiptV1.model_validate(receipt)
             evaluation_receipts.append({
                 "receipt_digest": row["receipt_digest"],
                 "candidate_snapshot_id": row["candidate_snapshot_id"],
                 "tier": receipt["tier"], "result_digest": receipt["result_digest"],
+                "metric": (self.trusted_evaluator.public_dev_metric_summary(durable_receipt)
+                           if receipt["tier"] == "dev" else None),
+                "budget_proofs": [{"receipt_digest": proof.receipt_digest,
+                                   "actual_amount": proof.actual_amount,
+                                   "actual_usage": proof.actual_usage}
+                                  for proof in durable_receipt.budget_proofs],
             })
         integration_evidence = [
             {"evidence_digest": row["evidence_digest"], "decision": row["decision"],
@@ -2084,12 +2166,110 @@ class V2OptimizationRuntime:
                 "WHERE campaign_id=? ORDER BY rowid", (self.campaign_id,),
             )
         ]
+        research_decision = None
+        source_task = getattr(spec, "optimization_task", None)
+        if spec.parent is not None and source_task is not None:
+            from .graph_store import GraphRepository
+            from .registry import CampaignRegistry, assert_safe_campaign_db
+            from .research_tree import ResearchTree
+
+            task = source_task
+            if task.source_campaign_id != spec.parent.parent_campaign_id:
+                raise V2OptimizationError("research task source differs from child lineage")
+            source_repo = Path(spec.source_repo)
+            registry = CampaignRegistry(source_repo, RuntimePaths.for_repo(source_repo, Path(self.queue.path).parent))
+            try:
+                parent_state, parent_id = registry.resolve_readonly(task.source_campaign_id)
+                if parent_id != task.source_campaign_id:
+                    raise V2OptimizationError("research source campaign identity changed")
+                parent_db = parent_state / "campaign.sqlite3"
+                assert_safe_campaign_db(parent_db)
+                if not parent_db.is_file():
+                    raise V2OptimizationError("research source campaign database is missing")
+                parent_graph = GraphRepository.open(str(parent_db))
+                try:
+                    if (parent_graph.campaign_id != task.source_campaign_id
+                            or (spec.parent.parent_spec_hash is not None
+                                and parent_graph.campaign_spec().approved_hash() != spec.parent.parent_spec_hash)):
+                        raise V2OptimizationError("research source campaign spec differs from child lineage")
+                    tree = ResearchTree(graph=parent_graph, queue=self.queue,
+                                        campaign_id=task.source_campaign_id, state_root=parent_state)
+                    source = next((node for node in parent_graph.scheduling_snapshot()["nodes"]
+                                   if node["node_id"] == task.source_node_id), None)
+                    if source is None or source["payload"].get("completion_evidence", {}).get("job_id") != task.source_job_id:
+                        raise V2OptimizationError("research source job differs from child task")
+                    research_decision = tree.research_decision(task.source_node_id)
+                    selected = next((item for item in research_decision["alternatives"]
+                                     if item["id"] == task.hypothesis_id), None)
+                    if (research_decision["portfolio_sha256"] != task.source_artifact_sha256
+                            or research_decision["selected_hypothesis_id"] != task.hypothesis_id
+                            or selected is None or selected.get("hypothesis") != task.hypothesis):
+                        raise V2OptimizationError("research portfolio differs from the frozen child task")
+                    # Attach only a committed independent verifier transition;
+                    # ordinary DEV and UNKNOWN outcomes are not approvals.
+                    for candidate_node in snapshot["nodes"]:
+                        transition = candidate_node["payload"].get("last_phase_transition", {})
+                        if transition.get("guard") not in {"VERIFIED_RESULT", "REGRESSION_FAILED"}:
+                            continue
+                        integration_refs = [ref for ref in transition.get("evidence_refs", ())
+                                            if isinstance(ref, str) and ref.startswith("integration://receipt/")]
+                        for ref in integration_refs:
+                            tree.record_evaluation(task.source_node_id, self.campaign_id,
+                                                   ref.removeprefix("integration://receipt/"))
+                finally:
+                    parent_graph.close()
+            except V2OptimizationError:
+                raise
+            except Exception as exc:
+                raise V2OptimizationError("research decision provenance cannot be rebuilt") from exc
+        decision_trace = []
+        for item in nodes:
+            candidate_id = item.get("candidate_snapshot_id")
+            if candidate_id is None:
+                continue
+            receipts = [row for row in evaluation_receipts if row["candidate_snapshot_id"] == candidate_id]
+            receipt_ids = {row["receipt_digest"] for row in receipts}
+            evaluations = [row for row in integration_evidence
+                           if row["candidate_run_receipt_digest"] in receipt_ids]
+            # Core integration evidence alone is not independent verification.
+            decision = ("ACCEPTED" if item["guard"] == "VERIFIED_RESULT" else
+                        "REJECTED" if item["guard"] == "REGRESSION_FAILED" else "PENDING")
+            refs = list(item["evidence_refs"])
+            refs.extend("evaluator://receipt/" + row["receipt_digest"] for row in receipts)
+            source = item.get("research_source")
+            if isinstance(source, dict) and isinstance(source.get("portfolio_sha256"), str):
+                refs.append("artifact://sha256/" + source["portfolio_sha256"])
+            item_decision = (research_decision if source_task is not None
+                             and item.get("hypothesis_id") == source_task.hypothesis_id else None)
+            if item_decision is not None:
+                refs.append("artifact://sha256/" + item_decision["portfolio_sha256"])
+                refs.extend(ref for alternative in item_decision["alternatives"]
+                            for ref in alternative["resolved_evidence_refs"])
+            has_dev_outcome = any(row["tier"] == "dev" and row["metric"] is not None
+                                  and row["budget_proofs"] for row in receipts)
+            complete = (all((item["hypothesis_id"], item["rationale"], item["source_snapshot_id"], refs))
+                        and item_decision is not None and has_dev_outcome
+                        and (decision != "ACCEPTED" or bool(evaluations)))
+            trace_status = ("PENDING_EVALUATION" if decision == "PENDING" else
+                            "AVAILABLE" if complete else "UNAVAILABLE_LEGACY_FIELDS")
+            decision_trace.append({**item, "decision": decision, "evidence_refs": list(dict.fromkeys(refs)),
+                                   "evaluation_receipts": receipts, "integration_evidence": evaluations,
+                                   "trace_status": trace_status,
+                                   "research_decision": (item_decision or {
+                                       "status": "UNAVAILABLE", "alternatives": [],
+                                       "unavailable_reason": "Legacy child has no frozen Researcher task"})})
+        _validate_decision_trace_coverage(nodes, decision_trace)
+        _validate_decision_trace_references(
+            decision_trace, campaign_id=self.campaign_id,
+            conn=self.graph.conn,
+        )
         provider_calls = _provider_call_summaries(self.graph.conn)
         report = {
             "schema_version": 1, "campaign_id": self.campaign_id,
             "mode": "OPTIMIZATION", "goal": spec.goal,
             "status": result["status"], "graph_revision": snapshot["graph_revision"],
             "steps": result.get("steps", []), "nodes": nodes,
+            "decision_trace": decision_trace,
             "evaluation_receipts": evaluation_receipts,
             "baseline_candidate_delta": baseline_candidate_delta,
             "integration_evidence": integration_evidence,

@@ -211,6 +211,7 @@ class EvidenceOnlyAttemptAdapter:
                     or request.get("spec_hash") != spec_hash
                     or request.get("base_commit") != resolved_commit
                     or request.get("role_registry_digest") != spec.role_registry_digest
+                    or request.get("tree_experiment_id") != target_node["payload"].get("registered_experiment_id")
                     or not isinstance(capability_manifest, dict)
                     or capability_manifest.get("visible_paths") != list(paths)
                     or int(request.get("node_revision", -1)) != node_revision):
@@ -331,6 +332,63 @@ class EvidenceOnlyAttemptAdapter:
                         summary_lines.append(
                             f"{len(projection.contradictions)} conflicting public DEV finding(s) are retained separately."
                         )
+                    parent_id = target_node["payload"].get("parent_node_id")
+                    if ("portfolio_candidate_id" in target_node["payload"]
+                            and isinstance(parent_id, str)):
+                        from .research_tree import ResearchTree
+
+                        tree = ResearchTree(
+                            graph=self.graph, queue=self.queue, campaign_id=self.campaign_id,
+                            state_root=self.state_root,
+                        )
+                        nodes, edges = tree._nodes()
+                        ancestor = parent_id
+                        seen = set()
+                        summaries = []
+                        while ancestor is not None:
+                            if ancestor in seen or ancestor not in nodes:
+                                raise EvidenceAdapterError("invalid research lineage")
+                            seen.add(ancestor)
+                            decision = tree.parent_decision(ancestor)
+                            if decision is not None:
+                                ids = ",".join(item["evidence_id"] for item in decision["evidence"])
+                                summaries.append(
+                                    f"Parent research follow-up {decision['digest']}: "
+                                    f"{decision['action']}; unverified evidence_ids={ids}. "
+                                    "This is not an evaluator verdict or verified causal claim.")
+                                arbitration = decision.get("evaluator_arbitration")
+                                if arbitration is not None:
+                                    receipts = ",".join(
+                                        str(item.get("verifier_receipt_digest"))
+                                        for item in arbitration.get("evidence", ())
+                                        if item.get("verifier_receipt_digest")
+                                    ) or "none"
+                                    summaries.append(
+                                        f"Public DEV evaluator arbitration: status={arbitration['status']}, "
+                                        f"winner_branch={arbitration.get('winner_node_id') or 'none'}, "
+                                        f"claim_resolution={arbitration['claim_resolution']}, "
+                                        f"verifier_receipts={receipts}. "
+                                        "Measured result prioritization does not resolve a research claim.")
+                                for outcome in decision.get("verified_dev_evaluations", ()):
+                                    source_node = nodes[outcome["research_node_id"]]
+                                    source_job, source_result = tree._completed(source_node)
+                                    experiment = (tree._executed_experiment_id(source_result, source_job["job_id"])
+                                                  or source_node["payload"].get("registered_experiment_id"))
+                                    summaries.append(
+                                        f"Independent public DEV candidate evaluation: branch={outcome['research_node_id']}, "
+                                        f"source_job={outcome['research_job_id']}, experiment={experiment or 'unavailable'}, "
+                                        f"child_campaign={outcome['optimization_campaign_id']}, decision={outcome['decision']}, "
+                                        f"metric={outcome['metric_field']}, direction={outcome['direction']}, "
+                                        f"baseline={outcome['baseline_metric']}, candidate={outcome['candidate_metric']}, "
+                                        f"baseline_receipt={outcome['baseline_receipt_digest']}, "
+                                        f"candidate_receipt={outcome['candidate_receipt_digest']}, "
+                                        f"verifier_receipt={outcome['verifier_receipt_digest']}. "
+                                        "This verifies an evaluation outcome, not a causal claim.")
+                            next_ancestor = nodes[ancestor]["payload"].get("parent_node_id")
+                            if next_ancestor is not None and (next_ancestor, ancestor, "REQUIRES") not in edges:
+                                raise EvidenceAdapterError("missing research lineage prerequisite")
+                            ancestor = next_ancestor
+                        summary_lines[1:1] = summaries
                     context_fields["dev_summary"] = {
                         "value": "\n".join(summary_lines)[:12000],
                         "classification": "DEV_AGGREGATE", "source_ref": source_ref,
@@ -401,6 +459,8 @@ class EvidenceOnlyAttemptAdapter:
                    "role_context": role_context.model_dump(mode="json", exclude_unset=True),
                    "team_manifest_digest": team_manifest.manifest_digest,
                    "role_registry_digest": team_manifest.registry_digest}
+        if target_node["payload"].get("registered_experiment_id") is not None:
+            request["tree_experiment_id"] = target_node["payload"]["registered_experiment_id"]
         if self.campaign_deadline_epoch is not None:
             request["campaign_deadline_epoch"] = float(self.campaign_deadline_epoch)
         resource_bounds = {"agent_calls": 1}

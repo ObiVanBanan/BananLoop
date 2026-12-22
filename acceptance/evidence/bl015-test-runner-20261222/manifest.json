@@ -1,0 +1,30 @@
+{
+  "campaign_database_path": "campaign/campaign.sqlite3",
+  "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+  "campaign_status": "ALL_NODES_COMPLETE",
+  "event_count": 42,
+  "fixture_policy": "test-runner uses deterministic test doubles and a synthetic evaluator fixture; no external model/evaluator/HOLDOUT call occurred. DEV, validation and holdout inputs are synthetic values declared in the named test.",
+  "parent_campaign_database_path": "parent/campaign.sqlite3",
+  "parent_campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+  "parent_campaign_status": "ALL_NODES_COMPLETE",
+  "parent_report_path": "parent/reports/v2-final-c-fcd40493afb05da11f0f4f996f817c33.json",
+  "pr_exact_ci": {
+    "base": "8a42b0054c3aa69577ec43047ed689f66c9afb30",
+    "dashboard_run": "https://github.com/ObiVanBanan/BananLoop/actions/runs/50982972489",
+    "head": "ce5dae339d70f50a39fb75175c052343c785b761",
+    "status": "PASS",
+    "tests_run": "https://github.com/ObiVanBanan/BananLoop/actions/runs/50982972500"
+  },
+  "provider_calls": 6,
+  "registry_database_path": "registry/campaign-registry.sqlite3",
+  "report_path": "campaign/reports/v2-optimization-c-05aa7447c3741ca6c0e9461baa62dc37.json",
+  "retained_at_utc": "2026-12-22T05:38:28.012252+00:00",
+  "schema": "bananloop-bl015-retained-fixture-bundle-v1",
+  "scores_path": "scores.json",
+  "source_code_sha": "aa0171c5bf5c7c5405096dd4509fc1713124cde9",
+  "source_snapshot_path": "source/",
+  "source_test": "tests/test_rpdi13_integrated_acceptance.py::test_exploration_research_handoff_child_agrees_through_api_and_cli[test-runner]",
+  "test_run_status": "PASSED",
+  "timeline_path": "timeline.jsonl",
+  "unknown_provider_outcomes": 0
+}
