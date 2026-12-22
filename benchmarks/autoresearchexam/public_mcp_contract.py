@@ -14,6 +14,9 @@ def _canonical(value: Any) -> bytes:
 
 _SCHEMA_KEYS = {
     "type", "properties", "required", "additionalProperties", "items", "enum", "const",
+    # JSON Schema's `default` is an annotation, but it is part of the observed
+    # public tools/list contract and therefore must survive canonicalization.
+    "default",
     "anyOf", "oneOf", "allOf", "not", "minimum", "maximum", "exclusiveMinimum",
     "exclusiveMaximum", "minLength", "maxLength", "pattern", "minItems", "maxItems",
     "uniqueItems", "format", "minProperties", "maxProperties", "$schema", "$ref",

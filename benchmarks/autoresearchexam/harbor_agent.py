@@ -818,7 +818,10 @@ class AREBananLoopOptimizationAgent(BaseAgent):
                     public_dev_image=raw["public_dev_image"],
                     public_dev_image_id=raw["public_dev_image_id"],
                     active_public_task_root=Path(raw["public_task_root"]),
-                    total_dev_timeout_seconds=raw.get("public_dev_timeout_seconds", 180),
+                    total_dev_timeout_seconds=raw.get(
+                        "public_dev_timeout_seconds",
+                        AREPublicCARPSEvaluatorRunner.default_total_dev_timeout_seconds,
+                    ),
                 )
             if adapter_id == "dctabeval-public-v1":
                 return runner_type(

@@ -9,6 +9,7 @@ from benchmarks.autoresearchexam.public_carps_dev import (
     PublicCARPSCandidateTimeout,
     PublicCARPSCleanupUnknown,
     PublicCARPSContainerStartTimeout,
+    PublicCARPSInvocationTimeout,
 )
 from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
 
@@ -56,6 +57,27 @@ def test_carps_candidate_timeout_failure_surfaces_as_fixed_cli_detail(monkeypatc
     assert PublicCARPSCandidateTimeout.__bases__[0].__name__ == "PublicCARPSEvaluatorError"
 
 
+def test_carps_invocation_wall_timeout_surfaces_as_fixed_cli_detail(monkeypatch):
+    runner = object.__new__(AREPublicCARPSEvaluatorRunner)
+    runner._active_public_task_root = Path("/public/carps")
+    runner.total_dev_timeout_seconds = 180
+    runner.dev_image = "public-image"
+    runner.dev_image_id = "sha256:" + "a" * 64
+    monkeypatch.setattr(
+        carps_runner,
+        "evaluate_carps_public_dev",
+        lambda *args, **kwargs: {
+            "status": "FAILED", "failure": "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT",
+        },
+    )
+
+    with pytest.raises(TrustedPublicEvaluatorFailure) as raised:
+        runner._evaluate_public_dev(b"candidate", timeout_seconds=60)
+
+    assert raised.value.failure_detail == "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"
+    assert str(raised.value) == "public evaluator failed"
+
+
 def test_public_dev_maps_only_candidate_wall_cap_to_typed_failure(monkeypatch):
     monkeypatch.setattr(
         public_carps_dev, "_load_public_panel",
@@ -74,10 +96,195 @@ def test_public_dev_maps_only_candidate_wall_cap_to_typed_failure(monkeypatch):
     monkeypatch.setattr(public_carps_dev, "_run_one_cloud", timeout)
     response = public_carps_dev.evaluate_carps_public_dev(
         b"candidate", public_task_root=Path("/public/carps"), image="carps",
-        expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=150,
+        expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=270,
     )
 
     assert response == {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT"}
+
+
+def test_public_dev_distinguishes_docker_invocation_wall_timeout(monkeypatch):
+    monkeypatch.setattr(
+        public_carps_dev, "_load_public_panel",
+        lambda _root: (b"manifest", [("cloud_00.npy", 2436, 30, b"cloud", object())]),
+    )
+    monkeypatch.setattr(
+        public_carps_dev.subprocess, "run",
+        lambda *args, **kwargs: type("Inspection", (), {
+            "returncode": 0, "stdout": "sha256:" + "a" * 64,
+        })(),
+    )
+    monkeypatch.setattr(
+        public_carps_dev, "_run_one_cloud",
+        lambda **_kwargs: (_ for _ in ()).throw(PublicCARPSInvocationTimeout("startup plus run")),
+    )
+
+    response = public_carps_dev.evaluate_carps_public_dev(
+        b"candidate", public_task_root=Path("/public/carps"), image="carps",
+        expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=270,
+    )
+
+    assert response == {"status": "FAILED", "failure": "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"}
+
+
+def test_bounded_docker_maps_runner_exit_37_to_candidate_timeout(monkeypatch):
+    class FakeStdout:
+        def fileno(self):
+            return 10
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+        def wait(self, timeout=None):
+            return 37
+
+        def poll(self):
+            return 37
+
+    monkeypatch.setattr(public_carps_dev.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(public_carps_dev.select, "select", lambda *a, **k: ([10], [], []))
+    monkeypatch.setattr(public_carps_dev.os, "read", lambda *a, **k: b"")
+    monkeypatch.setattr(public_carps_dev, "_stop_container", lambda *a: True)
+    monkeypatch.setattr(public_carps_dev, "_stop_docker_client_group", lambda _process: True)
+
+    with pytest.raises(PublicCARPSCandidateTimeout):
+        public_carps_dev._run_bounded_docker(
+            ["docker", "run"], docker_binary="docker", container_name="test",
+            timeout_seconds=15,
+        )
+
+
+def test_bounded_docker_starts_candidate_deadline_only_after_runner_marker(monkeypatch):
+    class FakeStdout:
+        def fileno(self):
+            return 10
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    ticks = iter((0.0, 0.9, 0.9, 1.1, 1.1, 1.1))
+    chunks = iter((b"CARPS_PUBLIC_CANDIDATE_STARTED\n", b"CARPS_PUBLIC_RESULT={}\n", b""))
+    monkeypatch.setattr(public_carps_dev.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(public_carps_dev.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(public_carps_dev.select, "select", lambda *a, **k: ([10], [], []))
+    monkeypatch.setattr(public_carps_dev.os, "read", lambda *a, **k: next(chunks))
+    monkeypatch.setattr(public_carps_dev, "_stop_container", lambda *a: True)
+
+    result = public_carps_dev._run_bounded_docker(
+        ["docker", "run"], docker_binary="docker", container_name="test",
+        timeout_seconds=1,
+    )
+
+    assert result == "CARPS_PUBLIC_CANDIDATE_STARTED\nCARPS_PUBLIC_RESULT={}\n"
+
+
+def test_bounded_docker_classifies_post_start_wall_expiry_as_candidate_timeout(monkeypatch):
+    class FakeStdout:
+        def fileno(self):
+            return 10
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+        def wait(self, timeout=None):
+            raise AssertionError("a still-running candidate must be cleaned up on timeout")
+
+        def poll(self):
+            return None
+
+    ticks = iter((0.0, 0.1, 0.1, 1.2))
+    monkeypatch.setattr(public_carps_dev.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(public_carps_dev.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(public_carps_dev.select, "select", lambda *a, **k: ([10], [], []))
+    monkeypatch.setattr(public_carps_dev.os, "read",
+                        lambda *a, **k: b"CARPS_PUBLIC_CANDIDATE_STARTED\n")
+    monkeypatch.setattr(
+        public_carps_dev.subprocess, "run",
+        lambda *a, **k: type("Inspection", (), {
+            "returncode": 0, "stdout": "running|2026-12-22T00:00:00Z",
+        })(),
+    )
+    cleaned = []
+    monkeypatch.setattr(public_carps_dev, "_stop_container",
+                        lambda *a: cleaned.append("container") or True)
+    monkeypatch.setattr(public_carps_dev, "_stop_docker_client_group",
+                        lambda _process: cleaned.append("client") or True)
+
+    with pytest.raises(PublicCARPSCandidateTimeout,
+                       match="candidate execution exceeded its post-start wall allowance"):
+        public_carps_dev._run_bounded_docker(
+            ["docker", "run"], docker_binary="docker", container_name="test",
+            timeout_seconds=1,
+        )
+
+    assert cleaned == ["container", "client"]
+
+
+def test_bounded_docker_keeps_pre_marker_expiry_as_invocation_timeout(monkeypatch):
+    class FakeStdout:
+        def fileno(self):
+            return 10
+
+        def close(self):
+            pass
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+        def wait(self, timeout=None):
+            raise AssertionError("a still-running Docker invocation must be cleaned up")
+
+        def poll(self):
+            return None
+
+    ticks = iter((0.0, 16.0))
+    monkeypatch.setattr(public_carps_dev.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(public_carps_dev.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(
+        public_carps_dev.subprocess, "run",
+        lambda *a, **k: type("Inspection", (), {
+            "returncode": 0, "stdout": "running|2026-12-22T00:00:00Z",
+        })(),
+    )
+    monkeypatch.setattr(public_carps_dev, "_stop_container", lambda *a: True)
+    monkeypatch.setattr(public_carps_dev, "_stop_docker_client_group", lambda _process: True)
+
+    with pytest.raises(PublicCARPSInvocationTimeout):
+        public_carps_dev._run_bounded_docker(
+            ["docker", "run"], docker_binary="docker", container_name="test",
+            timeout_seconds=1,
+        )
+
+
+def test_carps_panel_budget_includes_startup_and_candidate_caps():
+    assert public_carps_dev.MIN_PANEL_TIMEOUT_SECONDS == 270
+
+
+def test_carps_public_instruction_and_harness_agree_on_candidate_deadline():
+    instruction = (
+        Path(__file__).resolve().parents[1]
+        / "benchmarks/autoresearchexam/public-task-material/selected/"
+        / "carps-star-discrepancy-subset-select/instruction.md"
+    ).read_text(encoding="utf-8")
+
+    assert "`time_budget_s`: float, `10.0` at grade time. `select` must return within it." in instruction
+    assert "SIGKILLed `time_budget_s + 5` seconds after it starts." in instruction
+    assert public_carps_dev._PER_CLOUD_WALL_CAP_SECONDS == 15
+    assert "result = select(points, k, 0, 10.0)" in public_carps_dev._CONTAINER_RUNNER
 
 
 @pytest.mark.parametrize(
@@ -105,7 +312,7 @@ def test_public_dev_distinguishes_container_start_and_cleanup_failures(
 
     response = public_carps_dev.evaluate_carps_public_dev(
         b"candidate", public_task_root=Path("/public/carps"), image="carps",
-        expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=150,
+        expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=270,
     )
 
     assert response == {"status": "FAILED", "failure": failure}
@@ -126,6 +333,44 @@ def test_docker_cleanup_requires_confirmed_container_absence(monkeypatch):
     assert _stop_container("docker", "private-carps") is True
     assert calls[0][0][1:] == ["rm", "-f", "private-carps"]
     assert calls[1][0][1:] == ["ps", "-aq", "--filter", "name=^/private-carps$"]
+
+
+def test_successful_docker_run_uses_explicit_verified_cleanup(monkeypatch):
+    from benchmarks.autoresearchexam.public_carps_dev import _run_bounded_docker
+
+    class Pipe:
+        def fileno(self):
+            return 42
+
+        def close(self):
+            pass
+
+    class Process:
+        stdout = Pipe()
+        pid = 12345
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    seen = {}
+    monkeypatch.setattr(public_carps_dev.subprocess, "Popen",
+                        lambda argv, **_kwargs: (seen.update(argv=argv), Process())[1])
+    monkeypatch.setattr(public_carps_dev.select, "select", lambda *_args: ([42], [], []))
+    chunks = iter((b"ok", b""))
+    monkeypatch.setattr(public_carps_dev.os, "read", lambda *_args: next(chunks))
+    cleaned = []
+    monkeypatch.setattr(public_carps_dev, "_stop_container",
+                        lambda _docker, name: cleaned.append(name) or True)
+
+    assert _run_bounded_docker(
+        ["docker", "run", "--network", "none"], docker_binary="docker",
+        container_name="private-carps", timeout_seconds=5,
+    ) == "ok"
+    assert "--rm" not in seen["argv"]
+    assert cleaned == ["private-carps"]
 
 
 def test_docker_cleanup_api_unavailable_stays_unknown(monkeypatch):
@@ -172,7 +417,7 @@ def test_carps_public_panel_rejects_small_total_budget_before_image_or_container
     monkeypatch.setattr(public_carps_dev, "_load_public_panel", lambda *_: pytest.fail(
         "a short panel budget must reject before loading any scoring inputs"))
 
-    with pytest.raises(ValueError, match="from 150 to 300"):
+    with pytest.raises(ValueError, match="from 270 to 300"):
         public_carps_dev.evaluate_carps_public_dev(
             b"candidate", public_task_root=Path("/public/carps"), image="carps",
             expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=30,
@@ -183,7 +428,7 @@ def test_public_dev_cli_refuses_short_carps_panel_budget_before_scorer():
     from benchmarks.autoresearchexam import public_dev_cli
 
     with pytest.raises(public_dev_cli.PublicDevScoringError,
-                       match="at least 150 seconds"):
+                       match="at least 270 seconds"):
         public_dev_cli._require_carps_panel_budget(30)
 
 

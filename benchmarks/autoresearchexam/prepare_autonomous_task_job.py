@@ -21,10 +21,16 @@ from bananloop.roles import RoleRegistryV1
 from .campaign_binding import require_frozen_optimization_child
 from .prepare_safe_harbor_task import validate_local_public_dev_overlay
 from .public_mcp_contract import validate_public_mcp_contract
+from .public_carps_dev import MIN_PANEL_TIMEOUT_SECONDS
 
 
 class PreparationError(ValueError):
     """The frozen child, evaluator, task contract, or Harbor scope disagrees."""
+
+
+def carps_public_dev_timeout_seconds() -> int:
+    """Return the minimum complete CARPS public panel budget from its scorer."""
+    return MIN_PANEL_TIMEOUT_SECONDS
 
 
 JSON_PUBLIC_DEV_ADAPTERS = frozenset({
@@ -323,7 +329,9 @@ def prepare(*, repo: Path, state_dir: Path, campaign_id: str, role_registry: Pat
     if adapter["adapter_id"] in validation_semantics:
         bl_config["validation_metric_semantics"] = validation_semantics[adapter["adapter_id"]]
     if adapter["adapter_id"] == "carps-public-v1":
-        bl_config["public_dev_timeout_seconds"] = 180
+        # CARPS needs the full eight-panel wall-clock budget. Keep this value
+        # tied to the scorer's contract so fresh Full jobs cannot start below it.
+        bl_config["public_dev_timeout_seconds"] = carps_public_dev_timeout_seconds()
     harbor_config = {
         "job_name": f"are-autonomous-{adapter['adapter_id']}-{campaign_id[2:14]}",
         "jobs_dir": str(jobs_dir), "n_attempts": 1, "n_concurrent_trials": 1,

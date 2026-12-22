@@ -152,18 +152,21 @@ def test_mcp_contract_digest_rejects_changed_public_schema():
         protocol_version=client.PROTOCOL_VERSION,
         server_info={"name": "are", "version": "2.14.7"},
         discovered_tools=[
-            {"name": "submit", "description": "submit", "inputSchema": {}, "outputSchema": {}},
+            {"name": "submit", "description": "submit",
+             "inputSchema": {"properties": {"note": {"type": "string", "default": ""}}},
+             "outputSchema": {}},
             {"name": "result", "description": "result", "inputSchema": {}, "outputSchema": {}},
         ],
     )
     assert validate_public_mcp_contract(contract)["contract_sha256"] == contract["contract_sha256"]
+    assert contract["discovered_tools"][0]["inputSchema"]["properties"]["note"]["default"] == ""
     contract["discovered_tools"][0]["description"] = "changed"
     import pytest
     with pytest.raises(ValueError, match="digest or scope"):
         validate_public_mcp_contract(contract)
 
 
-def test_mcp_discovery_recursively_drops_unbounded_schema_metadata():
+def test_mcp_discovery_preserves_schema_default_and_drops_unbounded_metadata():
     payload = client._tool_list_payload({"result": {"tools": [{
         "name": "submit", "description": "safe", "documentation": "x" * 9000,
         "inputSchema": {"type": "object", "description": "untrusted prose",
@@ -172,7 +175,7 @@ def test_mcp_discovery_recursively_drops_unbounded_schema_metadata():
         "outputSchema": {},
     }]}})
     assert payload["tools"][0]["inputSchema"] == {
-        "type": "object", "properties": {"id": {"type": "integer"}},
+        "type": "object", "properties": {"id": {"type": "integer", "default": 3}},
     }
     encoded = json.dumps(payload)
     assert "untrusted prose" not in encoded and "drop me" not in encoded

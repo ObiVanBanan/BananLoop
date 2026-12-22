@@ -7,11 +7,13 @@ import pytest
 from benchmarks.autoresearchexam.prepare_autonomous_task_job import (
     JSON_PUBLIC_DEV_ADAPTERS,
     PreparationError,
+    carps_public_dev_timeout_seconds,
     _optimizer_visible_instruction,
     optimizer_instruction_path,
     optimizer_visible_paths,
     validate_optimizer_visible_config,
 )
+from benchmarks.autoresearchexam.public_carps_dev import MIN_PANEL_TIMEOUT_SECONDS
 
 
 def test_optimizer_instruction_accepts_pinned_tracked_continuation(tmp_path):
@@ -39,6 +41,13 @@ def test_json_public_dev_adapter_allowlist_is_shared_and_exact():
     assert JSON_PUBLIC_DEV_ADAPTERS == {
         "act-tensor-public-v1", "causalpfn-public-v1", "hicard-public-v1",
     }
+
+
+def test_carps_timeout_default_tracks_public_scorer_contract():
+    # Preparation and runner defaults must stay on the scorer's required
+    # interval; the distinct Harbor task timeout is not this panel budget.
+    assert MIN_PANEL_TIMEOUT_SECONDS == 270
+    assert carps_public_dev_timeout_seconds() == MIN_PANEL_TIMEOUT_SECONDS
 
 
 def test_optimizer_instruction_rejects_unpinned_material(tmp_path):

@@ -92,7 +92,7 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
     default_dev_image_id = "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2"
     dev_aggregate_case_id = "public-carps-dev-aggregate"
     validation_aggregate_case_id = "public-carps-validation-aggregate"
-    default_total_dev_timeout_seconds = 180
+    default_total_dev_timeout_seconds = MIN_PANEL_TIMEOUT_SECONDS
 
     def __init__(
         self, *, public_dev_image: str, public_dev_image_id: str,
@@ -181,9 +181,13 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
             expected_image_id=self.dev_image_id,
             total_timeout_seconds=budget,
         )
-        if (isinstance(response, Mapping) and response.get("status") == "FAILED"
-                and response.get("failure") == "PUBLIC_DEV_CANDIDATE_TIMEOUT"):
-            raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_CANDIDATE_TIMEOUT")
+        if isinstance(response, Mapping) and response.get("status") == "FAILED":
+            failure = response.get("failure")
+            if failure in {
+                "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT",
+            }:
+                raise TrustedPublicEvaluatorFailure(failure)
         if response.get("status") != "GRADED" or response.get("panel_count") != 8:
             raise PublicCARPSEvaluatorError("CARPS public example panel did not produce a complete score")
         score = response.get("mean_exact_linf_star_discrepancy")

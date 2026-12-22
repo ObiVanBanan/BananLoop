@@ -20,6 +20,8 @@ PROTOCOL_VERSION = "2024-11-05"
 ALLOWED_TOOLS = {"submit", "result", "status"}
 _SCHEMA_KEYS = {
     "type", "properties", "required", "additionalProperties", "items", "enum", "const",
+    # Keep JSON Schema annotations that are part of the observed tools/list contract.
+    "default",
     "anyOf", "oneOf", "allOf", "not", "minimum", "maximum", "exclusiveMinimum",
     "exclusiveMaximum", "minLength", "maxLength", "pattern", "minItems", "maxItems",
     "uniqueItems", "format", "minProperties", "maxProperties", "$schema", "$ref",

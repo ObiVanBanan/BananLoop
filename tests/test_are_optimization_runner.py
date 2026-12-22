@@ -377,7 +377,7 @@ def test_dev_deadline_reserve_refusal_is_before_dispatch_checkpoint(tmp_path, re
 @pytest.mark.parametrize("runner_mode", ["base", "checkpoint"])
 @pytest.mark.parametrize("scenario", [
     "expired", "reserve", "short_dev_window", "checkpoint_delay",
-    "transport_unknown", "public_candidate_timeout",
+    "transport_unknown", "public_candidate_timeout", "public_wall_timeout",
     "timeout_cleanup_unverified", "cleanup_unverified",
 ])
 def test_adapter_accounts_only_real_are_dispatches_durably(
@@ -445,6 +445,7 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
         "timeout_cleanup_unverified": (100.0, 425.0),
         "cleanup_unverified": (100.0, 425.0),
         "public_candidate_timeout": (100.0, 425.0),
+        "public_wall_timeout": (100.0, 425.0),
     }[scenario]
     called = []
     timeouts = []
@@ -465,6 +466,10 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
                 "status": "VERIFIED_STOPPED", "container_absent": True,
                 "evaluator_process_group_absent": True, "candidate_mount_readonly": True,
             })
+        if scenario == "public_wall_timeout":
+            from bananloop.trusted_evaluator import TrustedPublicEvaluatorFailure
+
+            raise TrustedPublicEvaluatorFailure("PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT")
         if scenario in {"timeout_cleanup_unverified", "cleanup_unverified"}:
             from benchmarks.autoresearchexam.public_devkit import PublicDevkitCleanupError
 
@@ -564,6 +569,11 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
             assert _public_evaluator_failure_detail(raised.value) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
             assert timeouts == [protocol.timeout_seconds]
             assert any("PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH" in event["payload"].get("reason", "")
+                       and "UNKNOWN" in event["payload"].get("reason", "") for event in events)
+        elif scenario == "public_wall_timeout":
+            assert _public_evaluator_failure_detail(raised.value) == "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"
+            assert timeouts == [protocol.timeout_seconds]
+            assert any("PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT_AFTER_DISPATCH" in event["payload"].get("reason", "")
                        and "UNKNOWN" in event["payload"].get("reason", "") for event in events)
         elif scenario in {"timeout_cleanup_unverified", "cleanup_unverified"}:
             expected_detail = (

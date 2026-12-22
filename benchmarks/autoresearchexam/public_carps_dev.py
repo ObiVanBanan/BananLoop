@@ -51,9 +51,11 @@ _MAX_CANDIDATE_BYTES = 1_000_000
 _MAX_STDOUT_BYTES = 256_000
 _MAX_PANEL_COUNT = 8
 _PER_CLOUD_WALL_CAP_SECONDS = 15
+_PER_CLOUD_STARTUP_CAP_SECONDS = 15
 _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS = 30
 MIN_PANEL_TIMEOUT_SECONDS = (
-    _MAX_PANEL_COUNT * _PER_CLOUD_WALL_CAP_SECONDS + _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS
+    _MAX_PANEL_COUNT * (_PER_CLOUD_STARTUP_CAP_SECONDS + _PER_CLOUD_WALL_CAP_SECONDS)
+    + _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS
 )
 _CANDIDATE_PATH = "select_subset.py"
 _PANEL = (
@@ -73,7 +75,11 @@ class PublicCARPSEvaluatorError(RuntimeError):
 
 
 class PublicCARPSCandidateTimeout(PublicCARPSEvaluatorError):
-    """A candidate exceeded the fixed per-cloud wall-time cap."""
+    """The candidate exceeded its budget or its post-start wall allowance."""
+
+
+class PublicCARPSInvocationTimeout(PublicCARPSEvaluatorError):
+    """The Docker invocation exceeded its wall cap, including startup overhead."""
 
 
 class PublicCARPSContainerStartTimeout(PublicCARPSEvaluatorError):
@@ -118,6 +124,7 @@ if name not in expected or n != expected[name][0] or points.dtype != np.float64:
 k = expected[name][1]
 if not np.isfinite(points).all() or np.any(points < 0.0) or np.any(points > 1.0):
     raise SystemExit(36)
+print("CARPS_PUBLIC_CANDIDATE_STARTED", flush=True)
 started = time.monotonic()
 result = select(points, k, 0, 10.0)
 if time.monotonic() - started > 10.0:
@@ -306,7 +313,10 @@ def _run_one_cloud(
             runner_path.chmod(0o444)
             container_name = "bananloop-carps-dev-" + uuid4().hex
             argv = [
-                docker_binary, "run", "--rm", "--pull=never", "--network", "none", "--read-only",
+                # Keep container removal under this evaluator's verified cleanup path.
+                # Docker's --rm races with our timeout cleanup (rm reports "already in
+                # progress" while the daemon is still destroying the container).
+                docker_binary, "run", "--pull=never", "--network", "none", "--read-only",
                 "--name", container_name, "--user", "65534:65534",
                 "--pids-limit", "32", "--memory", "1g", "--cpus", "1",
                 "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -356,13 +366,18 @@ def _run_bounded_docker(
         raise PublicCARPSEvaluatorError("could not start the pinned public DEV container") from None
     assert process.stdout is not None
     output = bytearray()
-    deadline = time.monotonic() + timeout_seconds
+    deadline = time.monotonic() + _PER_CLOUD_STARTUP_CAP_SECONDS
+    candidate_started = False
     fd = process.stdout.fileno()
     try:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise PublicCARPSCandidateTimeout("candidate execution exceeded the per-cloud runtime cap")
+                if candidate_started:
+                    raise PublicCARPSCandidateTimeout(
+                        "candidate execution exceeded its post-start wall allowance"
+                    )
+                raise PublicCARPSInvocationTimeout("public CARPS Docker invocation exceeded its wall cap")
             readable, _, _ = select.select([fd], [], [], min(remaining, 0.2))
             if readable:
                 chunk = os.read(fd, min(65536, _MAX_STDOUT_BYTES + 1 - len(output)))
@@ -371,17 +386,38 @@ def _run_bounded_docker(
                 output.extend(chunk)
                 if len(output) > _MAX_STDOUT_BYTES:
                     raise PublicCARPSEvaluatorError("candidate output exceeded the capture limit")
+                if not candidate_started and b"CARPS_PUBLIC_CANDIDATE_STARTED\n" in output:
+                    # Docker startup and runner imports are outside the candidate's
+                    # ten-second budget. Give the candidate its own 10s + 5s wall cap.
+                    candidate_started = True
+                    deadline = time.monotonic() + timeout_seconds
             elif process.poll() is not None:
                 continue
         return_code = process.wait(timeout=max(1, min(5, deadline - time.monotonic())))
+        # A normal `docker run --rm` owns asynchronous removal, so a separate
+        # absence check can falsely report UNKNOWN while removal is in progress.
+        # Without --rm, explicitly remove and verify every completed container.
+        _stop_container(docker_binary, container_name)
+        if return_code == 37:
+            raise PublicCARPSCandidateTimeout(
+                "candidate exceeded its ten-second execution budget"
+            )
         if return_code != 0:
-            _stop_container(docker_binary, container_name)
             return None
         try:
             return output.decode("utf-8")
         except UnicodeDecodeError:
             raise PublicCARPSEvaluatorError("candidate result was not UTF-8") from None
     except BaseException as exc:
+        # Exit 37 is an explicit, completed candidate timeout; the container
+        # was already removed above, so only verify the client process group.
+        if isinstance(exc, PublicCARPSCandidateTimeout) and process.poll() is not None:
+            if not _stop_docker_client_group(process):
+                raise PublicCARPSCleanupUnknown(
+                    "public CARPS Docker client process group could not be reaped",
+                    cause_code="DOCKER_CLIENT_PROCESS_GROUP",
+                ) from None
+            raise
         container_state = _read_container_state(docker_binary, container_name)
         container_cleanup_error: PublicCARPSCleanupUnknown | None = None
         try:
@@ -398,7 +434,7 @@ def _run_bounded_docker(
                 "public CARPS Docker client process group could not be reaped",
                 cause_code="DOCKER_CLIENT_PROCESS_GROUP",
             ) from None
-        if isinstance(exc, PublicCARPSCandidateTimeout) and container_state == "CREATED_NOT_STARTED":
+        if isinstance(exc, (PublicCARPSInvocationTimeout, PublicCARPSCandidateTimeout)) and container_state == "CREATED_NOT_STARTED":
             raise PublicCARPSContainerStartTimeout(
                 "public CARPS container did not start before its evaluator deadline"
             ) from None
@@ -504,10 +540,12 @@ def evaluate_carps_public_dev(
     `expected_image_id`. The image should be a minimal public runtime image;
     it must not contain grader, hidden-task, or unrelated benchmark assets.
 
-    The candidate's `select` function receives `time_budget_s=10.0`. Each call
-    gets a 15-second hard wall cap, matching the task's 10-second budget plus
-    its documented 5-second process allowance. The whole panel is capped by
-    `total_timeout_seconds` (maximum 300 seconds).
+    The candidate's `select` function receives `time_budget_s=10.0`. Each
+    container gets up to 15 seconds to start the candidate runner, then the
+    candidate gets its own 15-second wall cap (10-second budget plus the
+    documented 5-second process allowance). This keeps Docker startup outside
+    the candidate budget while bounding each phase. The whole panel is capped
+    by `total_timeout_seconds` (maximum 300 seconds).
     """
     if not isinstance(candidate, bytes) or not candidate or len(candidate) > _MAX_CANDIDATE_BYTES:
         raise ValueError("candidate source is empty or exceeds the size limit")
@@ -562,6 +600,8 @@ def evaluate_carps_public_dev(
         return {"status": "FAILED", "failure": f"PUBLIC_DEV_CLEANUP_UNKNOWN_{exc.cause_code}"}
     except PublicCARPSContainerStartTimeout:
         return {"status": "FAILED", "failure": "PUBLIC_DEV_CONTAINER_START_TIMEOUT"}
+    except PublicCARPSInvocationTimeout:
+        return {"status": "FAILED", "failure": "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"}
     except PublicCARPSCandidateTimeout:
         return {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT"}
     except PublicCARPSEvaluatorError:

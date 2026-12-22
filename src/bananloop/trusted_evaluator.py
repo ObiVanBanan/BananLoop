@@ -68,6 +68,7 @@ class TrustedPublicEvaluatorFailure(TrustedEvaluatorError):
 
     ALLOWED_FAILURE_DETAILS = frozenset({
         "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+        "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT",
         "PUBLIC_DEV_CANDIDATE_ERROR",
         "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
         "PUBLIC_DEV_CLEANUP_UNVERIFIED",
@@ -983,6 +984,9 @@ class TrustedEvaluatorAdapter:
                 elif (isinstance(exc, TrustedPublicEvaluatorFailure)
                       and getattr(exc, "failure_detail", None) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"):
                     reason = "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH; score and usage are UNKNOWN"
+                elif (isinstance(exc, TrustedPublicEvaluatorFailure)
+                      and getattr(exc, "failure_detail", None) == "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"):
+                    reason = "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT_AFTER_DISPATCH; score and usage are UNKNOWN"
                 elif (isinstance(exc, TrustedPublicEvaluatorFailure)
                       and getattr(exc, "failure_detail", None) in {
                           "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
