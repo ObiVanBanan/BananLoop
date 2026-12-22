@@ -161,7 +161,9 @@ HYPOTHESIS_CANDIDATE_SCHEMA = {
     "properties": {
         "candidate_id": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9][a-z0-9_-]{0,79}$"},
         "hypothesis": LEGACY_HYPOTHESIS_SCHEMA,
-        "composite_steps": {"type": "array", "minItems": 2, "maxItems": 4,
+        # Strict structured-output schemas require every object property in
+        # `required`; represent the optional value as nullable on the wire.
+        "composite_steps": {"type": ["array", "null"], "minItems": 2, "maxItems": 4,
                             "items": LEGACY_HYPOTHESIS_SCHEMA},
         "evidence_refs": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
         "suspected_failure_mode": {"type": "string", "maxLength": 300},
@@ -178,7 +180,7 @@ HYPOTHESIS_CANDIDATE_SCHEMA = {
     "required": ["candidate_id", "hypothesis", "evidence_refs", "suspected_failure_mode",
                  "predicted_observable", "discriminating_test", "scope_eligibility",
                  "estimated_agent_calls", "estimated_evaluator_calls", "estimated_work_units",
-                 "rationale", "uncertainty", "inference"],
+                 "rationale", "uncertainty", "inference", "composite_steps"],
     "additionalProperties": False,
 }
 
@@ -542,6 +544,8 @@ class CodexAdapter(AgentAdapter):
                 "Implement exactly the approved hypothesis in the current repository. "
                 "If task_document.status is available, use its embedded public requirements even when temporary TASK.md reading fails. "
                 "Modify only the allowed editable scope. Do not modify evaluator/protected artifacts. "
+                "Do not inspect, locate, copy, or execute evaluator, validation, holdout, or other protected assets, "
+                "including paths such as .bananloop_eval; do not guess evaluator command paths. "
                 "Do not decide whether the result is better; BananLoop will evaluate it independently. "
                 "The supervisor runs configured evaluator and validation commands independently. Do not mark "
                 "the implementation blocked only because optional local tooling for those checks is unavailable; "

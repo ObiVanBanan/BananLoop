@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "source_sha": "7d6ef0a572c0446801aaa8a34d1fe9a665e466c1",
+  "workspace_baseline_sha": "c7d56198954a8f6d1cc0ddec540dce046263d478",
+  "browser": "Orca embedded browser; live localhost Vite + local Studio API",
+  "request_id": "ui-406bbd80818c4786a71779eacd5e2dba",
+  "campaign_id": null,
+  "scenario": "Controlled API plan-validation refusal; request budget was intentionally invalidated in the browser transport before reaching the real local API.",
+  "steps": [
+    {
+      "step": 1,
+      "action": "Opened a persisted Studio proposal in the UI and reviewed its plan."
+    },
+    {
+      "step": 2,
+      "action": "UI submitted the Full Auto launch request; browser transport changed max_agent_calls to zero to exercise server validation."
+    },
+    {
+      "step": 3,
+      "action": "Real API returned HTTP 400 invalid_studio_request; Studio displayed a visible error with retry guidance."
+    },
+    {
+      "step": 4,
+      "action": "GET /v1/studio/launch/status for the request returned UNKNOWN; no campaign ID was allocated."
+    },
+    {
+      "step": 5,
+      "action": "No /v1/studio/discuss/model call occurred in this refusal interaction; workspace launcher log directory was not created, confirming the Engine CLI was not spawned."
+    }
+  ],
+  "api": {
+    "method": "POST",
+    "path": "/v1/studio/launch",
+    "http_status": 400,
+    "error": "invalid_studio_request",
+    "followup_status": "UNKNOWN",
+    "campaign_id": null,
+    "model_discuss_requests": 0,
+    "engine_cli_dispatches": 0,
+    "launcher_log_directory_created": false
+  },
+  "screenshots": [
+    {
+      "path": "docs/reviews/evidence/studio-launch-refusal-desktop-7d6ef0a.png",
+      "sha256": "bcb7b995a1a84bfdac5ccdb7a38e4ac123a7a0da2b859db1b2f9dd28e415bccf"
+    }
+  ],
+  "local_raw_browser_network": "/tmp/bl033-047-refusal-7d6ef0a-network.json",
+  "limitations": "This is a deliberately malformed-plan refusal, not an active-campaign conflict. It demonstrates server validation, UI error feedback, and no Engine dispatch."
+}

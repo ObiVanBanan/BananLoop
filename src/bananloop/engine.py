@@ -115,10 +115,17 @@ class Engine:
         store: CampaignStore,
         workspace: WorkspaceManager,
         progress: Callable[[str], None] | None = None,
+        *,
+        test_agent_factory: Callable[[Any], AgentAdapter] | None = None,
     ):
         self.store = store
         self.workspace = workspace
         self._progress_callback = progress
+        # Test-only dependency injection: it controls agent inputs/outcomes,
+        # while Engine owns all lifecycle, receipts, and terminal transitions.
+        # Production construction leaves this unset and uses the configured
+        # provider adapter as before.
+        self._test_agent_factory = test_agent_factory
         self._retry_running_actions = False
         self._retry_failed_actions = False
         self._agent_timeout_seconds: int | None = None
@@ -139,7 +146,7 @@ class Engine:
             if self.spec.holdout_command
             else None
         )
-        self.agent: AgentAdapter = self._make_agent_adapter(self.spec.agent)
+        self.agent: AgentAdapter = self._make_test_or_configured_adapter(self.spec.agent)
 
     @staticmethod
     def create_approved_pivot_child(
@@ -296,7 +303,7 @@ class Engine:
         try:
             role = str(task.get("role", "propose"))
             adapter = (
-                self._make_agent_adapter(self.spec.agent.for_role(role))
+                self._make_test_or_configured_adapter(self.spec.agent.for_role(role))
                 if role in self.spec.agent.roles
                 else self.agent
             )
@@ -347,6 +354,14 @@ class Engine:
         if config.kind == "pi":
             return PiAdapter(config.model, config.extra_args, config.command, config.provider, config.reasoning_effort)
         return CommandAgentAdapter(config.command)
+
+    def _make_test_or_configured_adapter(self, config):
+        if self._test_agent_factory is not None:
+            adapter = self._test_agent_factory(config)
+            if not isinstance(adapter, AgentAdapter):
+                raise TypeError("test agent factory must return an AgentAdapter")
+            return adapter
+        return self._make_agent_adapter(config)
 
     def _checkpoint(self, stage: str) -> None:
         if os.getenv("BANANLOOP_TEST_STOP_AFTER_STAGE") == stage:
@@ -2649,7 +2664,7 @@ class Engine:
         launch_roles = {}
         for role in ("propose", "implement", "analyze"):
             config = self.spec.agent.for_role(role)
-            probe = self._make_agent_adapter(config).probe()
+            probe = self._make_test_or_configured_adapter(config).probe()
             if not probe.get("available"):
                 self._stop(StopReason.PAUSED_INFRA, CampaignStatus.PAUSED_INFRA)
                 raise EngineError(f"agent unavailable for {role}: {probe}")
