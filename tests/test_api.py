@@ -19,6 +19,7 @@ from bananloop.lock import CampaignLock
 from bananloop.registry import CampaignRegistry
 from bananloop.store import CampaignStore
 from bananloop.migrations import migrate_v4_to_v5
+from bananloop.ui_codex_login import LoginUnavailable
 
 
 TOKEN = "test-api-token"
@@ -286,6 +287,59 @@ def test_dashboard_is_same_origin_static_and_mutations_reject_cross_origin(api):
         _request(base + "/healthz", token=None, host="evil.example")
     assert bad_host.value.code == 421
     bad_host.value.close()
+
+
+def test_codex_device_login_api_allows_retry_after_start_error(tmp_path, monkeypatch):
+    class FakeDeviceLogin:
+        phase = "idle"
+        starts = 0
+
+        def status(self):
+            return {"phase": self.phase, "verification_url":
+                    "https://auth.openai.com/codex/device" if self.phase == "pending" else None,
+                    "user_code": "MOCK-1234" if self.phase == "pending" else None}
+
+        def start(self):
+            self.starts += 1
+            if self.starts == 1:
+                self.phase = "failed"
+                raise LoginUnavailable("simulated app-server start failure")
+            self.phase = "pending"
+            return self.status()
+
+        def cancel(self):
+            self.phase = "cancelled"
+            return self.status()
+
+        def close(self):
+            self.phase = "cancelled"
+
+    fake_login = FakeDeviceLogin()
+    monkeypatch.setattr(api_module, "CodexDeviceLogin", lambda: fake_login)
+    server = create_server(str(tmp_path), port=0, token=TOKEN)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with pytest.raises(urllib.error.HTTPError) as failed_start:
+            _request(f"{base}/v1/providers/codex/login/start", method="POST", body={},
+                     origin=base, csrf="1")
+        assert failed_start.value.code == 409
+        assert json.loads(failed_start.value.read()) == {"error": "codex_login_unavailable"}
+        failed_start.value.close()
+
+        with _request(f"{base}/v1/providers/codex/login/start", method="POST", body={},
+                      origin=base, csrf="1") as response:
+            pending = json.loads(response.read())
+        assert pending == {"phase": "pending", "verification_url":
+                           "https://auth.openai.com/codex/device", "user_code": "MOCK-1234"}
+        with _request(f"{base}/v1/providers/codex/login/status") as response:
+            assert json.loads(response.read()) == pending
+        assert fake_login.starts == 2
+    finally:
+        server.shutdown()
+        thread.join(timeout=3)
+        server.server_close()
 
 
 def test_api_commands_are_idempotent_scoped_and_redacted(api):

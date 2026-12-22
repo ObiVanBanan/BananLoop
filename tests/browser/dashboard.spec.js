@@ -364,6 +364,60 @@ test("desktop and mobile Studio keep empty and sign-in failure states readable",
   }
 });
 
+test("Studio device-login error can be retried through confirmation to connected status", async ({ page }) => {
+  let startCalls = 0;
+  let pendingPolls = 0;
+  let loginPhase = "idle";
+  let authenticated = false;
+  await page.route("**/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.replace(/^\/api/, "");
+    if (path === "/v1/campaigns") return route.fulfill({ json: { campaigns: [], next_cursor: null, as_of: now, source: "PERSISTED" } });
+    if (path === "/v1/providers/codex/status") return route.fulfill({ json: {
+      provider: "codex_cli", installed: true, authenticated,
+      auth_mode: authenticated ? "chatgpt" : "none", chatgpt_subscription: authenticated,
+      login_command: "codex login",
+    } });
+    if (path === "/v1/studio/info") return route.fulfill({ json: { enabled: true, workspace_kind: "managed", planning_provider: "codex_cli", modes: ["full_auto", "supervised"] } });
+    if (path === "/v1/providers/codex/login/status") {
+      if (loginPhase === "pending") {
+        pendingPolls += 1;
+        if (startCalls === 2 && pendingPolls === 1) loginPhase = "failed";
+        if (startCalls >= 3 && pendingPolls >= 1) { loginPhase = "completed"; authenticated = true; }
+      }
+      return route.fulfill({ json: { phase: loginPhase, verification_url: loginPhase === "pending" ? "https://auth.openai.com/codex/device" : null, user_code: loginPhase === "pending" ? "FAKE-CODE" : null } });
+    }
+    if (path === "/v1/providers/codex/login/start") {
+      startCalls += 1;
+      if (startCalls === 1) return route.fulfill({ status: 409, json: { error: "login_unavailable" } });
+      loginPhase = "pending";
+      pendingPolls = 0;
+      return route.fulfill({ json: { phase: "pending", verification_url: "https://auth.openai.com/codex/device", user_code: "FAKE-CODE" } });
+    }
+    return route.fulfill({ status: 404, json: { error: "not_found" } });
+  });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("http://127.0.0.1:5173/");
+  await page.getByRole("button", { name: "Settings" }).click();
+  const start = page.getByRole("button", { name: "Подключить ChatGPT" });
+  await start.click();
+  await expect(page.getByRole("alert")).toContainText("Codex app-server недоступен");
+
+  await start.click();
+  await expect(page.getByRole("link", { name: "Открыть страницу подтверждения" })).toHaveAttribute("href", "https://auth.openai.com/codex/device");
+  await expect(page.locator(".device-code")).toHaveText("FAKE-CODE");
+  await expect(page.getByRole("alert")).toContainText("Не удалось завершить авторизацию");
+  await expect(start).toBeEnabled();
+
+  await start.click();
+  await expect(page.getByText("Codex подтвердил авторизацию. Проверяю статус подписки…")).toBeVisible({ timeout: 5000 });
+  await expect(page.getByText("CONNECTED")).toBeVisible({ timeout: 5000 });
+  expect(startCalls).toBe(3);
+  const viewport = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+  expect(viewport.scroll).toBeLessThanOrEqual(viewport.client);
+});
+
 test("desktop and mobile home do not report an empty project when API authentication fails", async ({ page }) => {
   await page.route("**/v1/**", async (route) => {
     const url = new URL(route.request().url());
