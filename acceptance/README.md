@@ -12,10 +12,10 @@ provider workload, live Full acceptance, or benchmark performance receipt.
 | --- | --- |
 | Current PR | [#156](https://github.com/ObiVanBanan/BananLoop/pull/156), OPEN / DRAFT |
 | Campaign source revision | `aa0171c5bf5c7c5405096dd4509fc1713124cde9` (named fixture was generated here) |
-| Exact package CI head | `ce5dae339d70f50a39fb75175c052343c785b761` |
+| Reviewer-confirmed code/evidence baseline | `2e66e0e9e687e3ec85668f712fc16b9b3f79f2d2` |
 | Tested target base | `8a42b0054c3aa69577ec43047ed689f66c9afb30` |
-| Tests workflow | [50982972500](https://github.com/ObiVanBanan/BananLoop/actions/runs/50982972500), success; Windows Python 3.12: 1747 passed, 132 skipped, 7 subtests passed |
-| Dashboard workflow | [50982972489](https://github.com/ObiVanBanan/BananLoop/actions/runs/50982972489), success |
+| Tests workflow | [50989357804](https://github.com/ObiVanBanan/BananLoop/actions/runs/50989357804), PASS on exact baseline SHA; Linux Python 3.11/3.12/3.13 and Windows Python 3.12 PASS; Windows: 1749 passed, 132 skipped, 7 subtests passed |
+| Dashboard workflow | [50989357864](https://github.com/ObiVanBanan/BananLoop/actions/runs/50989357864), PASS on the same exact baseline SHA |
 | Evidence class | Deterministic offline and PUBLIC_DEV fixtures; not a new live Full run |
 
 The retained campaign bundle is
@@ -29,10 +29,11 @@ Reproduce the verifier with:
 python acceptance/evidence/bl015-test-runner-20261222/verify_bundle.py
 ```
 
-It validates the DB event timeline, parent/child allocation, campaign identities,
-all 12 report evidence references and every retained file digest. The bundle's
-synthetic holdout tier remains fixture-only and does not establish benchmark
-HOLDOUT performance.
+The independent reviewer confirmed that the read-only verifier passes, all 42
+durable events and all 12 report references resolve, and all 71 indexed payload
+files match their digest/size entries. The verifier checks the DB event timeline,
+parent/child allocation and campaign identities. The bundle's synthetic holdout
+tier remains fixture-only and does not establish benchmark HOLDOUT performance.
 
 The focused local reproduction is:
 
@@ -78,15 +79,18 @@ the bundle above, not confused with the test-suite JUnit result.
 
 ## Reviewer checklist
 
-- [ ] Confirm the PR head/base and synthetic-merge parents match the identity table.
-- [ ] Open each named test and inspect assertions before accepting its scoped claim.
-- [ ] Keep BL-014's scoped candidate denominator separate from an all-campaign release denominator.
-- [ ] Run the bundle verifier and inspect its campaign/database checksums.
-- [ ] Keep the synthetic fixture tier results separate from public benchmark/HOLDOUT claims.
-- [ ] Keep live Full, HOLDOUT and causal/scientific claims unestablished unless separate authorized primary receipts are supplied.
-- [ ] Record any reviewer exception with a concrete claim, evidence locator, status (`PASS`, `FAIL`, `BLOCKED`, or `UNVERIFIED`) and reason.
+- [x] Confirm the reviewed evidence baseline `2e66e0e9e687e3ec85668f712fc16b9b3f79f2d2`, target base and exact-SHA tests/dashboard workflow records.
+- [ ] Open each named test and inspect assertions before accepting its scoped implementation claim.
+- [x] Keep BL-014's scoped candidate denominator separate from an all-campaign release denominator; broader denominator remains UNVERIFIED.
+- [x] Run the bundle verifier and inspect its campaign/database checksums; independent reviewer confirmed PASS, 42 events, 12 refs and 71 indexed payload files.
+- [x] Keep the synthetic fixture tier results separate from public benchmark/HOLDOUT claims.
+- [x] Keep live Full, HOLDOUT and causal/scientific claims unestablished unless separate authorized primary receipts are supplied.
+- [ ] Record any reviewer exception with a concrete claim, evidence locator, status (`PASS`, `FAIL`, `BLOCKED`, or `UNVERIFIED`) and reason; no exception was provided in the scoped reviewer confirmation.
 
-This package index and its retained deterministic bundle satisfy the offline
-review-package criterion: every fixture claim has a status and a resolvable
-primary locator. Human review of the checklist is still pending, and live
-Full/HOLDOUT/causal claims remain unestablished.
+The independent reviewer confirmed package integrity and exact-SHA CI for the
+`2e66e0e` evidence baseline. This correction records those findings and fixes
+stale CI links; it does not expand implementation claims. Inspection of each
+named test and acceptance of broader dependency criteria remain open. Live
+Full/HOLDOUT/causal claims remain unestablished. The review-index correction
+commit must receive its own exact-head CI before that new documentation SHA is
+reported as CI-verified.

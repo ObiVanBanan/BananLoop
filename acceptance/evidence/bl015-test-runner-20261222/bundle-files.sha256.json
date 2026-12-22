@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "README.md",
-      "sha256": "edb30e9477555bb51bf3cac3ec8459f6d7d9684bd12c4cb32db0b001db65e333",
-      "size_bytes": 3369
+      "sha256": "737b4da45a9ecea83ba6030b7d4efc78f515989268c34ce0406472727779b707",
+      "size_bytes": 3621
     },
     {
       "path": "campaign/campaign.sqlite3",
