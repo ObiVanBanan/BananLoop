@@ -121,6 +121,38 @@ run `50878943592` succeeded, including Windows Python 3.12. This result is for
 the older head only; it does not cover the newer local commits. No
 live/HOLDOUT evidence is claimed.
 
+## Recheck on current PR #156 head `aa0171c` · 22.12.2026
+
+Primary card and contract recheck found no newly specified product behavior to
+implement for merge, portfolio-wide convergence stop, or taxonomy-to-strategy
+mapping. BL-022's checked two-branch persistence/parent-influence criterion is
+distinct from its unchecked fork/merge design line; the contract provides fork
+and arbitration behavior but no merge API or selected merge policy. BL-026
+still has a specified branch-local stagnation stop and a separate authoritative
+global budget cap, but no rule for stopping a non-exhausted portfolio or
+allocating remaining budget to pivots. BL-029 specifies only
+`VERIFY_DEV_STAGNATION` and its bounded probe/control; no precedence or action
+mapping is specified for the broader classes.
+
+BL-011 source card's offline acceptance assertions remain satisfied by the
+composed-run and malformed Researcher tests. Rechecked locally with
+`uv run pytest -q tests/test_v2_run_cli.py tests/test_v2_campaign_cli.py`
+(exit 0) and `uv run pytest -q tests/test_public_dev_restart_e2e.py
+tests/test_research_tree.py tests/test_research_strategy.py
+tests/test_rpdi13_integrated_acceptance.py` (exit 0). The latter includes the
+branch persistence/restart, evidence-bound stagnation/improving-control, and
+candidate trace coverage/reference rejection paths. These are deterministic
+offline/PUBLIC_DEV fixture paths, not live/HOLDOUT or causal evidence.
+
+Current PR API reports head `aa0171c5bf5c7c5405096dd4509fc1713124cde9`, base
+`8a42b0054c3aa69577ec43047ed689f66c9afb30`, OPEN/DRAFT. Exact integration tests
+run [50889105840](https://github.com/ObiVanBanan/BananLoop/actions/runs/50889105840)
+and dashboard run
+[50889105931](https://github.com/ObiVanBanan/BananLoop/actions/runs/50889105931)
+passed; tested merge `2f7531d9c2b123b4753ac5564ac3f7c58a9b5464` has the exact
+head and base as parents. This is regression evidence, not closure of broad
+policy or release gates.
+
 ## Trace reference ownership follow-up
 
 The validator also requires integration receipts to match the trace row's
@@ -129,3 +161,7 @@ candidate snapshot, using the durable campaign receipt table's
 receipt belonging to a sibling candidate and confirms that the production
 validator rejects it. This is a typed-reference integrity rule; it does not
 expand the BL-014 denominator or close BL-011.
+
+## BL-015 review-package gap · 22.12.2026
+
+The next available P0 on the Obsidian board is BL-015. Added `acceptance/README.md` as a claim/evidence index for BL-011/012/013/014 and related Research evidence, with explicit PASS/UNVERIFIED/BLOCKED boundaries and a manual reviewer checklist. A targeted current-source suite passed 126 tests with zero failures and zero skips (JUnit summary `/tmp/bl015-review-acceptance.xml`, ephemeral). This does **not** close BL-015: the repository has no retained single-campaign bundle containing manifest, timeline, score table, and artifact bytes/digest index. Those files remain UNVERIFIED; the review package must not treat a fixture or test report as a campaign receipt. Exact CI cited in the index belongs to source head `aa0171c`, so CI for the documentation commit is pending separately.
