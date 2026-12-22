@@ -22,7 +22,7 @@ The retained campaign bundle is
 [`acceptance/evidence/bl015-test-runner-20261222/`](evidence/bl015-test-runner-20261222/).
 It includes parent and child SQLite stores, source snapshot, human/machine final
 reports, 42-event timestamped timeline, score/decision summary, closed child
-allocation ledger, 223-file checksum index and a read-only link verifier.
+allocation ledger, 71-file checksum index and a read-only link verifier.
 Reproduce the verifier with:
 
 ```sh
