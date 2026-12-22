@@ -35,9 +35,48 @@ SECRET = re.compile(rb"(?:sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|"
                      rb"(?i:OPENAI_API_KEY|AZURE_OPENAI_API_KEY|ANTHROPIC_API_KEY)\s*[:=]\s*\S+|"
                      rb"(?i:authorization\s*:\s*bearer\s+)\S+)")
 
+# The CARPS image publisher identity must be established from an independent
+# source before this is populated.  A policy copied from the runtime
+# descriptor would let the operator choose their own trusted signer.
+CARPS_IMAGE_PROVENANCE_POLICY: dict[str, str] | None = None
+
 
 class PairLaunchError(ValueError):
     """The admitted pair cannot safely be launched or scored."""
+
+
+def _verify_publisher_image_provenance(*, image_ref: str,
+                                       policy: Mapping[str, str] | None,
+                                       run: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """Verify publisher provenance for an exact digest with pinned cosign identity.
+
+    The policy is deliberately supplied by trusted code, never by the image or
+    runtime descriptor.  The output is retained so the preflight is auditable.
+    """
+    if not isinstance(policy, Mapping):
+        raise PairLaunchError("publisher image provenance trust policy is not configured")
+    digest_match = re.fullmatch(r"([^@\s]+)@(sha256:[0-9a-f]{64})", image_ref)
+    identity, issuer = policy.get("certificate_identity"), policy.get("oidc_issuer")
+    if (digest_match is None or not isinstance(identity, str) or not identity
+            or not isinstance(issuer, str) or not issuer):
+        raise PairLaunchError("publisher image provenance policy or exact digest is invalid")
+    command = ["cosign", "verify-attestation", "--type", "slsaprovenance",
+               "--certificate-identity", identity, "--certificate-oidc-issuer", issuer,
+               "--output", "json", image_ref]
+    if run is None:
+        run = __import__("subprocess").run
+    try:
+        result = run(command, check=False, capture_output=True, text=True, timeout=60)
+    except (OSError, TimeoutError) as exc:
+        raise PairLaunchError("publisher image provenance verification unavailable") from exc
+    if getattr(result, "returncode", 1) != 0:
+        raise PairLaunchError("publisher image provenance verification failed")
+    output = getattr(result, "stdout", None)
+    if not isinstance(output, str) or not output.strip():
+        raise PairLaunchError("publisher image provenance verifier returned no evidence")
+    return {"status": "PUBLISHER_VERIFIED", "image_ref": image_ref,
+            "certificate_identity": identity, "oidc_issuer": issuer,
+            "verifier": "cosign verify-attestation", "verified_output": output}
 
 
 def _read(path: Path) -> tuple[dict[str, Any], bytes]:
@@ -423,6 +462,13 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
     if (Path(candidate_checkout).is_symlink() or not Path(candidate_checkout).is_dir()
             or manifest.get("candidate_source_sha") != admission_contract.SOURCE_SHA):
         raise PairLaunchError("pair Python preflight requires the pinned candidate checkout")
+    # This gate runs before admission and therefore before Direct.  In
+    # particular, local image IDs, rebuild comparisons and JSON booleans are
+    # not substitutes for a signature verified against an independently
+    # pinned publisher identity and issuer.
+    image_provenance = _verify_publisher_image_provenance(
+        image_ref=f"{admission_contract.IMAGE}@{admission_contract.IMAGE_ID}",
+        policy=CARPS_IMAGE_PROVENANCE_POLICY)
     from . import single_full
     try:
         python_evidence = single_full._preflight_exploration_python(
@@ -443,6 +489,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
         "runtime_descriptor_sha256": manifest["runtime_descriptor_sha256"],
         "evaluator_descriptor_sha256": manifest["evaluator_descriptor_sha256"],
         "full_preflight_sha256": hashlib.sha256(full_preflight_raw).hexdigest(),
+        "publisher_image_provenance": image_provenance,
         "exploration_python_preflight": exploration_python,
         "generated_at": current.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
         "live_models_started": False, "evaluator_started": False}

@@ -88,6 +88,12 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
     from benchmarks.autonomous_v01 import single_full
 
     pair = prepared_pair
+    monkeypatch.setattr(pair_diagnostic_runner, "CARPS_IMAGE_PROVENANCE_POLICY",
+                        {"certificate_identity": "publisher@example.invalid",
+                         "oidc_issuer": "https://issuer.example.invalid"})
+    monkeypatch.setattr(pair_diagnostic_runner, "_verify_publisher_image_provenance",
+                        lambda **_kwargs: {"status": "PUBLISHER_VERIFIED",
+                                           "image_ref": f"{admission_contract.IMAGE}@{admission_contract.IMAGE_ID}"})
     manifest_path = pair["paths"]["manifest"]
     manifest = json.loads(manifest_path.read_text())
     manifest["full_single_manifest_sha256"] = "d" * 64
@@ -130,6 +136,8 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
         "python_prefix": pinned_prefix, "pydantic_version": "test-version",
         "pinned_cli_path": pinned_cli,
     }
+    assert result["publisher_image_provenance"]["status"] == "PUBLISHER_VERIFIED"
+    assert json.loads(output.read_text())["publisher_image_provenance"] == result["publisher_image_provenance"]
     assert output.is_file()
 
     output = pair["tmp"] / "blocked-pair-preflight.json"
@@ -141,6 +149,76 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
             manifest_path=manifest_path, full_preflight_path=full_preflight_path,
             candidate_checkout=checkout, python_binary=binary, output_path=output)
     assert not output.exists()
+
+
+def test_pair_preflight_stops_before_direct_when_publisher_policy_is_missing(prepared_pair, monkeypatch):
+    from datetime import datetime, timezone
+    from benchmarks.autonomous_v01 import single_full
+
+    pair = prepared_pair
+    manifest_path = pair["paths"]["manifest"]
+    manifest = json.loads(manifest_path.read_text())
+    manifest["full_single_manifest_sha256"] = "d" * 64
+    manifest["runtime_descriptor_sha256"] = hashlib.sha256(pair["paths"]["runtime"].read_bytes()).hexdigest()
+    manifest["evaluator_descriptor_sha256"] = hashlib.sha256(pair["paths"]["evaluator"].read_bytes()).hexdigest()
+    manifest["manifest_sha256"] = canonical_sha({k: v for k, v in manifest.items() if k != "manifest_sha256"})
+    manifest_path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+    full_path = pair["tmp"] / "full-preflight.json"
+    full_path.write_text(json.dumps({"status": "READY_SINGLE_FULL_DEV", "blockers": [],
+        "manifest_sha256": manifest["full_single_manifest_sha256"], "task_id": manifest["task_id"],
+        "candidate_source_sha": admission_contract.SOURCE_SHA,
+        "generated_at": datetime.now(timezone.utc).isoformat()}))
+    checkout = pair["tmp"] / "checkout"
+    checkout.mkdir()
+    output = pair["tmp"] / "no-provenance.json"
+    monkeypatch.setattr(pair_diagnostic_runner, "CARPS_IMAGE_PROVENANCE_POLICY", None)
+    monkeypatch.setattr(single_full, "_preflight_exploration_python",
+                        lambda *_args: pytest.fail("Python/Direct gate must not run after missing provenance"))
+    with pytest.raises(PairLaunchError, match="trust policy is not configured"):
+        pair_diagnostic_runner.create_pair_preflight(manifest_path=manifest_path,
+            full_preflight_path=full_path, candidate_checkout=checkout,
+            python_binary="/unused/python", output_path=output)
+    assert not output.exists()
+
+
+def test_cosign_image_provenance_verification_is_digest_and_identity_bound():
+    calls = []
+
+    class Result:
+        returncode = 0
+        stdout = '[{"verified":true}]'
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return Result()
+
+    digest = f"{admission_contract.IMAGE}@{admission_contract.IMAGE_ID}"
+    evidence = pair_diagnostic_runner._verify_publisher_image_provenance(
+        image_ref=digest,
+        policy={"certificate_identity": "publisher@example.invalid",
+                "oidc_issuer": "https://issuer.example.invalid"}, run=run)
+    assert evidence["status"] == "PUBLISHER_VERIFIED"
+    assert evidence["image_ref"] == digest
+    assert calls[0][0][-1] == digest
+    assert "--certificate-identity" in calls[0][0]
+    assert "--certificate-oidc-issuer" in calls[0][0]
+    assert calls[0][1]["timeout"] == 60
+
+
+@pytest.mark.parametrize("image_ref,policy,returncode,stdout", [
+    ("mutable:latest", {"certificate_identity": "p", "oidc_issuer": "i"}, 0, "proof"),
+    (f"repo@{admission_contract.IMAGE_ID}", {"certificate_identity": "p", "oidc_issuer": "i"}, 1, ""),
+    (f"repo@{admission_contract.IMAGE_ID}", {"certificate_identity": "p", "oidc_issuer": "i"}, 0, ""),
+    (f"repo@{admission_contract.IMAGE_ID}", None, 0, "proof"),
+])
+def test_cosign_image_provenance_rejects_mutable_wrong_or_untrusted_evidence(image_ref, policy, returncode, stdout):
+    class Result:
+        pass
+    result = Result()
+    result.returncode, result.stdout = returncode, stdout
+    with pytest.raises(PairLaunchError):
+        pair_diagnostic_runner._verify_publisher_image_provenance(
+            image_ref=image_ref, policy=policy, run=lambda *_args, **_kwargs: result)
 
 
 @pytest.mark.parametrize("status", sorted(pair_diagnostic_runner.NONTERMINAL))
