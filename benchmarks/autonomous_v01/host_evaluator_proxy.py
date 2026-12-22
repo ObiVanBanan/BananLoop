@@ -203,6 +203,33 @@ class HostEvaluatorProxy:
             )
             self._worker.join(timeout=1.0)
             worker_alive = self._worker.is_alive()
+        candidate_timeout_receipt_sha256 = self._verified_candidate_timeout_receipt_sha256()
+        known_candidate_timeout = (
+            not worker_alive
+            and self._error == "HOST_EVALUATOR_WORKER_FAILED"
+            and self._failure_count == 1
+            and self._evaluation_count == 0
+            and self._worker_error_class == "PublicDevScoringError"
+            and self._worker_failure_code == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+            and self._worker_cleanup_status == "CLEAN"
+            and candidate_timeout_receipt_sha256 is not None
+        )
+        if known_candidate_timeout:
+            retained = self.scratch.exists() and not self.scratch.is_symlink()
+            if retained:
+                return {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                        "failure_code": "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                        "evaluation_count": self._evaluation_count,
+                        "failure_count": self._failure_count,
+                        "last_candidate_sha256": self._last_candidate_sha,
+                        "failure_receipt_sha256": candidate_timeout_receipt_sha256,
+                        "receipt_path": str(self.host_log),
+                        "worker_error_class": self._worker_error_class,
+                        "worker_failure_code": self._worker_failure_code,
+                        "worker_cleanup_status": self._worker_cleanup_status,
+                        "cleanup_status": "RETAINED",
+                        "scratch_retained": str(self.scratch)}
+            self._error = "HOST_EVALUATOR_SCRATCH_CLEANUP_UNKNOWN"
         if worker_alive or self._error:
             retained = self.scratch.exists() and not self.scratch.is_symlink()
             return {"status": "UNKNOWN", "evaluation_count": self._evaluation_count,
@@ -239,6 +266,49 @@ class HostEvaluatorProxy:
                 "worker_cleanup_status": self._worker_cleanup_status,
                 "cleanup_status": "CLEAN" if cleaned else "UNKNOWN",
                 **({"scratch_retained": str(self.scratch)} if not cleaned else {})}
+
+    def _verified_candidate_timeout_receipt_sha256(self) -> str | None:
+        """Verify the single durable failure receipt before classifying a timeout."""
+        try:
+            if self.host_log.is_symlink() or not self.host_log.is_file():
+                return None
+            raw = self.host_log.read_bytes()
+            lines = raw.splitlines(keepends=True)
+            if len(lines) != 1 or not lines[0].endswith(b"\n"):
+                return None
+            record = json.loads(lines[0].decode("utf-8"))
+            if (not isinstance(record, dict)
+                    or (json.dumps(record, sort_keys=True, separators=(",", ":"),
+                                   allow_nan=False) + "\n").encode() != lines[0]
+                    or record.get("schema") != PROXY_SCHEMA
+                    or record.get("status") != "ERROR"
+                    or record.get("arm_id") != self.arm_id
+                    or record.get("task_id") != self.task["task_id"]
+                    or any(record.get(key) != value for key, value in self.binding.items())
+                    or record.get("error_class") != "RuntimeError"
+                    or record.get("proxy_failure") != "HOST_EVALUATOR_WORKER_FAILED"
+                    or record.get("worker_error_class") != "PublicDevScoringError"
+                    or record.get("worker_failure_code") != "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+                    or record.get("worker_cleanup_status") != "CLEAN"
+                    or record.get("candidate_sha256") != self._last_candidate_sha
+                    or not isinstance(record.get("candidate_sha256"), str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", record["candidate_sha256"])
+                    or not isinstance(record.get("request_sha256"), str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", record["request_sha256"])
+                    or not isinstance(record.get("request_id"), str)
+                    or not _REQUEST_ID.fullmatch(record["request_id"])):
+                return None
+            return hashlib.sha256(raw).hexdigest()
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError):
+            return None
+
+    def _verified_candidate_timeout_code(self) -> str | None:
+        if (self._worker_error_class == "PublicDevScoringError"
+                and self._worker_failure_code == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+                and self._worker_cleanup_status == "CLEAN"
+                and self._verified_candidate_timeout_receipt_sha256() is not None):
+            return "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+        return None
 
     def _wrapper_source(self) -> str:
         config = {
@@ -283,7 +353,8 @@ class HostEvaluatorProxy:
         """Wake queued and future wrappers immediately after scorer failure."""
         if self._response_fd is None:
             return
-        data = (json.dumps({"status": "ERROR", "error": "PINNED_PUBLIC_DEV_PROXY_FAILED"},
+        code = self._verified_candidate_timeout_code()
+        data = (json.dumps({"status": "ERROR", "error": code or "PINNED_PUBLIC_DEV_PROXY_FAILED"},
                            sort_keys=True, separators=(",", ":")) + "\n").encode()
         try:
             fd = os.open(FATAL_RESPONSE_NAME, os.O_CREAT | os.O_EXCL | os.O_WRONLY
@@ -385,18 +456,25 @@ class HostEvaluatorProxy:
             self._append_receipt(record)
         except BaseException as exc:
             self._failure_count += 1
+            candidate_digest = locals().get("candidate_sha")
+            if isinstance(candidate_digest, str) and re.fullmatch(r"[0-9a-f]{64}", candidate_digest):
+                self._last_candidate_sha = candidate_digest
             response = {"status": "ERROR", "error": "PINNED_PUBLIC_DEV_EVALUATION_FAILED"}
             self._append_receipt({"schema": PROXY_SCHEMA, "request_id": job_id,
                                   "arm_id": self.arm_id, "task_id": self.task["task_id"],
                                   **self.binding, "status": "ERROR",
                                   "request_sha256": hashlib.sha256(raw).hexdigest()
                                   if "raw" in locals() else None,
+                                  "candidate_sha256": candidate_digest,
                                   "error_class": type(exc).__name__,
                                   "proxy_failure": self._error,
                                   "worker_error_class": self._worker_error_class,
                                   "worker_failure_code": self._worker_failure_code,
                                   "worker_cleanup_status": self._worker_cleanup_status,
                                   "completed_at_epoch": time.time()})
+            code = self._verified_candidate_timeout_code()
+            if code is not None:
+                response = {"status": "ERROR", "error": code}
         finally:
             try:
                 os.unlink(name, dir_fd=self._request_fd)
@@ -565,7 +643,11 @@ while time.monotonic() < deadline:
         if failure_path.is_file() and failure_path.stat().st_size <= 16384:
             result = json.loads(failure_path.read_text(encoding="utf-8"))
             if isinstance(result, dict):
-                print(json.dumps({"status":"ERROR","error":"PINNED_PUBLIC_DEV_PROXY_FAILED"}))
+                error = result.get("error")
+                if result.get("status") == "ERROR" and error == "PUBLIC_DEV_CANDIDATE_TIMEOUT":
+                    print(json.dumps({"status":"ERROR","error":error}))
+                else:
+                    print(json.dumps({"status":"ERROR","error":"PINNED_PUBLIC_DEV_PROXY_FAILED"}))
                 raise SystemExit(1)
     except (OSError, ValueError, json.JSONDecodeError):
         pass

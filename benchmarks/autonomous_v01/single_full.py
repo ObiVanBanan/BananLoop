@@ -315,7 +315,12 @@ def create_single_full_preflight(*, manifest_path: Path,
         blockers.append("selected public DEV image ID differs from the frozen task pin")
 
     smoke_name = f"bananloop-single-full-preflight-{os.getpid()}-{int(time.time() * 1000)}"
-    smoke_command = [docker_binary, "run", "--rm", "--pull=never", "--name", smoke_name,
+    # Do not combine auto-remove with an outer subprocess timeout. Docker can
+    # finish the container (exit 0) while its asynchronous AutoRemove path is
+    # still removing it; the timed-out client then races a second `docker rm`
+    # and leaves preflight unable to prove cleanup. Keep the named container
+    # and remove it explicitly below, as the public scorer does.
+    smoke_command = [docker_binary, "run", "--pull=never", "--name", smoke_name,
                      "--network", "none", "--read-only", "--memory=256m", "--cpus=1",
                      "--pids-limit=64", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                      "--tmpfs", "/tmp:rw,noexec,nosuid,size=32m", "--entrypoint", "python",
@@ -323,9 +328,11 @@ def create_single_full_preflight(*, manifest_path: Path,
     smoke_status = "BLOCKED"
     cleanup_status = "NOT_REQUIRED"
     cleanup_errors: list[str] = []
+    cleanup_needed = False
     try:
         smoke = subprocess.run(smoke_command, capture_output=True, text=True,
                                timeout=45, check=False)
+        cleanup_needed = True
         if (smoke.returncode == 0
                 and "bananloop-single-full-sandbox-smoke" in smoke.stdout):
             smoke_status = "PASS"
@@ -333,51 +340,51 @@ def create_single_full_preflight(*, manifest_path: Path,
             blockers.append("public DEV image failed the constrained Docker sandbox smoke")
     except subprocess.TimeoutExpired:
         blockers.append("public DEV image sandbox smoke timed out")
-        cleanup_status = "REQUESTED"
-        try:
-            cleanup = subprocess.run([docker_binary, "rm", "-f", smoke_name],
-                                     capture_output=True, text=True, timeout=10, check=False)
-            if cleanup.returncode != 0:
-                cleanup_errors.append("Docker removal returned a nonzero status")
-        except (OSError, subprocess.TimeoutExpired):
-            # A timed-out client does not prove that the daemon ignored its
-            # removal request. Always inspect the exact generated container
-            # name below and preserve the uncertainty in the preflight receipt.
-            cleanup_errors.append("Docker removal request did not return before its deadline")
+        cleanup_needed = True
     except OSError:
         blockers.append("Docker sandbox smoke could not start")
-    try:
-        remaining = subprocess.run([docker_binary, "inspect", smoke_name], capture_output=True,
-                                   text=True, timeout=10, check=False)
-        absent = (remaining.returncode != 0 and
-                  ("no such object" in remaining.stderr.lower()
-                   or "no such container" in remaining.stderr.lower()))
-        if remaining.returncode == 0:
-            blockers.append("sandbox smoke left a named Docker container behind")
-            cleanup_status = "REQUESTED"
+    if cleanup_needed:
+        cleanup_status = "REQUESTED"
+        try:
             try:
                 cleanup = subprocess.run([docker_binary, "rm", "-f", smoke_name],
                                          capture_output=True, text=True, timeout=10, check=False)
                 if cleanup.returncode != 0:
                     cleanup_errors.append("Docker removal returned a nonzero status")
             except (OSError, subprocess.TimeoutExpired):
+                # The exact container may already be stopping after the smoke
+                # deadline. Inspect it below and preserve UNKNOWN if its
+                # absence cannot be confirmed.
                 cleanup_errors.append("Docker removal request did not return before its deadline")
-            try:
-                verified = subprocess.run([docker_binary, "inspect", smoke_name],
-                                          capture_output=True, text=True, timeout=10, check=False)
-                absent = (verified.returncode != 0 and
-                          ("no such object" in verified.stderr.lower()
-                           or "no such container" in verified.stderr.lower()))
-                if verified.returncode == 0:
-                    cleanup_errors.append("named sandbox container remains after removal")
-            except (OSError, subprocess.TimeoutExpired):
-                cleanup_errors.append("Docker removal verification did not return before its deadline")
-        elif not absent:
-            cleanup_errors.append("Docker inspect could not prove the sandbox container absent")
-        cleanup_status = "CLEAN" if absent else "UNKNOWN"
-    except (OSError, subprocess.TimeoutExpired):
-        cleanup_status = "UNKNOWN"
-        cleanup_errors.append("Docker container inventory did not return before its deadline")
+            absent = False
+            saw_container = False
+            for attempt in range(5):
+                try:
+                    remaining = subprocess.run([docker_binary, "inspect", smoke_name],
+                                               capture_output=True, text=True,
+                                               timeout=10, check=False)
+                    absent = (remaining.returncode != 0 and
+                              ("no such object" in remaining.stderr.lower()
+                               or "no such container" in remaining.stderr.lower()))
+                    if absent:
+                        break
+                    if remaining.returncode == 0:
+                        saw_container = True
+                    else:
+                        cleanup_errors.append("Docker inspect could not prove the sandbox container absent")
+                        break
+                except (OSError, subprocess.TimeoutExpired):
+                    cleanup_errors.append("Docker container inventory did not return before its deadline")
+                    break
+                if attempt < 4:
+                    time.sleep(0.25)
+            if saw_container and not absent:
+                blockers.append("sandbox smoke left a named Docker container behind")
+                cleanup_errors.append("named sandbox container remains after removal")
+            cleanup_status = "CLEAN" if absent else "UNKNOWN"
+        except (OSError, subprocess.SubprocessError):
+            cleanup_status = "UNKNOWN"
+            cleanup_errors.append("Docker cleanup failed before absence verification")
     if cleanup_status == "UNKNOWN":
         blockers.append("sandbox container cleanup could not be verified")
     generated_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

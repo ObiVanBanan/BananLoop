@@ -1335,6 +1335,18 @@ class CodexDirectBackend:
         except OSError:
             return terminal("FAILED_TASK_INSTRUCTION_PIN")
         (repo / "TASK-INSTRUCTION.md").write_text(instruction, encoding="utf-8")
+        task_advisory = ""
+        if task.get("task_id") == "carps-star-discrepancy-subset-select":
+            task_advisory = (
+                "\n\nHard runtime requirement for this task: select(points, k, seed, "
+                "time_budget_s) receives time_budget_s=10.0 and must return a valid "
+                "k-index subset within that budget on every cloud. Check the deadline "
+                "before and during iterative work; use bounded loops and keep the best "
+                "valid subset so you can stop optimization and return before expiry. "
+                "The process is killed at time_budget_s + 5 seconds from process start, "
+                "including interpreter startup and imports; do not rely on that kill "
+                "allowance as extra optimization time.\n"
+            )
         prompt = (
             "You are the Codex Direct arm in a preregistered AutoResearchExam study. "
             "Work only in this repository. Iteratively inspect the task, implement and improve "
@@ -1345,12 +1357,17 @@ class CodexDirectBackend:
             "use arbitrary external services. Use required Orca ChatGPT consultation only as "
             "permitted by project instructions, without private or hidden benchmark material. Use "
             "only the pinned public DEV command through the host evaluator proxy for scoring; do "
+            "run the command exactly as printed. Do not replace its `python` executable with an "
+            "absolute interpreter path or invoke public_dev_cli through another executable: PATH "
+            "routes the printed command through the trusted proxy, while alternate invocations "
+            "run outside it and cannot produce evaluator receipts. "
             "not compare against another arm. If project instructions require an Orca ChatGPT consultation but its "
             "browser is unavailable, report the exact error and continue the benchmark work when "
             "the task and pinned DEV command remain available; consultation failure alone does not "
             "block this arm. Never send hidden benchmark material to chat. Do not claim a DEV score "
             "unless the host evaluator produced a feedback receipt. Task:\n\n" + instruction + "\n\nPinned DEV command: "
-            + shlex.join(dev_command) + f"\nReasoning setting: {self.reasoning}."
+            + shlex.join(dev_command) + task_advisory
+            + f"\nReasoning setting: {self.reasoning}."
         )
         log = arm_root / "codex-events.jsonl"
         stderr = arm_root / "codex-stderr.log"
@@ -1517,10 +1534,18 @@ class CodexDirectBackend:
         if (host_evaluator_summary is not None
                 and host_evaluator_summary.get("status") == "UNKNOWN"):
             status = "INTERRUPTED_UNKNOWN"
+        elif (host_evaluator_summary is not None
+              and host_evaluator_summary.get("status") == "FAILED"
+              and host_evaluator_summary.get("failure_code") == "PUBLIC_DEV_CANDIDATE_TIMEOUT"):
+            status = "FAILED_PUBLIC_DEV_CANDIDATE_TIMEOUT"
         if host_evaluator_summary is None:
             public_dev_evaluation_status = "NOT_CONFIGURED"
         elif host_evaluator_summary.get("status") != "CLEAN":
-            public_dev_evaluation_status = "UNKNOWN"
+            public_dev_evaluation_status = (
+                "FAILED" if (host_evaluator_summary.get("status") == "FAILED"
+                             and host_evaluator_summary.get("failure_code")
+                             == "PUBLIC_DEV_CANDIDATE_TIMEOUT") else "UNKNOWN"
+            )
         elif host_evaluator_summary.get("evaluation_count") == 0:
             public_dev_evaluation_status = "NOT_EVALUATED"
         else:

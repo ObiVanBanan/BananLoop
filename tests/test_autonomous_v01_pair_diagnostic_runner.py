@@ -1,0 +1,382 @@
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from benchmarks.autonomous_v01 import pair_diagnostic_admission as admission_contract
+from benchmarks.autonomous_v01 import pair_diagnostic_runner
+from benchmarks.autonomous_v01.pair_diagnostic_runner import (
+    PairLaunchError, run_admitted_pair,
+)
+from benchmarks.autonomous_v01.runner import HARBOR_BINARY, canonical_sha
+
+
+def test_live_pair_defaults_to_the_preflight_harbor_binary():
+    args = pair_diagnostic_runner._parser().parse_args([
+        "run", "--manifest", "/manifest.json", "--preflight", "/preflight.json",
+        "--runtime-descriptor", "/runtime.json", "--evaluator-descriptor", "/evaluator.json",
+        "--state-root", "/state", "--work-root", "/work", "--output-root", "/output",
+        "--archive-root", "/archive",
+    ])
+
+    assert args.harbor == HARBOR_BINARY
+
+
+def test_direct_completion_without_host_evaluator_grade_stops_before_full():
+    result = pair_diagnostic_runner._require_graded_direct_evaluator_receipt({
+        "status": "COMPLETED", "public_dev_evaluation_status": "NOT_EVALUATED",
+        "host_evaluator": {"status": "CLEAN", "evaluation_count": 0},
+    })
+
+    assert result["status"] == "POST_DISPATCH_REJECTED"
+    assert result["failure_reason"] == "DIRECT_PUBLIC_DEV_GRADED_RECEIPT_MISSING"
+
+
+def test_direct_completion_with_host_evaluator_grade_can_continue():
+    result = {"status": "COMPLETED", "public_dev_evaluation_status": "EVALUATED",
+              "host_evaluator": {"status": "CLEAN", "evaluation_count": 1}}
+
+    assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
+
+
+def test_full_dispatch_receipt_result_is_unwrapped_before_pair_terminal_classification():
+    # The real Full path returns a dispatch receipt containing launch_full_arm's
+    # report wrapper, whose arm result is nested at report["result"].
+    receipt = {
+        "schema": "bananloop-single-full-dispatch-receipt-v1",
+        "cleanup_status": "CLEANED",
+        "result": {
+            "schema": "bananloop-full-arm-launch-report-v1",
+            "worker": {"status": "COMPLETED"},
+            "result": {
+                "status": "CHAMPION_RECOVERY_FAILED",
+                "usage_unknown": True,
+                "final_artifact": {"status": "CAPTURED"},
+            },
+        },
+    }
+
+    arm_result = pair_diagnostic_runner._full_arm_result_from_dispatch_receipt(receipt)
+    assert arm_result["status"] == "CHAMPION_RECOVERY_FAILED"
+    assert arm_result["usage_unknown"] is True
+    assert arm_result["final_artifact"]["status"] == "CAPTURED"
+
+
+@pytest.mark.parametrize("value", [None, {}, {"result": None}])
+def test_full_dispatch_receipt_without_arm_result_is_empty(value):
+    assert pair_diagnostic_runner._full_arm_result_from_dispatch_receipt(value) == {}
+
+
+def test_known_candidate_timeout_is_terminal_rejection_before_full():
+    result = pair_diagnostic_runner._require_graded_direct_evaluator_receipt({
+        "status": "FAILED_PUBLIC_DEV_CANDIDATE_TIMEOUT",
+        "public_dev_evaluation_status": "FAILED",
+        "host_evaluator": {"status": "FAILED",
+                           "failure_code": "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                           "worker_cleanup_status": "CLEAN",
+                           "cleanup_status": "RETAINED",
+                           "failure_receipt_sha256": "a" * 64,
+                           "last_candidate_sha256": "b" * 64},
+        "final_artifact": {"status": "CAPTURED", "entrypoint_sha256": "b" * 64},
+    })
+
+    assert result["status"] == "POST_DISPATCH_REJECTED"
+    assert result["failure_reason"] == "DIRECT_PUBLIC_DEV_CANDIDATE_TIMEOUT"
+
+
+def test_known_candidate_timeout_without_bound_receipt_stays_ungraded():
+    result = pair_diagnostic_runner._require_graded_direct_evaluator_receipt({
+        "status": "FAILED_PUBLIC_DEV_CANDIDATE_TIMEOUT",
+        "public_dev_evaluation_status": "FAILED",
+        "host_evaluator": {"status": "FAILED",
+                           "failure_code": "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                           "worker_cleanup_status": "CLEAN", "cleanup_status": "RETAINED",
+                           "failure_receipt_sha256": "a" * 64,
+                           "last_candidate_sha256": "b" * 64},
+        "final_artifact": {"status": "CAPTURED", "entrypoint_sha256": "c" * 64},
+    })
+
+    assert result["status"] == "INTERRUPTED_UNKNOWN"
+    assert result["failure_reason"] == "DIRECT_CANDIDATE_TIMEOUT_RECEIPT_UNVERIFIED"
+
+
+def test_candidate_timeout_with_unverified_worker_cleanup_is_not_downgraded():
+    result = pair_diagnostic_runner._require_graded_direct_evaluator_receipt({
+        "status": "INTERRUPTED_UNKNOWN", "public_dev_evaluation_status": "UNKNOWN",
+        "host_evaluator": {"status": "UNKNOWN",
+                           "failure_code": "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                           "worker_cleanup_status": "UNKNOWN"},
+    })
+
+    assert result["status"] == "INTERRUPTED_UNKNOWN"
+
+
+def test_ungraded_direct_rejection_stops_before_full_dispatch(prepared_pair):
+    pair = prepared_pair
+    calls = []
+
+    def dispatch(task, system, root, deadline, usage):
+        calls.append(system)
+        if system == "codex_direct":
+            return pair_diagnostic_runner._require_graded_direct_evaluator_receipt({
+                "status": "COMPLETED", "public_dev_evaluation_status": "NOT_EVALUATED",
+                "host_evaluator": {"status": "CLEAN", "evaluation_count": 0},
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            })
+        raise AssertionError("Full must not dispatch after ungraded Direct completion")
+
+    outcome = _call(pair, dispatch, lambda *_args: None)
+
+    assert calls == ["codex_direct"]
+    assert outcome["status"] == "STOPPED_AFTER_REJECTION"
+    full = json.loads((pair["run_root"] / admission_contract.ARM_IDS[1] / "result.json").read_text())
+    assert full["result"]["status"] == "NOT_DISPATCHED_AFTER_PAIR_ABORT"
+
+
+def test_bound_candidate_timeout_stops_pair_before_full_dispatch(prepared_pair):
+    pair = prepared_pair
+    calls = []
+
+    def dispatch(task, system, root, deadline, usage):
+        calls.append(system)
+        if system == "codex_direct":
+            return pair_diagnostic_runner._require_graded_direct_evaluator_receipt({
+                "status": "FAILED_PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                "public_dev_evaluation_status": "FAILED",
+                "host_evaluator": {"status": "FAILED",
+                                   "failure_code": "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                                   "worker_cleanup_status": "CLEAN",
+                                   "cleanup_status": "RETAINED",
+                                   "failure_receipt_sha256": "a" * 64,
+                                   "last_candidate_sha256": "b" * 64},
+                "final_artifact": {"status": "CAPTURED",
+                                   "entrypoint_sha256": "b" * 64},
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "usage_unknown": False,
+            })
+        raise AssertionError("Full must not dispatch after a verified Direct timeout")
+
+    outcome = _call(pair, dispatch, lambda *_args: None)
+
+    assert calls == ["codex_direct"]
+    assert outcome["status"] == "STOPPED_AFTER_REJECTION"
+    direct = json.loads((pair["run_root"] / admission_contract.ARM_IDS[0] / "result.json").read_text())
+    assert direct["result"]["failure_reason"] == "DIRECT_PUBLIC_DEV_CANDIDATE_TIMEOUT"
+    full = json.loads((pair["run_root"] / admission_contract.ARM_IDS[1] / "result.json").read_text())
+    assert full["result"]["status"] == "NOT_DISPATCHED_AFTER_PAIR_ABORT"
+
+
+@pytest.fixture
+def prepared_pair(tmp_path, monkeypatch):
+    ledger = tmp_path / "ledger"
+    monkeypatch.setattr(admission_contract, "GLOBAL_LEDGER", ledger)
+    ledger.mkdir()
+    task_id = admission_contract.TASK_ID
+    arms = [{"arm_id": f"{task_id}--codex_direct", "system": "codex_direct"},
+            {"arm_id": f"{task_id}--bananloop_full", "system": "bananloop_full"}]
+    manifest = {"schema": admission_contract.MANIFEST_SCHEMA, "task_id": task_id,
+        "candidate_source_sha": admission_contract.SOURCE_SHA, "model": "gpt-6-luna",
+        "reasoning": "medium", "seconds_per_arm": 3600, "capacity": 1,
+        "stop_on_unknown": True, "arms": arms,
+        "arm_ids": [arm["arm_id"] for arm in arms],
+        "task_sha256": admission_contract.TASK_SHA256, "image": admission_contract.IMAGE,
+        "image_id": admission_contract.IMAGE_ID, "fixture_sha256": "a" * 64,
+        "task": {"task_id": task_id, "adapter": {"candidate_path": "select_subset.py"}}}
+    manifest["manifest_sha256"] = canonical_sha(manifest)
+    paths = {name: tmp_path / f"{name}.json" for name in
+             ("manifest", "preflight", "runtime", "evaluator")}
+    def write(path, value):
+        raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+        path.write_bytes(raw)
+        return hashlib.sha256(raw).hexdigest()
+    manifest_file_sha = write(paths["manifest"], manifest)
+    preflight_sha = write(paths["preflight"], {"schema": admission_contract.PREFLIGHT_SCHEMA,
+        "status": "READY", "manifest_sha256": manifest_file_sha})
+    runtime_sha = write(paths["runtime"], {"task_id": task_id, "fixture_sha256": "a" * 64})
+    evaluator_sha = write(paths["evaluator"], {"task_id": task_id, "fixture_sha256": "a" * 64})
+    claim_path = ledger / "single-carps-pair.json"
+    approved_roots = {"state": str(tmp_path / "state"), "output": str(tmp_path / "run"),
+        "work": str(tmp_path / "work"), "archive": str(tmp_path / "archive"),
+        "parent": str(tmp_path / "historical"), "old_supplemental": [str(tmp_path / "old")]}
+    claim = {"schema": "bananloop-autonomous-v01-carps-pair-claim-v1",
+        "grant_sha256": "b" * 64, "authorization_task_id": "task_test_pair",
+        "dispatch_id": "ctx_test_pair", "manifest_sha256": manifest_file_sha,
+        "preflight_sha256": preflight_sha, "runtime_descriptor_sha256": runtime_sha,
+        "evaluator_descriptor_sha256": evaluator_sha, "reconciliation_sha256": "c" * 64,
+        "roots": approved_roots}
+    write(claim_path, claim)
+    recovery_claim_path = ledger / "carps-reconciled-pair-claim.json"
+    recovery_claim = {"schema": "bananloop-autonomous-v01-carps-reconciled-pair-claim-v1",
+        "state": "ONE_USE_RECOVERY_AVAILABLE", "authorization_task_id": "task_test_pair",
+        "dispatch_id": "ctx_test_pair", "reconciliation_sha256": "c" * 64,
+        "allowed_exploration_attempts": 1}
+    write(recovery_claim_path, recovery_claim)
+    consumed = {"schema": "bananloop-autonomous-v01-carps-reconciled-pair-claim-consumption-v1",
+        "state": "CONSUMED_NO_REPLAY", "pair_claim_sha256": hashlib.sha256(claim_path.read_bytes()).hexdigest(),
+        "claim_sha256": hashlib.sha256(recovery_claim_path.read_bytes()).hexdigest(),
+        "reconciliation_sha256": "c" * 64}
+    write(ledger / "carps-reconciled-pair-claim-consumed.json", consumed)
+    pair_admission = {"status": "PAIR_ADMITTED_ONCE", "claim_path": str(claim_path),
+        "grant_sha256": "b" * 64, "authorization_task_id": "task_test_pair", "dispatch_id": "ctx_test_pair",
+        "roots": approved_roots}
+    protected = tmp_path / "historical-unknown.json"
+    protected.write_text('{"status":"STOPPED_UNKNOWN"}\n')
+    historical_root, old_root = tmp_path / "historical", tmp_path / "old"
+    historical_root.mkdir(); old_root.mkdir()
+    (historical_root / "parent-state.json").write_text('{"status":"STOPPED_UNKNOWN"}\n')
+    return {"tmp": tmp_path, "paths": paths, "manifest": manifest,
+        "claim_path": claim_path, "admission": pair_admission,
+        "protected": protected, "protected_sha": hashlib.sha256(protected.read_bytes()).hexdigest(),
+        "protected_roots": [historical_root, old_root],
+        "run_root": tmp_path / "run", "archive_root": tmp_path / "archive"}
+
+
+def _call(pair, dispatch, scorer, **overrides):
+    args = {"admission": pair["admission"], "claim_path": pair["claim_path"],
+        "manifest_path": pair["paths"]["manifest"], "preflight_path": pair["paths"]["preflight"],
+        "runtime_descriptor_path": pair["paths"]["runtime"],
+        "evaluator_descriptor_path": pair["paths"]["evaluator"],
+        "state_root": pair["tmp"] / "state", "work_root": pair["tmp"] / "work",
+        "protected_roots": pair["protected_roots"],
+        "run_root": pair["run_root"], "archive_root": pair["archive_root"],
+        "dispatch_arm": dispatch, "scorer": scorer, "clock": lambda: 100.0,
+        "protected_receipts": {pair["protected"]: pair["protected_sha"]}}
+    args.update(overrides)
+    return run_admitted_pair(**args)
+
+
+def test_offline_dispatch_pair_is_serial_and_freezes_both_before_scoring(prepared_pair):
+    pair = prepared_pair
+    calls = []
+    def dispatch(task, system, root, deadline, usage):
+        calls.append(system)
+        assert deadline == 3700.0
+        (root / "final-artifacts").mkdir()
+        payload = f"{system}-candidate".encode()
+        (root / "final-artifacts" / "select_subset.py").write_bytes(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        usage.record(f"{task['task_id']}--{system}", "fake-provider",
+                     {"model_calls": 1, "usage": {"input_tokens": 11, "output_tokens": 7}})
+        return {"status": "COMPLETED", "usage": {"input_tokens": 11, "output_tokens": 7},
+            "final_artifact": {"status": "CAPTURED", "entrypoint": "select_subset.py",
+                "entrypoint_sha256": digest, "files": [{"path": "select_subset.py",
+                    "sha256": digest, "size_bytes": len(payload)}]}}
+    scored = []
+    def scorer(task_id, files):
+        assert (pair["archive_root"] / "SHA256SUMS.json").is_file()
+        for system in ("codex_direct", "bananloop_full"):
+            path = pair["archive_root"] / f"{task_id}--{system}" / "final-artifacts" / "select_subset.py"
+            assert path.is_file() and path.stat().st_mode & 0o222 == 0
+        scored.append((task_id, dict(files)))
+        return 0.75
+    outcome = _call(pair, dispatch, scorer)
+    assert calls == ["codex_direct", "bananloop_full"]
+    assert outcome["status"] == "ARCHIVED_AND_SCORED"
+    assert len(scored) == 2
+    assert (pair["archive_root"] / admission_contract.ARM_IDS[0] / "result.json").is_file()
+    assert (pair["archive_root"] / admission_contract.ARM_IDS[1] / "usage-summary.json").is_file()
+    assert hashlib.sha256(pair["protected"].read_bytes()).hexdigest() == pair["protected_sha"]
+    with pytest.raises(PairLaunchError, match="roots|claim|consumed"):
+        _call(pair, dispatch, scorer, run_root=pair["tmp"] / "replay-run",
+              archive_root=pair["tmp"] / "replay-archive")
+
+
+def test_first_arm_unknown_stops_before_full_approval_or_dispatch(prepared_pair):
+    pair = prepared_pair
+    calls, scores = [], []
+    def dispatch(task, system, root, deadline, usage):
+        calls.append(system)
+        return {"status": "INTERRUPTED_UNKNOWN", "usage": "UNKNOWN", "usage_unknown": True}
+    outcome = _call(pair, dispatch, lambda *args: scores.append(args))
+    assert calls == ["codex_direct"]
+    assert scores == []
+    assert outcome["status"] == "STOPPED_UNKNOWN"
+    second = json.loads((pair["run_root"] / admission_contract.ARM_IDS[1] / "result.json").read_text())
+    assert second["result"]["status"] == "NOT_DISPATCHED_AFTER_UNKNOWN"
+    assert not pair["archive_root"].exists()
+
+
+def test_full_unknown_has_no_comparative_scoring(prepared_pair):
+    pair = prepared_pair
+    calls, scores = [], []
+    def dispatch(task, system, root, deadline, usage):
+        calls.append(system)
+        if system == "bananloop_full":
+            return {"status": "UNKNOWN", "usage": "UNKNOWN", "usage_unknown": True}
+        (root / "final-artifacts").mkdir()
+        data = b"candidate"
+        (root / "final-artifacts" / "select_subset.py").write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        usage.record("direct", "fake", {"usage": {"input_tokens": 1, "output_tokens": 2}})
+        return {"status": "COMPLETED", "usage": {"input_tokens": 1, "output_tokens": 2},
+            "final_artifact": {"status": "CAPTURED", "entrypoint": "select_subset.py",
+                "entrypoint_sha256": digest, "files": [{"path": "select_subset.py",
+                    "sha256": digest, "size_bytes": len(data)}]}}
+    outcome = _call(pair, dispatch, lambda *args: scores.append(args))
+    assert calls == ["codex_direct", "bananloop_full"]
+    assert scores == [] and outcome["status"] == "STOPPED_UNKNOWN"
+
+
+def test_manifest_pin_mutation_and_unknown_usage_do_not_score(prepared_pair):
+    pair = prepared_pair
+    manifest = pair["manifest"]
+    manifest["fixture_sha256"] = "c" * 64
+    manifest["manifest_sha256"] = canonical_sha({k: v for k, v in manifest.items() if k != "manifest_sha256"})
+    pair["paths"]["manifest"].write_text(json.dumps(manifest))
+    calls, scores = [], []
+    with pytest.raises(PairLaunchError, match="claim|changed"):
+        _call(pair, lambda *args: calls.append(args), lambda *args: scores.append(args))
+    assert calls == scores == []
+
+
+def test_offline_cli_dispatch_uses_pair_launcher_and_fake_provider(prepared_pair):
+    pair = prepared_pair
+    admission_path = pair["tmp"] / "offline-admission.json"
+    admission_path.write_text(json.dumps(pair["admission"], sort_keys=True))
+    paths = pair["paths"]
+    command = [sys.executable, "-m", "benchmarks.autonomous_v01.pair_diagnostic_runner", "run",
+        "--manifest", str(paths["manifest"]), "--preflight", str(paths["preflight"]),
+        "--runtime-descriptor", str(paths["runtime"]), "--evaluator-descriptor", str(paths["evaluator"]),
+        "--state-root", str(pair["tmp"] / "state"), "--work-root", str(pair["tmp"] / "work"),
+        "--output-root", str(pair["run_root"]), "--archive-root", str(pair["archive_root"]),
+        "--offline-fake", "--offline-test-ledger", str(pair["claim_path"].parent),
+        "--offline-admission", str(admission_path)]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = "src:." + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    proc = subprocess.run(command, cwd=Path(__file__).resolve().parents[1], env=env,
+                          capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["status"] == "ARCHIVED_AND_SCORED"
+    assert result["scores"]["arms"]["codex_direct"]["status"] == "SCORED"
+    assert result["scores"]["arms"]["bananloop_full"]["status"] == "SCORED"
+
+
+def test_offline_cli_unknown_consumes_pair_and_stops_before_full(prepared_pair):
+    pair = prepared_pair
+    admission_path = pair["tmp"] / "offline-admission.json"
+    admission_path.write_text(json.dumps(pair["admission"], sort_keys=True))
+    paths = pair["paths"]
+    command = [sys.executable, "-m", "benchmarks.autonomous_v01.pair_diagnostic_runner", "run",
+        "--manifest", str(paths["manifest"]), "--preflight", str(paths["preflight"]),
+        "--runtime-descriptor", str(paths["runtime"]), "--evaluator-descriptor", str(paths["evaluator"]),
+        "--state-root", str(pair["tmp"] / "state"), "--work-root", str(pair["tmp"] / "work"),
+        "--output-root", str(pair["run_root"]), "--archive-root", str(pair["archive_root"]),
+        "--offline-fake", "--offline-unknown-on", "codex_direct",
+        "--offline-test-ledger", str(pair["claim_path"].parent),
+        "--offline-admission", str(admission_path)]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = "src:." + (":" + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    proc = subprocess.run(command, cwd=Path(__file__).resolve().parents[1], env=env,
+                          capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 2, proc.stderr
+    result = json.loads(proc.stdout)
+    assert result["status"] == "STOPPED_UNKNOWN"
+    assert not pair["archive_root"].exists()
+    second = json.loads((pair["run_root"] / admission_contract.ARM_IDS[1] / "result.json").read_text())
+    assert second["result"]["status"] == "NOT_DISPATCHED_AFTER_UNKNOWN"
+    assert not any((pair["run_root"] / "codex_direct").glob("**/*"))

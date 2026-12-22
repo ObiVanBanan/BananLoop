@@ -120,6 +120,41 @@ def test_host_proxy_rejects_changed_task_image_or_candidate_command(tmp_path):
 
 
 @POSIX_QUEUE_ONLY
+def test_absolute_python_bypass_has_no_trusted_receipt_and_is_rejected(tmp_path):
+    from benchmarks.autonomous_v01.pair_diagnostic_runner import (
+        _require_graded_direct_evaluator_receipt,
+    )
+
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=ArmDeadline.start(10),
+                               score_callback=lambda *_args: pytest.fail("must not score"))
+    wrapper_dir = proxy.start()
+    try:
+        # Match the bypass pattern in the live transcript without running a
+        # benchmark command: absolute sys.executable ignores the PATH shim.
+        bypass = subprocess.run(
+            [sys.executable, "-c", "print('PUBLIC_DEV_IMAGE_PIN_MISMATCH')"],
+            cwd=repo, env={**os.environ, "PATH": str(wrapper_dir) + os.pathsep + os.environ.get("PATH", "")},
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        assert bypass.returncode == 0
+        assert "PUBLIC_DEV_IMAGE_PIN_MISMATCH" in bypass.stdout
+    finally:
+        summary = proxy.close()
+
+    assert summary["status"] == "CLEAN"
+    assert summary["evaluation_count"] == 0
+    assert (arm / "host-evaluator-feedback.jsonl").read_text() == ""
+    guarded = _require_graded_direct_evaluator_receipt({
+        "status": "COMPLETED", "public_dev_evaluation_status": "NOT_EVALUATED",
+        "host_evaluator": summary,
+    })
+    assert guarded["status"] == "POST_DISPATCH_REJECTED"
+    assert guarded["failure_reason"] == "DIRECT_PUBLIC_DEV_GRADED_RECEIPT_MISSING"
+
+
+@POSIX_QUEUE_ONLY
 def test_host_proxy_rejects_symlink_candidate_without_scoring(tmp_path):
     repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     outside = tmp_path / "outside.py"
@@ -339,18 +374,26 @@ def test_host_proxy_refuses_malformed_or_partial_hash_binding(tmp_path):
         )
 
 
-@pytest.mark.parametrize("worker_cleanup,expected_failure", [
-    ("CLEAN", "HOST_EVALUATOR_WORKER_FAILED"),
-    ("UNKNOWN", "HOST_EVALUATOR_WORKER_FAILED_CLEANUP_UNKNOWN"),
+@pytest.mark.parametrize(("worker_cleanup", "error_class", "failure_code",
+                          "expected_status", "expected_failure"), [
+    ("CLEAN", "ValueError", "PUBLIC_DEV_CONTAINER_START_TIMEOUT",
+     "UNKNOWN", "HOST_EVALUATOR_WORKER_FAILED"),
+    ("UNKNOWN", "ValueError", "PUBLIC_DEV_CONTAINER_START_TIMEOUT",
+     "UNKNOWN", "HOST_EVALUATOR_WORKER_FAILED_CLEANUP_UNKNOWN"),
+    ("CLEAN", "PublicDevScoringError", "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+     "FAILED", "PUBLIC_DEV_CANDIDATE_TIMEOUT"),
+    ("CLEAN", "ValueError", "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+     "UNKNOWN", "HOST_EVALUATOR_WORKER_FAILED"),
 ])
 @POSIX_QUEUE_ONLY
 def test_host_proxy_records_safe_worker_error_and_retains_unknown_scratch(
-        tmp_path, worker_cleanup, expected_failure):
+        tmp_path, worker_cleanup, error_class, failure_code, expected_status,
+        expected_failure):
     repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
     error_record = {
         "schema": "bananloop-autonomous-v01-host-public-dev-worker-error-v1",
-        "status": "ERROR", "error_class": "ValueError",
-        "failure_code": "PUBLIC_DEV_CONTAINER_START_TIMEOUT",
+        "status": "ERROR", "error_class": error_class,
+        "failure_code": failure_code,
         "cleanup_status": worker_cleanup,
     }
     command = [sys.executable, "-c",
@@ -364,35 +407,82 @@ def test_host_proxy_records_safe_worker_error_and_retains_unknown_scratch(
     proxy.start()
     response = _run_wrapper(proxy, repo, runtime["dev_command"])
     assert response.returncode != 0
+    if expected_status == "FAILED":
+        assert proxy._verified_candidate_timeout_receipt_sha256() is not None
+    if expected_status == "FAILED":
+        assert json.loads(response.stdout)["error"] == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
     # Once the trusted worker has failed, later retries must fail closed
     # immediately instead of waiting until the arm deadline for an absent worker.
     started = time.monotonic()
     retry = _run_wrapper(proxy, repo, runtime["dev_command"])
     assert time.monotonic() - started < 2
     assert retry.returncode != 0
-    assert json.loads(retry.stdout)["error"] == "PINNED_PUBLIC_DEV_PROXY_FAILED"
+    expected_retry_error = ("PUBLIC_DEV_CANDIDATE_TIMEOUT" if expected_status == "FAILED"
+                            else "PINNED_PUBLIC_DEV_PROXY_FAILED")
+    assert json.loads(retry.stdout)["error"] == expected_retry_error
     summary = proxy.close()
-    assert summary["status"] == "UNKNOWN"
+    assert summary["status"] == expected_status
     assert summary["failure"] == expected_failure
-    assert summary["worker_error_class"] == "ValueError"
-    assert summary["worker_failure_code"] == "PUBLIC_DEV_CONTAINER_START_TIMEOUT"
+    assert summary["worker_error_class"] == error_class
+    assert summary["worker_failure_code"] == failure_code
     assert summary["worker_cleanup_status"] == worker_cleanup
     receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[-1])
     assert receipt["status"] == "ERROR"
-    assert receipt["proxy_failure"] == expected_failure
-    assert receipt["worker_error_class"] == "ValueError"
-    assert receipt["worker_failure_code"] == "PUBLIC_DEV_CONTAINER_START_TIMEOUT"
+    assert receipt["proxy_failure"] == (
+        "HOST_EVALUATOR_WORKER_FAILED_CLEANUP_UNKNOWN" if worker_cleanup == "UNKNOWN"
+        else "HOST_EVALUATOR_WORKER_FAILED"
+    )
+    assert receipt["worker_error_class"] == error_class
+    assert receipt["worker_failure_code"] == failure_code
     assert receipt["worker_cleanup_status"] == worker_cleanup
     scratch = proxy.scratch
     manager = proxy._scratch
-    if worker_cleanup == "UNKNOWN":
+    if expected_status == "UNKNOWN":
         assert summary["cleanup_status"] == "RETAINED"
         assert scratch.is_dir()
         del proxy
         gc.collect()
         assert scratch.is_dir(), "unknown scratch must survive proxy finalization"
+    else:
+        assert summary["failure_code"] == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+        assert summary["cleanup_status"] == "RETAINED"
     manager.cleanup()
     assert not scratch.exists()
+
+
+@POSIX_QUEUE_ONLY
+def test_host_proxy_candidate_timeout_receipt_candidate_hash_mismatch_stays_unknown(tmp_path):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    error_record = {
+        "schema": "bananloop-autonomous-v01-host-public-dev-worker-error-v1",
+        "status": "ERROR", "error_class": "PublicDevScoringError",
+        "failure_code": "PUBLIC_DEV_CANDIDATE_TIMEOUT", "cleanup_status": "CLEAN",
+    }
+    command = [sys.executable, "-c",
+               "import json,sys; print(json.dumps(json.loads(sys.argv[1]))); sys.exit(2)",
+               json.dumps(error_record)]
+    proxy = HostEvaluatorProxy(
+        task=task, repo=repo, arm_root=arm, runtime=runtime,
+        deadline=ArmDeadline.start(10), scorer_command=command,
+        binding=TEST_BINDING, arm_id=f"{TASK_ID}--codex_direct",
+    )
+    proxy.start()
+    response = _run_wrapper(proxy, repo, runtime["dev_command"])
+    assert response.returncode != 0
+    assert json.loads(response.stdout)["error"] == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+    receipt_path = arm / "host-evaluator-feedback.jsonl"
+    record = json.loads(receipt_path.read_text(encoding="utf-8"))
+    record["candidate_sha256"] = "0" * 64
+    receipt_path.write_text(json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n",
+                            encoding="utf-8")
+
+    summary = proxy.close()
+
+    assert summary["status"] == "UNKNOWN"
+    assert summary["failure"] == "HOST_EVALUATOR_WORKER_FAILED"
+    assert summary["worker_failure_code"] == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
+    assert summary["worker_cleanup_status"] == "CLEAN"
+    proxy._scratch.cleanup()
 
 
 def test_host_proxy_stops_separate_evaluator_process_at_deadline(tmp_path):
@@ -586,10 +676,11 @@ def test_codex_direct_uses_narrow_host_evaluator_add_dir_and_no_docker_override(
         "import json,os,pathlib,subprocess,sys\n"
         "prompt=sys.stdin.read()\n"
         "assert 'Pinned DEV command: python -m benchmarks.autoresearchexam.public_dev_cli score' in prompt\n"
+        "assert 'absolute interpreter path' in prompt and 'cannot produce evaluator receipts' in prompt\n"
         "assert 'consultation failure alone does not block this arm' in prompt\n"
         "assert 'Do not claim a DEV score unless the host evaluator produced a feedback receipt' in prompt\n"
         "args=sys.argv[1:]; repo=pathlib.Path(args[args.index('-C')+1])\n"
-        "assert '--sandbox' in args and args[args.index('--sandbox')+1]=='workspace-write'\n"
+        "assert '--sandbox' not in args and '--approve-for-me' in args\n"
         "spool=pathlib.Path(args[args.index('--add-dir')+1]); assert spool.is_dir()\n"
         "assert args.count('--add-dir')==1 and spool.name=='requests'\n"
         "assert '/var/run/docker.sock' not in str(args)\n"
@@ -677,3 +768,123 @@ def test_codex_direct_process_completion_without_dev_request_is_not_evaluation(t
     assert result["host_evaluator"]["evaluation_count"] == 0
     assert result["final_artifact"]["status"] == "CAPTURED"
     assert json.loads((arm / "host-evaluator-feedback.jsonl").read_text() or "[]") == []
+
+
+@POSIX_QUEUE_ONLY
+def test_codex_direct_exposes_known_candidate_timeout_as_failed_not_unknown(
+        tmp_path, monkeypatch):
+    from benchmarks.autonomous_v01 import host_evaluator_proxy
+
+    repo, candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", CANDIDATE_PATH], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "candidate"], check=True)
+    base_sha = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True,
+    ).strip()
+    instruction_sha = hashlib.sha256((source / "instruction.md").read_bytes()).hexdigest()
+    task["instruction_sha256"] = instruction_sha
+    runtime_root = tmp_path / "runtime-known-timeout"
+    runtime_root.mkdir()
+    (runtime_root / f"{TASK_ID}.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": TASK_ID,
+        "task_sha256": task["task_sha256"], "instruction_sha256": instruction_sha,
+        "public_dev_image_id": IMAGE_ID, **runtime,
+    }), encoding="utf-8")
+    fake_codex = tmp_path / "fake-codex-known-timeout"
+    fake_codex.write_text(
+        "#!/usr/bin/env python3\nimport json,sys\n"
+        "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':2,'output_tokens':3}}))\n",
+        encoding="utf-8")
+    fake_codex.chmod(0o755)
+
+    class FailedCandidateTimeoutProxy:
+        def __init__(self, **_kwargs):
+            self.requests = tmp_path / "requests"
+
+        def start(self):
+            self.requests.mkdir()
+            return tmp_path / "fake-wrapper"
+
+        def close(self):
+            return {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                    "failure_code": "PUBLIC_DEV_CANDIDATE_TIMEOUT", "evaluation_count": 0,
+                    "failure_count": 1, "worker_error_class": "PublicDevScoringError",
+                    "worker_failure_code": "PUBLIC_DEV_CANDIDATE_TIMEOUT",
+                    "worker_cleanup_status": "CLEAN", "cleanup_status": "RETAINED",
+                    "last_candidate_sha256": hashlib.sha256(candidate.read_bytes()).hexdigest(),
+                    "failure_receipt_sha256": "a" * 64}
+
+    monkeypatch.setattr(host_evaluator_proxy, "HostEvaluatorProxy", FailedCandidateTimeoutProxy)
+    backend = CodexDirectBackend(
+        codex_binary=str(fake_codex), model="fake-model", reasoning="medium",
+        task_instruction=source / "instruction.md", dev_command=runtime["dev_command"],
+        initial_repo=repo, base_sha=base_sha, runtime_root=runtime_root,
+        host_evaluator_binding=TEST_BINDING)
+
+    result = backend.run(f"{TASK_ID}--codex_direct", task, arm,
+                         time.time() + 20, UsageLedger(tmp_path / "usage-known-timeout.sqlite3"))
+
+    assert result["status"] == "FAILED_PUBLIC_DEV_CANDIDATE_TIMEOUT"
+    assert result["public_dev_evaluation_status"] == "FAILED"
+    assert result["host_evaluator"]["worker_cleanup_status"] == "CLEAN"
+
+
+@POSIX_QUEUE_ONLY
+def test_codex_direct_prompt_explicitly_states_carps_candidate_deadline(tmp_path, monkeypatch):
+    repo, _candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)
+    task_id = "carps-star-discrepancy-subset-select"
+    candidate_path = "benchmarks/autoresearchexam/solutions/carps/select_subset.py"
+    destination = repo / candidate_path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text("def select(points, k, seed, time_budget_s): return list(range(k))\n",
+                           encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "carps candidate"], check=True)
+    base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    instruction = source / "instruction.md"
+    instruction.write_text("Select points within time_budget_s.\n", encoding="utf-8")
+    instruction_sha = hashlib.sha256(instruction.read_bytes()).hexdigest()
+    task.update(task_id=task_id, instruction_sha256=instruction_sha,
+                adapter={"adapter_id": "carps-public-v1", "candidate_path": candidate_path})
+    runtime["dev_command"] = ["python", "-m", "benchmarks.autoresearchexam.public_dev_cli", "score",
+                              "--task-id", task_id, "--candidate", candidate_path,
+                              "--source-task", str(source.resolve()), "--image", IMAGE,
+                              "--image-id", IMAGE_ID, "--timeout-seconds", "3600"]
+    runtime_root = tmp_path / "runtime-carps"
+    runtime_root.mkdir()
+    (runtime_root / f"{task_id}.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": task_id,
+        "task_sha256": task["task_sha256"], "instruction_sha256": instruction_sha,
+        "public_dev_image_id": IMAGE_ID, **runtime,
+    }), encoding="utf-8")
+    fake_codex = tmp_path / "fake-codex-capture-carps-prompt"
+    fake_codex.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json,os,pathlib,sys\n"
+        "pathlib.Path(os.environ['PROMPT_CAPTURE']).write_text(sys.stdin.read(),encoding='utf-8')\n"
+        "args=sys.argv[1:]; pathlib.Path(args[args.index('--output-last-message')+1]).write_text('Done\\n')\n"
+        "print(json.dumps({'type':'turn.completed','usage':{'input_tokens':2,'output_tokens':3}}))\n",
+        encoding="utf-8")
+    fake_codex.chmod(0o755)
+    prompt_capture = tmp_path / "codex-prompt.txt"
+    monkeypatch.setenv("PROMPT_CAPTURE", str(prompt_capture))
+    backend = CodexDirectBackend(
+        codex_binary=str(fake_codex), model="fake-model", reasoning="medium",
+        task_instruction=instruction, dev_command=runtime["dev_command"],
+        initial_repo=repo, base_sha=base_sha, runtime_root=runtime_root,
+        host_evaluator_binding=TEST_BINDING)
+
+    result = backend.run(f"{task_id}--codex_direct", task, arm,
+                         time.time() + 20, UsageLedger(tmp_path / "usage-carps.sqlite3"))
+
+    assert result["status"] == "COMPLETED"
+    prompt = prompt_capture.read_text(encoding="utf-8")
+    assert "time_budget_s=10.0" in prompt
+    assert "must return a valid k-index subset within that budget on every cloud" in prompt
+    assert "do not rely on that kill allowance as extra optimization time" in prompt
