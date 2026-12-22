@@ -399,8 +399,9 @@ def create_evaluator_descriptor(*, runtime_descriptor_path: Path,
 
 
 def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
+                          candidate_checkout: Path, python_binary: str,
                           output_path: Path, now: datetime | None = None) -> dict[str, Any]:
-    """Bind a fresh READY task-specific Full preflight to the exact pair manifest."""
+    """Bind fresh Full and pinned-Python preflights to the exact pair manifest."""
     manifest, manifest_raw = _read(Path(manifest_path))
     full_preflight, full_preflight_raw = _read(Path(full_preflight_path))
     current = now or datetime.now(timezone.utc)
@@ -419,6 +420,22 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
             or full_preflight.get("candidate_source_sha") != admission_contract.SOURCE_SHA
             or generated.tzinfo is None or age.total_seconds() < 0 or age.total_seconds() > 3600):
         raise PairLaunchError("Full task-specific preflight is blocked, stale, or mismatched")
+    if (Path(candidate_checkout).is_symlink() or not Path(candidate_checkout).is_dir()
+            or manifest.get("candidate_source_sha") != admission_contract.SOURCE_SHA):
+        raise PairLaunchError("pair Python preflight requires the pinned candidate checkout")
+    from . import single_full
+    try:
+        python_evidence = single_full._preflight_exploration_python(
+            python_binary, Path(candidate_checkout))
+    except single_full.SingleFullAdmissionError as exc:
+        raise PairLaunchError(f"Full exploration Python preflight blocked pair: {exc}") from exc
+    exploration_python = {
+        "status": "READY_NO_DISPATCH",
+        "python_binary": python_evidence["executable"],
+        "python_prefix": python_evidence["python_prefix"],
+        "pydantic_version": python_evidence["pydantic"],
+        "pinned_cli_path": python_evidence["cli"],
+    }
     value = {"schema": admission_contract.PREFLIGHT_SCHEMA, "status": "READY", "blockers": [],
         "arm_ids": admission_contract.ARM_IDS,
         "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
@@ -426,6 +443,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
         "runtime_descriptor_sha256": manifest["runtime_descriptor_sha256"],
         "evaluator_descriptor_sha256": manifest["evaluator_descriptor_sha256"],
         "full_preflight_sha256": hashlib.sha256(full_preflight_raw).hexdigest(),
+        "exploration_python_preflight": exploration_python,
         "generated_at": current.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
         "live_models_started": False, "evaluator_started": False}
     output = Path(output_path)
@@ -840,10 +858,14 @@ def _parser():
                  "evaluator-descriptor-output", "pair-manifest-output", "full-preflight-output",
                  "pair-preflight-output"):
         prepare.add_argument(f"--{name}", dest=name.replace("-", "_"), type=Path, required=True)
+    prepare.add_argument("--python", dest="python_binary", required=True,
+                         help="fresh venv Python inside the pinned candidate checkout")
     prepare.add_argument("--docker", default="docker")
     preflight = commands.add_parser("preflight", help="bind a fresh Full preflight to the exact pair manifest")
     preflight.add_argument("--manifest", type=Path, required=True)
     preflight.add_argument("--full-preflight", type=Path, required=True)
+    preflight.add_argument("--candidate-checkout", type=Path, required=True)
+    preflight.add_argument("--python", dest="python_binary", required=True)
     preflight.add_argument("--output", type=Path, required=True)
     run = commands.add_parser("run", help="consume pair admission and run one ordered CARPS pair")
     for name in ("manifest", "preflight", "runtime-descriptor", "evaluator-descriptor",
@@ -903,7 +925,9 @@ def main(argv: list[str] | None = None) -> int:
             task_id=task["task_id"], candidate_source_sha=full_manifest["candidate_source_sha"],
             output_path=args.full_preflight_output, docker_binary=args.docker)
         pair_preflight = create_pair_preflight(manifest_path=args.pair_manifest_output,
-            full_preflight_path=args.full_preflight_output, output_path=args.pair_preflight_output)
+            full_preflight_path=args.full_preflight_output,
+            candidate_checkout=args.candidate_checkout, python_binary=args.python_binary,
+            output_path=args.pair_preflight_output)
         print(json.dumps({"status": pair_preflight["status"],
             "pair_manifest_sha256": manifest["manifest_sha256"],
             "evaluator_sha256": descriptor["evaluator_sha256"],
@@ -914,6 +938,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "preflight":
         value = create_pair_preflight(manifest_path=args.manifest,
                                       full_preflight_path=args.full_preflight,
+                                      candidate_checkout=args.candidate_checkout,
+                                      python_binary=args.python_binary,
                                       output_path=args.output)
         print(json.dumps(value, sort_keys=True))
         return 0

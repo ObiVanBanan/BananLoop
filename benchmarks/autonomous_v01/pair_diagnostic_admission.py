@@ -35,6 +35,28 @@ OLD_TASKS = {"task_bfa5dc0d75a8"}
 OLD_DISPATCHES = {"ctx_4804adba327a"}
 
 
+def _exploration_python_preflight_matches(preflight: dict[str, Any],
+                                          candidate_checkout: Path) -> bool:
+    """Require a no-dispatch Full interpreter proof bound to this checkout."""
+    evidence = preflight.get("exploration_python_preflight")
+    checkout = Path(candidate_checkout).resolve(strict=False)
+    if not isinstance(evidence, dict) or evidence.get("status") != "READY_NO_DISPATCH":
+        return False
+    python_binary = evidence.get("python_binary")
+    if not isinstance(python_binary, str) or not Path(python_binary).is_absolute():
+        return False
+    try:
+        binary_path = Path(python_binary)
+        binary_path.relative_to(checkout)
+    except ValueError:
+        return False
+    return (evidence.get("python_prefix") == str((checkout / ".venv").resolve(strict=False))
+            and evidence.get("pinned_cli_path") == str(
+                (checkout / "src/bananloop/cli.py").resolve(strict=False))
+            and isinstance(evidence.get("pydantic_version"), str)
+            and bool(evidence["pydantic_version"]))
+
+
 def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
                      authorization_task_id: str, dispatch_id: str,
                      manifest_path: Path, preflight_path: Path,
@@ -122,6 +144,7 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
             or preflight.get("candidate_source_sha") != SOURCE_SHA
             or preflight.get("runtime_descriptor_sha256") != runtime_sha
             or preflight.get("evaluator_descriptor_sha256") != evaluator_sha
+            or not _exploration_python_preflight_matches(preflight, candidate_checkout)
             or preflight.get("live_models_started") is not False
             or preflight.get("evaluator_started") is not False):
         raise PairAdmissionError("fresh pair preflight is blocked or mismatched")

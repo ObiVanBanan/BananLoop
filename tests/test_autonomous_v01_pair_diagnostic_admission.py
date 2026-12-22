@@ -225,6 +225,16 @@ def fresh_case(case, tmp_path, monkeypatch):
              "parent": str(parent_root), "old_supplemental": [str(tmp_path / "old-v2")]}
     # Fresh dispatch identity cannot collide with historical or old test IDs.
     task_id, dispatch_id = "task_aacd70ba79d1", "ctx_0abbce3f9f22"
+    checkout = (tmp_path / "checkout").resolve(strict=False)
+    preflight = json.loads(paths["preflight"].read_text())
+    preflight["exploration_python_preflight"] = {
+        "status": "READY_NO_DISPATCH",
+        "python_binary": str(checkout / ".venv/bin/python"),
+        "python_prefix": str(checkout / ".venv"),
+        "pydantic_version": "test-version",
+        "pinned_cli_path": str(checkout / "src/bananloop/cli.py"),
+    }
+    write(paths["preflight"], preflight)
     grant = {"schema": admission.FRESH_GRANT_SCHEMA, "approved": True,
              "authorization_basis": "explicit-user-task", "authorization_task_id": task_id,
              "dispatch_id": dispatch_id, "scope": "CARPS_ONE_DIAGNOSTIC_PAIR",
@@ -244,7 +254,7 @@ def fresh_case(case, tmp_path, monkeypatch):
               "old_supplemental_roots": [tmp_path / "old-v2"],
               "state_root": tmp_path / "state-v2", "output_root": tmp_path / "output-v2",
               "work_root": tmp_path / "work-v2", "archive_root": tmp_path / "archive-v2",
-              "candidate_checkout": tmp_path / "checkout", "now": now}
+              "candidate_checkout": checkout, "now": now}
     from benchmarks.autonomous_v01 import no_dispatch_reconciliation as active_check
     monkeypatch.setattr(active_check, "_active_processes", lambda: [])
     monkeypatch.setattr(active_check, "_active_containers", lambda: [])
@@ -263,7 +273,20 @@ def test_fresh_campaign_admission_is_independent_and_one_use(case, tmp_path, mon
 
 def test_fresh_campaign_rejects_candidate_checkout_inside_protected_parent(case, tmp_path, monkeypatch):
     kwargs = fresh_case(case, tmp_path, monkeypatch)
-    kwargs["candidate_checkout"] = kwargs["parent_root"] / "candidate-checkout"
+    checkout = (kwargs["parent_root"] / "candidate-checkout").resolve(strict=False)
+    kwargs["candidate_checkout"] = checkout
+    preflight_path = kwargs["preflight_path"]
+    preflight = json.loads(preflight_path.read_text())
+    preflight["exploration_python_preflight"].update({
+        "python_binary": str(checkout / ".venv/bin/python"),
+        "python_prefix": str(checkout / ".venv"),
+        "pinned_cli_path": str(checkout / "src/bananloop/cli.py"),
+    })
+    write(preflight_path, preflight)
+    grant_path = kwargs["grant_path"]
+    grant = json.loads(grant_path.read_text())
+    grant["preflight_sha256"] = hashlib.sha256(preflight_path.read_bytes()).hexdigest()
+    kwargs["expected_grant_sha256"] = write(grant_path, grant)
 
     with pytest.raises(admission.PairAdmissionError, match="overlap protected"):
         admission.admit_fresh_pair(**kwargs)
@@ -281,4 +304,20 @@ def test_fresh_campaign_requires_frozen_unknown_parent(case, tmp_path, monkeypat
     parent_path = kwargs["parent_state_path"]
     parent_path.write_text('{"status":"READY"}')
     with pytest.raises(admission.PairAdmissionError, match="bindings"):
+        admission.admit_fresh_pair(**kwargs)
+
+
+def test_fresh_campaign_rejects_pair_preflight_for_foreign_cli_checkout(case, tmp_path, monkeypatch):
+    kwargs = fresh_case(case, tmp_path, monkeypatch)
+    preflight_path = kwargs["preflight_path"]
+    preflight = json.loads(preflight_path.read_text())
+    preflight["exploration_python_preflight"]["pinned_cli_path"] = str(
+        tmp_path / "prior-checkout/src/bananloop/cli.py")
+    write(preflight_path, preflight)
+    grant_path = kwargs["grant_path"]
+    grant = json.loads(grant_path.read_text())
+    grant["preflight_sha256"] = hashlib.sha256(preflight_path.read_bytes()).hexdigest()
+    kwargs["expected_grant_sha256"] = write(grant_path, grant)
+
+    with pytest.raises(admission.PairAdmissionError, match="preflight is blocked or mismatched"):
         admission.admit_fresh_pair(**kwargs)

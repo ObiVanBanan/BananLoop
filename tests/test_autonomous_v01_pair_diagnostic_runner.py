@@ -82,6 +82,67 @@ def test_direct_unknown_status_remains_unknown(status):
     assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
 
 
+def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monkeypatch):
+    from datetime import datetime, timezone
+
+    from benchmarks.autonomous_v01 import single_full
+
+    pair = prepared_pair
+    manifest_path = pair["paths"]["manifest"]
+    manifest = json.loads(manifest_path.read_text())
+    manifest["full_single_manifest_sha256"] = "d" * 64
+    manifest["runtime_descriptor_sha256"] = hashlib.sha256(
+        pair["paths"]["runtime"].read_bytes()).hexdigest()
+    manifest["evaluator_descriptor_sha256"] = hashlib.sha256(
+        pair["paths"]["evaluator"].read_bytes()).hexdigest()
+    manifest["manifest_sha256"] = canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"})
+    manifest_path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+    full_preflight_path = pair["tmp"] / "full-preflight.json"
+    full_preflight_path.write_text(json.dumps({
+        "status": "READY_SINGLE_FULL_DEV", "blockers": [],
+        "manifest_sha256": manifest["full_single_manifest_sha256"],
+        "task_id": manifest["task_id"],
+        "candidate_source_sha": admission_contract.SOURCE_SHA,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }))
+    checkout = pair["tmp"] / "checkout"
+    checkout.mkdir()
+    binary = str(checkout / ".venv/bin/python")
+    pinned_cli = str(checkout / "src/bananloop/cli.py")
+    pinned_prefix = str(checkout / ".venv")
+    calls = []
+
+    def good_python(python_binary, candidate_checkout):
+        calls.append((python_binary, candidate_checkout))
+        return {"executable": python_binary, "pydantic": "test-version",
+                "cli": pinned_cli, "python_prefix": pinned_prefix}
+
+    monkeypatch.setattr(single_full, "_preflight_exploration_python", good_python)
+    output = pair["tmp"] / "ready-pair-preflight.json"
+    result = pair_diagnostic_runner.create_pair_preflight(
+        manifest_path=manifest_path, full_preflight_path=full_preflight_path,
+        candidate_checkout=checkout, python_binary=binary, output_path=output)
+
+    assert calls == [(binary, checkout)]
+    assert result["exploration_python_preflight"] == {
+        "status": "READY_NO_DISPATCH", "python_binary": binary,
+        "python_prefix": pinned_prefix, "pydantic_version": "test-version",
+        "pinned_cli_path": pinned_cli,
+    }
+    assert output.is_file()
+
+    output = pair["tmp"] / "blocked-pair-preflight.json"
+    monkeypatch.setattr(single_full, "_preflight_exploration_python",
+                        lambda *_args: (_ for _ in ()).throw(
+                            single_full.SingleFullAdmissionError("foreign checkout")))
+    with pytest.raises(PairLaunchError, match="Python preflight blocked pair"):
+        pair_diagnostic_runner.create_pair_preflight(
+            manifest_path=manifest_path, full_preflight_path=full_preflight_path,
+            candidate_checkout=checkout, python_binary=binary, output_path=output)
+    assert not output.exists()
+
+
 @pytest.mark.parametrize("status", sorted(pair_diagnostic_runner.NONTERMINAL))
 def test_direct_nonterminal_status_is_preserved_as_unknown(status):
     result = pair_diagnostic_runner._require_graded_direct_evaluator_receipt({"status": status})

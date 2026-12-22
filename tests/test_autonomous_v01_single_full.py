@@ -342,27 +342,51 @@ def test_exploration_rechecks_public_fixture_digest_before_provider_dispatch(tmp
     assert not (exploration_root / "python-preflight.json").exists()
 
 
-def test_exploration_python_preflight_imports_pinned_checkout_without_resolving_venv(tmp_path, monkeypatch):
+def test_exploration_python_preflight_rejects_foreign_checkout_and_ignores_pythonpath(tmp_path, monkeypatch):
     checkout = tmp_path / "checkout"
     package = checkout / "src" / "bananloop"
     package.mkdir(parents=True)
+    (checkout / ".venv").mkdir()
     (package / "__init__.py").write_text("\n", encoding="utf-8")
     (package / "cli.py").write_text("PINNED_CLI = True\n", encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", str(checkout / "src"))
+    foreign = tmp_path / "foreign"
+    foreign_package = foreign / "src" / "bananloop"
+    foreign_package.mkdir(parents=True)
+    (foreign_package / "__init__.py").write_text("\n", encoding="utf-8")
+    (foreign_package / "cli.py").write_text("FOREIGN_CLI = True\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", str(foreign / "src"))
+    python_binary = str(checkout / ".venv" / "bin" / "python")
+    observed = {"pydantic": "test-version", "cli": str(foreign_package / "cli.py"),
+                "python_prefix": str(checkout / ".venv")}
 
-    evidence = single_full._preflight_exploration_python(sys.executable, checkout)
+    def run(_argv, **kwargs):
+        assert "PYTHONPATH" not in kwargs["env"]
+        assert "PYTHONHOME" not in kwargs["env"]
+        expected_cli = str((package / "cli.py").resolve())
+        expected_prefix = str((checkout / ".venv").resolve())
+        if observed["cli"] != expected_cli:
+            return subprocess.CompletedProcess(
+                _argv, 1, "", f"AssertionError: CLI source is outside pinned checkout: {observed['cli']}")
+        if observed["python_prefix"] != expected_prefix:
+            return subprocess.CompletedProcess(
+                _argv, 1, "", f"AssertionError: Python environment is outside pinned checkout: {observed['python_prefix']}")
+        return subprocess.CompletedProcess(_argv, 0, json.dumps(observed), "")
 
-    assert evidence["executable"] == sys.executable
-    assert evidence["pydantic"]
+    monkeypatch.setattr(single_full.subprocess, "run", run)
+    with pytest.raises(single_full.SingleFullAdmissionError, match="outside pinned checkout"):
+        single_full._preflight_exploration_python(python_binary, checkout)
+
+    observed["cli"] = str((package / "cli.py").resolve())
+    evidence = single_full._preflight_exploration_python(python_binary, checkout)
+
+    assert evidence["executable"] == python_binary
+    assert evidence["pydantic"] == "test-version"
     assert evidence["cli"] == str((package / "cli.py").resolve())
+    assert evidence["python_prefix"] == str((checkout / ".venv").resolve())
 
-    # Resolving the current venv shim loses site-packages and must fail closed.
-    # When sys.executable is already the base interpreter, use a missing binary
-    # to retain this assertion across platforms and CI installations.
-    wrong_python = str(Path(sys.executable).resolve())
-    if wrong_python != sys.executable:
-        with pytest.raises(single_full.SingleFullAdmissionError, match="preflight"):
-            single_full._preflight_exploration_python(wrong_python, checkout)
+    observed["python_prefix"] = str(foreign.resolve())
+    with pytest.raises(single_full.SingleFullAdmissionError, match="Python environment is outside"):
+        single_full._preflight_exploration_python(python_binary, checkout)
 
 
 def test_exploration_claim_is_durable_and_denies_retry_after_unknown_dispatch(tmp_path, monkeypatch):
@@ -414,7 +438,9 @@ def test_exploration_claim_is_durable_and_denies_retry_after_unknown_dispatch(tm
     monkeypatch.setattr("benchmarks.autonomous_v01.arm_watchdog.run_arm_command", unknown_dispatch)
     monkeypatch.setattr(single_full, "_preflight_exploration_python",
                         lambda binary, checkout: {
-                            "executable": binary, "pydantic": "test", "cli": str(checkout / "src/bananloop/cli.py"),
+                            "executable": binary, "pydantic": "test",
+                            "cli": str(checkout / "src/bananloop/cli.py"),
+                            "python_prefix": str(checkout / ".venv"),
                         })
     exploration_root = tmp_path / "exploration"
     state_root = tmp_path / "state"

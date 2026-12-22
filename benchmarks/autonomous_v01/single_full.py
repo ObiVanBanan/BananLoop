@@ -190,16 +190,26 @@ def _preflight_exploration_python(python_binary: str, candidate_checkout: Path) 
     if not isinstance(python_binary, str) or not python_binary.strip():
         raise SingleFullAdmissionError("Full exploration Python executable is missing")
     probe = (
-        "import json, pathlib, pydantic, bananloop.cli; "
+        "import json, pathlib, sys, pydantic, bananloop.cli; "
         "expected=(pathlib.Path.cwd()/'src/bananloop/cli.py').resolve(strict=True); "
         "observed=pathlib.Path(bananloop.cli.__file__).resolve(strict=True); "
         "assert observed == expected, f'CLI source is outside pinned checkout: {observed}'; "
-        "print(json.dumps({'pydantic':pydantic.__version__,'cli':str(observed)}))"
+        "expected_prefix=(pathlib.Path.cwd()/'.venv').resolve(strict=True); "
+        "observed_prefix=pathlib.Path(sys.prefix).resolve(strict=True); "
+        "assert observed_prefix == expected_prefix, "
+        "f'Python environment is outside pinned checkout: {observed_prefix}'; "
+        "print(json.dumps({'pydantic':pydantic.__version__,'cli':str(observed),"
+        "'python_prefix':str(observed_prefix)}))"
     )
     try:
+        # Do not let an inherited PYTHONPATH make a stale or unrelated venv
+        # appear to import the pinned checkout successfully.
+        env = os.environ.copy()
+        for key in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT"):
+            env.pop(key, None)
         result = subprocess.run(
             [python_binary, "-c", probe], cwd=Path(candidate_checkout),
-            capture_output=True, text=True, timeout=20, check=False,
+            capture_output=True, text=True, timeout=20, check=False, env=env,
         )
         evidence = json.loads(result.stdout.strip()) if result.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
@@ -207,15 +217,17 @@ def _preflight_exploration_python(python_binary: str, candidate_checkout: Path) 
             "Full exploration Python preflight failed before claim creation"
         ) from exc
     expected_cli = (Path(candidate_checkout) / "src/bananloop/cli.py").resolve(strict=False)
+    expected_prefix = (Path(candidate_checkout) / ".venv").resolve(strict=False)
     if (result.returncode != 0 or not isinstance(evidence, dict)
             or evidence.get("cli") != str(expected_cli)
+            or evidence.get("python_prefix") != str(expected_prefix)
             or not isinstance(evidence.get("pydantic"), str) or not evidence["pydantic"]):
         detail = (result.stderr or result.stdout or "interpreter returned no import evidence").strip()
         raise SingleFullAdmissionError(
             f"Full exploration Python preflight rejected interpreter before claim creation: {detail[:500]}"
         )
     return {"executable": python_binary, "pydantic": evidence["pydantic"],
-            "cli": evidence["cli"]}
+            "cli": evidence["cli"], "python_prefix": evidence["python_prefix"]}
 
 
 def create_single_full_preflight(*, manifest_path: Path,
