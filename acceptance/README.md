@@ -92,5 +92,8 @@ The independent reviewer confirmed package integrity and exact-SHA CI for the
 stale CI links; it does not expand implementation claims. Inspection of each
 named test and acceptance of broader dependency criteria remain open. Live
 Full/HOLDOUT/causal claims remain unestablished. The review-index correction
-commit must receive its own exact-head CI before that new documentation SHA is
-reported as CI-verified.
+commit `8850a358c406427d5e55fd8dc21eccadf58b9507` passed exact-head tests
+[50995494417](https://github.com/ObiVanBanan/BananLoop/actions/runs/50995494417)
+and dashboard [50995500320](https://github.com/ObiVanBanan/BananLoop/actions/runs/50995500320);
+Windows passed 1749 tests, skipped 132 and passed 7 subtests. This records CI
+for `8850a35`; a later documentation-only result is tracked separately.
