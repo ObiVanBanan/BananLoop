@@ -16,6 +16,9 @@ provider workload, live Full acceptance, or benchmark performance receipt.
 | Tested target base | `8a42b0054c3aa69577ec43047ed689f66c9afb30` |
 | Tests workflow | [50989357804](https://github.com/ObiVanBanan/BananLoop/actions/runs/50989357804), PASS on exact baseline SHA; Linux Python 3.11/3.12/3.13 and Windows Python 3.12 PASS; Windows: 1749 passed, 132 skipped, 7 subtests passed |
 | Dashboard workflow | [50989357864](https://github.com/ObiVanBanan/BananLoop/actions/runs/50989357864), PASS on the same exact baseline SHA |
+| Latest checksum-index revision | `afde6ae177fe20571d623b513d0373deee6f7671` |
+| Latest tests workflow | [51000231293](https://github.com/ObiVanBanan/BananLoop/actions/runs/51000231293), PASS on exact revision; Linux Python 3.11/3.12/3.13 and Windows Python 3.12 PASS; Windows 1749 passed, 132 skipped, 7 subtests passed |
+| Latest dashboard workflow | [51000231322](https://github.com/ObiVanBanan/BananLoop/actions/runs/51000231322), PASS on the same exact revision |
 | Evidence class | Deterministic offline and PUBLIC_DEV fixtures; not a new live Full run |
 
 The retained campaign bundle is
@@ -96,4 +99,6 @@ commit `8850a358c406427d5e55fd8dc21eccadf58b9507` passed exact-head tests
 [50995494417](https://github.com/ObiVanBanan/BananLoop/actions/runs/50995494417)
 and dashboard [50995500320](https://github.com/ObiVanBanan/BananLoop/actions/runs/50995500320);
 Windows passed 1749 tests, skipped 132 and passed 7 subtests. This records CI
-for `8850a35`; a later documentation-only result is tracked separately.
+for `8850a35`. The later exact CI baseline after the checksum-index refresh is
+`afde6ae177fe20571d623b513d0373deee6f7671` with tests [51000231293](https://github.com/ObiVanBanan/BananLoop/actions/runs/51000231293)
+and dashboard [51000231322](https://github.com/ObiVanBanan/BananLoop/actions/runs/51000231322) PASS. This index update records that exact result; it makes no change to the archived payloads or production claims.
