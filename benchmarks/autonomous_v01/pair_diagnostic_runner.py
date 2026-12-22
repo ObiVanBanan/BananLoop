@@ -175,7 +175,7 @@ def _full_arm_result_from_dispatch_receipt(receipt: object) -> dict[str, Any]:
 
 
 def _require_graded_direct_evaluator_receipt(result: dict[str, Any]) -> dict[str, Any]:
-    """Stop before Full when Direct completed without trusted public DEV feedback."""
+    """Allow Full only after a completed Direct arm with a clean graded receipt."""
     host_evaluator = result.get("host_evaluator")
     artifact = result.get("final_artifact")
     known_candidate_timeout = (result.get("status") == "FAILED_PUBLIC_DEV_CANDIDATE_TIMEOUT"
@@ -195,10 +195,25 @@ def _require_graded_direct_evaluator_receipt(result: dict[str, Any]) -> dict[str
                     "failure_reason": "DIRECT_PUBLIC_DEV_CANDIDATE_TIMEOUT"}
         return {**result, "status": "INTERRUPTED_UNKNOWN",
                 "failure_reason": "DIRECT_CANDIDATE_TIMEOUT_RECEIPT_UNVERIFIED"}
-    if (result.get("status") == "COMPLETED"
-            and result.get("public_dev_evaluation_status") != "EVALUATED"):
+    status = result.get("status")
+    if status in UNKNOWN:
+        return result
+    if status in NONTERMINAL:
+        return {**result, "status": "INTERRUPTED_UNKNOWN",
+                "failure_reason": "DIRECT_NONTERMINAL_RESULT"}
+    evaluator_clean = (isinstance(host_evaluator, dict)
+            and host_evaluator.get("status") == "CLEAN"
+            and type(host_evaluator.get("evaluation_count")) is int
+            and host_evaluator["evaluation_count"] > 0
+            and type(host_evaluator.get("failure_count")) is int
+            and host_evaluator["failure_count"] == 0
+            and host_evaluator.get("cleanup_status") == "CLEAN")
+    if (status != "COMPLETED" or result.get("public_dev_evaluation_status") != "EVALUATED"
+            or not evaluator_clean):
         return {**result, "status": POST_DISPATCH_REJECTED,
-                "failure_reason": "DIRECT_PUBLIC_DEV_GRADED_RECEIPT_MISSING"}
+                "failure_reason": ("DIRECT_PUBLIC_DEV_GRADED_RECEIPT_MISSING"
+                                   if status == "COMPLETED" else "DIRECT_NOT_SUCCESSFULLY_COMPLETED"),
+                "direct_terminal_status": status}
     return result
 
 

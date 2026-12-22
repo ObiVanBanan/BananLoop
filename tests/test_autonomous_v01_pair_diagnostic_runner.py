@@ -38,9 +38,78 @@ def test_direct_completion_without_host_evaluator_grade_stops_before_full():
 
 def test_direct_completion_with_host_evaluator_grade_can_continue():
     result = {"status": "COMPLETED", "public_dev_evaluation_status": "EVALUATED",
-              "host_evaluator": {"status": "CLEAN", "evaluation_count": 1}}
+              "host_evaluator": {"status": "CLEAN", "evaluation_count": 1,
+                                 "failure_count": 0, "cleanup_status": "CLEAN"}}
 
     assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
+
+
+@pytest.mark.parametrize("status", [
+    "FAILED", "FAILED_TO_START", "FAILED_OUTPUT_LIMIT", "TIMED_OUT",
+    "CANCELLED", "NOT_STARTED", "PRE_DISPATCH_REJECTED", "POST_DISPATCH_REJECTED",
+    "OPTIMIZATION_FAILED", "CHAMPION_RECOVERY_FAILED", "unexpected-status",
+])
+def test_every_non_successful_terminal_direct_status_stops_before_full(status):
+    result = pair_diagnostic_runner._require_graded_direct_evaluator_receipt({
+        "status": status, "public_dev_evaluation_status": "EVALUATED",
+        "host_evaluator": {"status": "CLEAN", "evaluation_count": 3,
+                           "failure_count": 0, "cleanup_status": "CLEAN"},
+    })
+
+    assert result["status"] == "POST_DISPATCH_REJECTED"
+    assert result["direct_terminal_status"] == status
+
+
+@pytest.mark.parametrize("result", [
+    {"status": "COMPLETED", "public_dev_evaluation_status": "EVALUATED",
+     "host_evaluator": {"status": "UNKNOWN", "evaluation_count": 1,
+                        "failure_count": 0, "cleanup_status": "CLEAN"}},
+    {"status": "COMPLETED", "public_dev_evaluation_status": "EVALUATED",
+     "host_evaluator": {"status": "CLEAN", "evaluation_count": 1,
+                        "failure_count": 0, "cleanup_status": "UNKNOWN"}},
+    {"status": "COMPLETED", "public_dev_evaluation_status": "EVALUATED",
+     "host_evaluator": {"status": "CLEAN", "evaluation_count": 0,
+                        "failure_count": 0, "cleanup_status": "CLEAN"}},
+])
+def test_completed_direct_requires_clean_nonempty_evaluator_receipt(result):
+    assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result)["status"] == "POST_DISPATCH_REJECTED"
+
+
+@pytest.mark.parametrize("status", sorted(pair_diagnostic_runner.UNKNOWN))
+def test_direct_unknown_status_remains_unknown(status):
+    result = {"status": status, "usage": "UNKNOWN", "usage_unknown": True}
+
+    assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
+
+
+@pytest.mark.parametrize("status", sorted(pair_diagnostic_runner.NONTERMINAL))
+def test_direct_nonterminal_status_is_preserved_as_unknown(status):
+    result = pair_diagnostic_runner._require_graded_direct_evaluator_receipt({"status": status})
+
+    assert result["status"] == "INTERRUPTED_UNKNOWN"
+
+
+def test_direct_failed_usage_limit_stops_pair_before_full_dispatch(prepared_pair):
+    pair = prepared_pair
+    calls = []
+
+    def dispatch(task, system, root, deadline, usage):
+        calls.append(system)
+        if system == "codex_direct":
+            return pair_diagnostic_runner._require_graded_direct_evaluator_receipt({
+                "status": "FAILED", "failure_reason": "provider_usage_limit",
+                "usage": None, "usage_unknown": True,
+            })
+        raise AssertionError("Full must not dispatch after Direct FAILED")
+
+    outcome = _call(pair, dispatch, lambda *_args: None)
+
+    assert calls == ["codex_direct"]
+    assert outcome["status"] == "STOPPED_AFTER_REJECTION"
+    direct = json.loads((pair["run_root"] / admission_contract.ARM_IDS[0] / "result.json").read_text())
+    assert direct["result"]["failure_reason"] == "DIRECT_NOT_SUCCESSFULLY_COMPLETED"
+    full = json.loads((pair["run_root"] / admission_contract.ARM_IDS[1] / "result.json").read_text())
+    assert full["result"]["status"] == "NOT_DISPATCHED_AFTER_PAIR_ABORT"
 
 
 def test_full_dispatch_receipt_result_is_unwrapped_before_pair_terminal_classification():
