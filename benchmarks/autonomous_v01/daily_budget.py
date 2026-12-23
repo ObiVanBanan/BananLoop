@@ -1,0 +1,184 @@
+"""Durable, fail-closed daily wall-clock budget for the BL-043 short series.
+
+Reservations are permanent accounting entries: after an arm may have started,
+the caller must never release its reservation, including after UNKNOWN outcomes.
+All timestamps are UTC epochs; budget days are derived in Asia/Yekaterinburg.
+"""
+from __future__ import annotations
+
+import sqlite3
+import time
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+from zoneinfo import ZoneInfo
+
+DAILY_LIMIT_SECONDS = 5400
+LOCAL_ZONE = ZoneInfo("Asia/Yekaterinburg")
+PAIR_ARM_SECONDS = 600
+DEFAULT_CLEANUP_RESERVE_SECONDS = 60
+LEDGER_PATH_ENV = "BANANLOOP_BL043_DAILY_LEDGER"
+
+
+def resolve_daily_ledger_path(*, configured_path: str | Path | None = None) -> Path:
+    """Resolve one durable ledger shared across run/result roots.
+
+    An explicit configuration wins, then the dedicated environment variable,
+    then a stable per-user state directory. The supplied path must not be
+    beneath a caller's run root; callers may pass that root for validation.
+    """
+    selected = configured_path or os.environ.get(LEDGER_PATH_ENV)
+    if selected:
+        return Path(selected).expanduser().resolve(strict=False)
+    return Path.home() / ".local" / "state" / "bananloop" / "bl043" / "daily-budget.sqlite3"
+
+
+class DailyBudgetError(RuntimeError):
+    """The daily ledger is corrupt, rolled back, or lacks room for work."""
+
+
+class DailyBudgetLedger:
+    """SQLite-backed idempotent reservations and elapsed-time charges.
+
+    A reservation for a complete pair charges 2 * the profile arm deadline at
+    once. The caller must additionally charge preparation, scoring, and cleanup
+    using ``charge``. Both methods return a snapshot and never permit a day to
+    exceed 5400 seconds. The supplied clock makes offline transition tests
+    deterministic.
+    """
+
+    def __init__(self, path: Path, *, clock: Callable[[], float] = time.time,
+                 limit_seconds: int = DAILY_LIMIT_SECONDS):
+        if type(limit_seconds) is not int or limit_seconds != DAILY_LIMIT_SECONDS:
+            raise ValueError("BL-043 daily limit is fixed at 5400 seconds")
+        self.path = Path(path)
+        if self.path.is_symlink():
+            raise DailyBudgetError("daily budget ledger cannot be a symlink")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.clock = clock
+        self._db = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA synchronous=FULL")
+        self._db.execute("CREATE TABLE IF NOT EXISTS charges ("
+                         "charge_id TEXT PRIMARY KEY, day TEXT NOT NULL, "
+                         "seconds INTEGER NOT NULL CHECK(seconds > 0), "
+                         "category TEXT NOT NULL, created_epoch REAL NOT NULL)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS clock_guard ("
+                         "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                         "max_epoch REAL NOT NULL)")
+        self._db.execute("INSERT OR IGNORE INTO clock_guard VALUES (1, ?)", (float(self.clock()),))
+
+    def close(self) -> None:
+        self._db.close()
+
+    def _now(self) -> tuple[float, str]:
+        now = float(self.clock())
+        if now < 0:
+            raise DailyBudgetError("clock returned an invalid timestamp")
+        row = self._db.execute("SELECT max_epoch FROM clock_guard WHERE singleton=1").fetchone()
+        if row and now < float(row[0]):
+            raise DailyBudgetError("clock moved backwards; refusing daily budget reset")
+        self._db.execute("UPDATE clock_guard SET max_epoch=max(max_epoch, ?) WHERE singleton=1", (now,))
+        day = datetime.fromtimestamp(now, timezone.utc).astimezone(LOCAL_ZONE).date().isoformat()
+        return now, day
+
+    def snapshot(self) -> dict[str, int | str]:
+        now, day = self._now()
+        used = int(self._db.execute("SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?",
+                                    (day,)).fetchone()[0])
+        return {"day": day, "used_seconds": used,
+                "remaining_seconds": max(0, DAILY_LIMIT_SECONDS - used),
+                "limit_seconds": DAILY_LIMIT_SECONDS}
+
+    def _add(self, charge_id: str, seconds: int, category: str) -> dict[str, int | str]:
+        if not isinstance(charge_id, str) or not charge_id or not isinstance(category, str) or not category:
+            raise ValueError("charge ID and category are required")
+        if type(seconds) is not int or seconds <= 0:
+            raise ValueError("charge seconds must be a positive integer")
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            now, day = self._now()
+            existing = self._db.execute("SELECT day, seconds, category FROM charges WHERE charge_id=?",
+                                        (charge_id,)).fetchone()
+            if existing:
+                # The same operation may be resumed on a later day. Its
+                # original reservation remains charged to its original day;
+                # repeating an UNKNOWN or consumed pair must not launch it or
+                # charge that pair again.
+                if existing[1:] != (seconds, category):
+                    raise DailyBudgetError("charge ID was already used with different parameters")
+            else:
+                used = int(self._db.execute("SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?",
+                                            (day,)).fetchone()[0])
+                if used + seconds > DAILY_LIMIT_SECONDS:
+                    raise DailyBudgetError("insufficient daily budget; pause until a later Yekaterinburg day")
+                self._db.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?)",
+                                 (charge_id, day, seconds, category, now))
+            used = int(self._db.execute("SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?",
+                                        (day,)).fetchone()[0])
+            self._db.execute("COMMIT")
+            return {"day": day, "used_seconds": used,
+                    "remaining_seconds": DAILY_LIMIT_SECONDS-used,
+                    "limit_seconds": DAILY_LIMIT_SECONDS}
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+
+    def reserve_pair(self, pair_id: str, *, profile_id: str,
+                     cleanup_reserve_seconds: int = DEFAULT_CLEANUP_RESERVE_SECONDS,
+                     now_epoch: float | None = None) -> dict[str, int | str | bool]:
+        if profile_id != "BL-043-12x2-600s-v1":
+            raise DailyBudgetError("daily pair reservation requires the pinned BL-043 short profile")
+        if type(cleanup_reserve_seconds) is not int or cleanup_reserve_seconds <= 0:
+            raise ValueError("a positive cleanup reserve is required")
+        # Include every non-arm stage and cleanup before authorizing a pair.
+        # Reading the clock inside the same immediate transaction serializes
+        # competing starts and binds the reservation to exactly one local day.
+        charge_id = f"pair:{pair_id}"
+        seconds = 2 * PAIR_ARM_SECONDS + cleanup_reserve_seconds
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            now, day = self._now()
+            if now_epoch is not None and abs(float(now_epoch) - now) > 1:
+                raise DailyBudgetError("pair-start clock does not match the durable ledger clock")
+            existing = self._db.execute(
+                "SELECT day, seconds, category FROM charges WHERE charge_id=?", (charge_id,)
+            ).fetchone()
+            if existing:
+                if existing[1:] != (seconds, "whole_pair_reservation"):
+                    raise DailyBudgetError("pair reservation ID was already used with different parameters")
+                used = int(self._db.execute(
+                    "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
+                ).fetchone()[0])
+                self._db.execute("COMMIT")
+                return {"day": day, "used_seconds": used,
+                        "remaining_seconds": DAILY_LIMIT_SECONDS-used,
+                        "limit_seconds": DAILY_LIMIT_SECONDS, "created": False}
+            # Do not begin a pair whose reserved execution/cleanup window runs
+            # into the next local day. Resume is a new scheduling decision.
+            local = datetime.fromtimestamp(now, timezone.utc).astimezone(LOCAL_ZONE)
+            day_end = datetime.combine(local.date(), datetime.min.time(), LOCAL_ZONE).timestamp() + 86400
+            if now + seconds > day_end:
+                raise DailyBudgetError("insufficient time before Yekaterinburg midnight; pause pair")
+            used = int(self._db.execute(
+                "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
+            ).fetchone()[0])
+            if used + seconds > DAILY_LIMIT_SECONDS:
+                raise DailyBudgetError("insufficient daily budget including cleanup reserve; pause")
+            self._db.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?)",
+                             (charge_id, day, seconds, "whole_pair_reservation", now))
+            used += seconds
+            self._db.execute("COMMIT")
+            return {"day": day, "used_seconds": used,
+                    "remaining_seconds": DAILY_LIMIT_SECONDS-used,
+                    "limit_seconds": DAILY_LIMIT_SECONDS, "created": True}
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+
+    def charge(self, charge_id: str, seconds: int, *, category: str) -> dict[str, int | str]:
+        """Account preparation, scoring, cleanup, or other non-arm work."""
+        if category not in {"preparation", "scoring", "cleanup", "other"}:
+            raise ValueError("unsupported daily charge category")
+        return self._add(f"work:{charge_id}", seconds, category)

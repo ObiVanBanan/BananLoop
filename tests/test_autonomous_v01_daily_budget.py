@@ -1,0 +1,93 @@
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from benchmarks.autonomous_v01.daily_budget import (
+    DailyBudgetError, DailyBudgetLedger, resolve_daily_ledger_path,
+)
+
+
+def epoch(local: str) -> float:
+    return datetime.fromisoformat(local).replace(tzinfo=ZoneInfo("Asia/Yekaterinburg")).timestamp()
+
+
+def test_daily_pair_reservation_is_durable_and_idempotent(tmp_path: Path):
+    now = [epoch("2026-12-23T12:00:00")]
+    path = tmp_path / "day.sqlite3"
+    ledger = DailyBudgetLedger(path, clock=lambda: now[0])
+    first = ledger.reserve_pair("p1", profile_id="BL-043-12x2-600s-v1")
+    assert first["used_seconds"] == 1260 and first["created"] is True
+    repeat = ledger.reserve_pair("p1", profile_id="BL-043-12x2-600s-v1")
+    assert repeat["used_seconds"] == 1260 and repeat["created"] is False
+    ledger.charge("prep-p1", 300, category="preparation")
+    ledger.close()
+    ledger = DailyBudgetLedger(path, clock=lambda: now[0])
+    assert ledger.snapshot()["used_seconds"] == 1560
+    with pytest.raises(DailyBudgetError, match="different parameters"):
+        ledger.charge("prep-p1", 301, category="preparation")
+    ledger.close()
+
+
+def test_day_rollover_keeps_prior_unknown_reservation_without_repeating_it(tmp_path: Path):
+    now = [epoch("2026-12-23T10:00:00")]
+    path = tmp_path / "day.sqlite3"
+    ledger = DailyBudgetLedger(path, clock=lambda: now[0])
+    first = ledger.reserve_pair("p1", profile_id="BL-043-12x2-600s-v1")
+    assert first["created"] is True
+    ledger.close()
+    now[0] = epoch("2026-12-24T10:00:00")
+    ledger = DailyBudgetLedger(path, clock=lambda: now[0])
+    assert ledger.snapshot()["used_seconds"] == 0
+    repeated = ledger.reserve_pair("p1", profile_id="BL-043-12x2-600s-v1")
+    assert repeated["used_seconds"] == 0 and repeated["created"] is False
+    with pytest.raises(DailyBudgetError, match="moved backwards"):
+        ledger._db.close()
+        DailyBudgetLedger(path, clock=lambda: epoch("2026-12-23T23:58:00")).snapshot()
+
+
+def test_refuses_partial_pair_and_over_budget_work(tmp_path: Path):
+    ledger = DailyBudgetLedger(tmp_path / "day.sqlite3", clock=lambda: epoch("2026-12-23T10:00:00"))
+    with pytest.raises(DailyBudgetError, match="profile"):
+        ledger.reserve_pair("p1", profile_id="legacy-3600")
+    ledger.charge("prep", 4200, category="preparation")
+    with pytest.raises(DailyBudgetError, match="insufficient"):
+        ledger.reserve_pair("p1", profile_id="BL-043-12x2-600s-v1")
+    ledger.close()
+
+
+def test_pair_that_cannot_finish_before_midnight_is_not_started(tmp_path: Path):
+    now = epoch("2026-12-23T23:59:00")
+    ledger = DailyBudgetLedger(tmp_path / "day.sqlite3", clock=lambda: now)
+    with pytest.raises(DailyBudgetError, match="midnight"):
+        ledger.reserve_pair("p1", profile_id="BL-043-12x2-600s-v1")
+    assert ledger.snapshot()["used_seconds"] == 0
+    ledger.close()
+
+
+def test_exact_pair_budget_is_refused_when_cleanup_must_be_reserved(tmp_path: Path):
+    now = epoch("2026-12-23T10:00:00")
+    ledger = DailyBudgetLedger(tmp_path / "day.sqlite3", clock=lambda: now)
+    ledger.charge("spent", 4200, category="preparation")
+    assert ledger.snapshot()["remaining_seconds"] == 1200
+    with pytest.raises(DailyBudgetError, match="cleanup reserve"):
+        ledger.reserve_pair("p1", profile_id="BL-043-12x2-600s-v1")
+    ledger.close()
+
+
+def test_resolver_is_independent_of_run_roots(tmp_path: Path, monkeypatch):
+    explicit = tmp_path / "shared" / "budget.sqlite3"
+    monkeypatch.setenv("BANANLOOP_BL043_DAILY_LEDGER", str(explicit))
+    first_run_root = tmp_path / "run-a"
+    second_run_root = tmp_path / "run-b"
+    assert resolve_daily_ledger_path() == resolve_daily_ledger_path()
+    assert resolve_daily_ledger_path() != first_run_root / "daily-budget.sqlite3"
+    assert resolve_daily_ledger_path() != second_run_root / "daily-budget.sqlite3"
+    now = epoch("2026-12-23T10:00:00")
+    ledger = DailyBudgetLedger(resolve_daily_ledger_path(), clock=lambda: now)
+    ledger.charge("prep", 100, category="preparation")
+    ledger.close()
+    reopened = DailyBudgetLedger(resolve_daily_ledger_path(), clock=lambda: now)
+    assert reopened.snapshot()["used_seconds"] == 100
+    reopened.close()
