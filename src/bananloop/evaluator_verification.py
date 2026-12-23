@@ -1254,12 +1254,166 @@ def _registered_public_image_pin(backend_id: str) -> str | None:
     return None
 
 
+def _validate_carps_image_rebuild_v2(
+    *, comparison: dict[str, Any], comparison_bytes: bytes, comparison_sha256: str,
+    build_evidence_bytes: bytes, build_evidence_sha256: str,
+    image_layer_audit_bytes: bytes | None,
+    public_attestation: dict[str, Any] | None, expected_task_id: str,
+    expected_task_version: str, expected_source_revision: str,
+    expected_pinned_image_id: str,
+) -> dict[str, Any]:
+    """Validate the v2 CARPS Docker-save audit without claiming publisher identity.
+
+    v2 records locally reconstructed OCI identities and permits the pinned and
+    clean images to differ when the complete, digest-bound layer audit explains
+    those differences. Any still review-required field remains visible to the
+    independent protocol reviewer.
+    """
+    if image_layer_audit_bytes is None or len(image_layer_audit_bytes) > 5_000_000:
+        raise EvaluatorVerificationError("CARPS v2 image comparison requires its bounded layer audit")
+    try:
+        import gzip
+        import io
+        with gzip.GzipFile(fileobj=io.BytesIO(image_layer_audit_bytes), mode="rb") as stream:
+            audit_raw = stream.read(32_000_001)
+        if len(audit_raw) > 32_000_000:
+            raise EvaluatorVerificationError("CARPS v2 image layer audit exceeds its size bound")
+        audit = json.loads(audit_raw)
+        build = json.loads(build_evidence_bytes)
+    except EvaluatorVerificationError:
+        raise
+    except (OSError, EOFError, UnicodeError, json.JSONDecodeError) as exc:
+        raise EvaluatorVerificationError("CARPS v2 image audit or build evidence is invalid") from exc
+    source = comparison.get("source")
+    pinned, clean = comparison.get("pinned_image"), comparison.get("clean_image")
+    status = comparison.get("comparison")
+    if (hashlib.sha256(comparison_bytes).hexdigest() != comparison_sha256
+            or hashlib.sha256(build_evidence_bytes).hexdigest() != build_evidence_sha256
+            or comparison.get("build_evidence_sha256") != build_evidence_sha256
+            or not isinstance(source, dict)
+            or source.get("task_id") != expected_task_id
+            or source.get("task_version") != expected_task_version
+            or source.get("revision") != expected_source_revision
+            or not isinstance(pinned, dict) or not isinstance(clean, dict)
+            or not isinstance(status, dict)
+            or not isinstance(build, dict)
+            or build.get("schema") != "bananloop-carps-clean-build-receipt-v2"):
+        raise EvaluatorVerificationError("CARPS v2 image evidence does not match the pinned task identity")
+    image_id_re = re.compile(r"^sha256:[0-9a-f]{64}$")
+    for image in (pinned, clean):
+        diff_ids = image.get("rootfs_diff_ids")
+        projection = image.get("oci_projection")
+        if (not isinstance(image.get("docker_image_id"), str)
+                or not image_id_re.fullmatch(image["docker_image_id"])
+                or not isinstance(image.get("config_digest"), str)
+                or not image_id_re.fullmatch(image["config_digest"])
+                or not isinstance(diff_ids, list) or not diff_ids
+                or any(not isinstance(item, str) or not image_id_re.fullmatch(item) for item in diff_ids)
+                or not isinstance(projection, dict)
+                or projection.get("origin") != "locally_generated_from_docker_save_not_source_registry_manifest"
+                or not isinstance(projection.get("manifest_digest"), str)
+                or not image_id_re.fullmatch(projection["manifest_digest"])
+                or not isinstance(projection.get("index_digest"), str)
+                or not image_id_re.fullmatch(projection["index_digest"])):
+            raise EvaluatorVerificationError("CARPS v2 image identity or OCI projection is malformed")
+    if (pinned.get("docker_image_id") != expected_pinned_image_id
+            or status.get("layer_count") != len(pinned["rootfs_diff_ids"])
+            or status.get("layer_count") != len(clean["rootfs_diff_ids"])
+            or status.get("effective_path_count", 0) <= 0
+            or status.get("unclassified_difference_count") != 0
+            or type(status.get("review_required_difference_count")) is not int
+            or status.get("review_required_difference_count") < 0):
+        raise EvaluatorVerificationError("CARPS v2 image comparison contradicts its pinned inventory")
+    try:
+        from benchmarks.autoresearchexam.image_layer_audit import (
+            validate_audit, validate_comparison_evidence,
+        )
+        validate_audit(audit, expected_image_id=expected_pinned_image_id,
+                       expected_source_revision=expected_source_revision)
+        validate_comparison_evidence(comparison, build_evidence_bytes, audit,
+                                     expected_image_id=expected_pinned_image_id)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise EvaluatorVerificationError("CARPS v2 image comparison, build receipt and layer audit disagree") from exc
+    if (audit.get("scope", {}).get("source_revision") != expected_source_revision
+            or audit.get("summary", {}).get("unclassified_content_difference_count") != 0
+            or audit.get("summary", {}).get("review_required_content_difference_count")
+                != sum(item.get("classification") not in {
+                    "IDENTICAL", "METADATA_ONLY", "PYTHON_BYTECODE_SOURCE_TIMESTAMP_HEADER_ONLY",
+                    "LOCKED_AGENT_ACCOUNT_LAST_CHANGE_FIELD_ONLY", "BUILD_LOG_TIMESTAMP_ONLY",
+                    "LDCONFIG_IDENTITY_FIELDS_INO_CTIME_DEV_ONLY",
+                    "APT_HISTORY_START_END_TIMESTAMP_FIELDS_ONLY",
+                    "APT_TERM_LOG_START_END_TIMESTAMP_FIELDS_ONLY",
+                } for layer in audit.get("layer_comparison", [])
+                  for item in layer.get("entry_differences", []))):
+        raise EvaluatorVerificationError("CARPS v2 image audit review counts do not match its inventory")
+
+    scope: dict[str, Any] = {}
+    sources: list[Any] = []
+    if public_attestation is not None:
+        scope_value = public_attestation.get("scope") if isinstance(public_attestation, dict) else None
+        sources_value = public_attestation.get("sources") if isinstance(public_attestation, dict) else None
+        if (not isinstance(public_attestation, dict)
+                or public_attestation.get("schema") != "public-evaluator-attestation-v1"
+                or not isinstance(scope_value, dict)
+                or scope_value.get("task_id") != expected_task_id
+                or scope_value.get("task_version") != expected_task_version
+                or public_attestation.get("local_public_image_comparison_sha256") != comparison_sha256
+                or public_attestation.get("local_public_image_layer_audit_sha256")
+                    != hashlib.sha256(audit_raw).hexdigest()
+                or public_attestation.get("local_public_image_rebuild_evidence_sha256") != build_evidence_sha256
+                or not isinstance(sources_value, list)):
+            raise EvaluatorVerificationError("CARPS v2 image audit is not bound to its operator task claim")
+        scope, sources = scope_value, sources_value
+        if (scope.get("task_source_revision") is not None
+                and scope.get("task_source_revision") != expected_source_revision):
+            raise EvaluatorVerificationError("operator task source revision differs from the local task pin")
+    pinned_instruction = _pinned_public_task_instruction(expected_task_id, expected_task_version)
+    if pinned_instruction is not None and public_attestation is not None:
+        if (scope.get("task_instruction_sha256") is not None
+                and scope.get("task_instruction_sha256") != pinned_instruction["sha256"]):
+            raise EvaluatorVerificationError("public task instruction claim differs from pinned local bytes")
+        instruction_sources = [item for item in sources if isinstance(item, dict)
+                               and item.get("url") == pinned_instruction["url"]]
+        if any(item.get("commit") != pinned_instruction["revision"]
+               or item.get("sha256") != pinned_instruction["sha256"] for item in instruction_sources):
+            raise EvaluatorVerificationError("public task source SHA differs from pinned local instruction bytes")
+    if public_attestation is not None:
+        for field, suffix in (("dockerfile_sha256", "/environment/Dockerfile"),
+                              ("dockerignore_sha256", "/environment/.dockerignore")):
+            named = [item for item in sources if isinstance(item, dict)
+                     and isinstance(item.get("url"), str) and item["url"].endswith(suffix)]
+            if any(item.get("sha256") != source.get(field) for item in named):
+                raise EvaluatorVerificationError("operator source SHA differs from image comparison claim")
+    summary = audit["summary"]
+    return {
+        "claim_authority": "operator_asserted_consistency_checked_not_publisher_authenticated",
+        "artifact_sha256": comparison_sha256,
+        "build_evidence_sha256": build_evidence_sha256,
+        "task_id": expected_task_id,
+        "task_version": expected_task_version,
+        "source_revision": expected_source_revision,
+        "pinned_image_id": pinned["docker_image_id"],
+        "rebuild_image_id": clean["docker_image_id"],
+        "rootfs_diff_ids_equal": status.get("rootfs_diff_ids_equal") is True,
+        "rootfs_layer_count": len(pinned["rootfs_diff_ids"]),
+        "rootfs_layers_sha256": hashlib.sha256(json.dumps(
+            pinned["rootfs_diff_ids"], separators=(",", ":")).encode()).hexdigest(),
+        "config_sha256": pinned["config_digest"].removeprefix("sha256:"),
+        "audit_sha256": audit["audit_sha256"],
+        "review_required_content_difference_count": summary["review_required_content_difference_count"],
+        "unclassified_content_difference_count": summary["unclassified_content_difference_count"],
+        "reviewer_decision": "NOT_MADE_BY_INTEGRATION_CHECK",
+        "public_app_file_count": None,
+    }
+
+
 def _validate_public_image_rebuild_evidence(
     *, comparison_bytes: bytes, comparison_sha256: str,
     build_evidence_bytes: bytes, build_evidence_sha256: str,
     public_attestation: dict[str, Any] | None, expected_task_id: str,
     expected_task_version: str, expected_source_revision: str,
     expected_pinned_image_id: str,
+    image_layer_audit_bytes: bytes | None = None,
 ) -> dict[str, Any]:
     """Validate the public image comparison and its source build receipt."""
     if (hashlib.sha256(comparison_bytes).hexdigest() != comparison_sha256
@@ -1270,6 +1424,14 @@ def _validate_public_image_rebuild_evidence(
         build = json.loads(build_evidence_bytes)
     except (UnicodeError, json.JSONDecodeError) as exc:
         raise EvaluatorVerificationError("public image evidence is not valid JSON") from exc
+    if isinstance(comparison, dict) and comparison.get("schema") == "bananloop-public-image-rebuild-comparison-v2":
+        return _validate_carps_image_rebuild_v2(
+            comparison=comparison, comparison_bytes=comparison_bytes,
+            comparison_sha256=comparison_sha256, build_evidence_bytes=build_evidence_bytes,
+            build_evidence_sha256=build_evidence_sha256, image_layer_audit_bytes=image_layer_audit_bytes,
+            public_attestation=public_attestation, expected_task_id=expected_task_id,
+            expected_task_version=expected_task_version, expected_source_revision=expected_source_revision,
+            expected_pinned_image_id=expected_pinned_image_id)
     source = comparison.get("source") if isinstance(comparison, dict) else None
     pinned = comparison.get("pinned_image") if isinstance(comparison, dict) else None
     rebuilt = comparison.get("rebuild_image") if isinstance(comparison, dict) else None
@@ -1536,7 +1698,8 @@ def _build_protocol_review_material(
             if any(part.lower() in _PROTECTED_AUDIT_PATHS for part in PurePosixPath(relative).parts):
                 raise EvaluatorVerificationError("evaluator audit bundle contains protected material paths")
             raw = path.read_bytes()
-            if relative in {"public-image-comparison.json", "public-image-build-evidence.json"}:
+            if relative in {"public-image-comparison.json", "public-image-build-evidence.json",
+                            "public-image-layer-content-audit.json.gz"}:
                 bundle_review_assets[relative] = raw
             bundle_inventory.append({
                 "path": relative,
@@ -1893,7 +2056,9 @@ def _build_protocol_review_material(
             except (UnicodeError, json.JSONDecodeError):
                 continue
             if (isinstance(candidate, dict)
-                    and candidate.get("schema") == "bananloop-public-image-rebuild-comparison-v1"):
+                    and candidate.get("schema") in {
+                        "bananloop-public-image-rebuild-comparison-v1",
+                        "bananloop-public-image-rebuild-comparison-v2"}):
                 comparison_refs.append((digest, raw, candidate))
         require_sopcc_provenance = protocol.execution_backend_id == "autoresearchexam-sopcc-public-v1"
         if require_sopcc_provenance and operator_attestation is None:
@@ -1948,6 +2113,8 @@ def _build_protocol_review_material(
             public_image_evidence.append(_validate_public_image_rebuild_evidence(
                 comparison_bytes=comparison_raw, comparison_sha256=comparison_digest,
                 build_evidence_bytes=build_raw, build_evidence_sha256=build_digest,
+                image_layer_audit_bytes=bundle_review_assets.get(
+                    "public-image-layer-content-audit.json.gz"),
                 public_attestation=operator_attestation, expected_task_id=expected_task_id,
                 expected_task_version=pinned_scope["task_version"],
                 expected_source_revision=revision,
@@ -1955,7 +2122,15 @@ def _build_protocol_review_material(
             ))
             public_image_pin_check["operator_comparison_consistency_checked"] = True
             if protocol.execution_backend_id == "autoresearchexam-carps-public-v1":
-                public_image_pin_check["image_contents_verified"] = True
+                image_evidence = public_image_evidence[-1]
+                review_count = image_evidence.get("review_required_content_difference_count", 0)
+                public_image_pin_check["image_layer_audit_validated"] = (
+                    image_evidence.get("unclassified_content_difference_count", 0) == 0)
+                public_image_pin_check["review_required_content_difference_count"] = review_count
+                public_image_pin_check["reviewer_decision"] = image_evidence.get(
+                    "reviewer_decision", "NOT_REQUIRED_BY_V1_COMPARISON")
+                public_image_pin_check["image_contents_verified"] = (
+                    review_count == 0 and image_evidence.get("rootfs_diff_ids_equal", True))
     inventory_paths = {item["path"] for item in bundle_inventory}
     newton_inventory = None
     if protocol.execution_backend_id == "autoresearchexam-sketched-newton-public-v1":
