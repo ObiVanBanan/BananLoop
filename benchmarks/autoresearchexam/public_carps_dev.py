@@ -627,8 +627,7 @@ def evaluate_carps_public_dev(
                     # The task says a module import failure scores zero overall.
                     # The DEV scale is negative d* with MAXIMIZE; represent the
                     # worst diagnostic value as -1 after the one sign transform.
-                    metrics.extend([INVALID_CANDIDATE_WORST_DISCREPANCY]
-                                   * (_MAX_PANEL_COUNT - len(metrics) - 1))
+                    metrics = [INVALID_CANDIDATE_WORST_DISCREPANCY] * _MAX_PANEL_COUNT
                     break
             except PublicCARPSCandidateTimeout:
                 metric = INVALID_CANDIDATE_WORST_DISCREPANCY

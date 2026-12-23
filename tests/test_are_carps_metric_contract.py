@@ -170,7 +170,12 @@ def test_public_dev_maps_only_candidate_wall_cap_to_typed_failure(monkeypatch):
     assert response["candidate_failures"][0]["classification"] == "PROVEN_CANDIDATE_INVALID"
 
 
-def test_public_dev_scores_only_proven_candidate_invalid_as_worst_case(monkeypatch):
+@pytest.mark.parametrize(("code", "index", "expected"), [
+    ("RAISED", 0, (1 + 7 * 0.25) / 8),
+    ("IMPORT", 0, 1.0),
+    ("IMPORT", 7, 1.0),
+])
+def test_public_dev_scores_only_proven_candidate_invalid_as_worst_case(monkeypatch, code, index, expected):
     monkeypatch.setattr(
         public_carps_dev, "_load_public_panel",
         lambda _root: (b"manifest", [(f"cloud_{i:02}.npy", 2436, 30, b"cloud", object()) for i in range(8)]),
@@ -181,7 +186,10 @@ def test_public_dev_scores_only_proven_candidate_invalid_as_worst_case(monkeypat
             "returncode": 0, "stdout": "sha256:" + "a" * 64,
         })(),
     )
-    calls = iter([PublicCARPSCandidateInvalid("RAISED"), *([[0] * 30 for _ in range(7)])])
+    outcomes = [[0] * 30 for _ in range(7)]
+    outcomes.insert(index, PublicCARPSCandidateInvalid(code))
+    calls = iter(outcomes)
+
     def run_one(**_kwargs):
         value = next(calls)
         if isinstance(value, Exception):
@@ -196,9 +204,10 @@ def test_public_dev_scores_only_proven_candidate_invalid_as_worst_case(monkeypat
     )
 
     assert response["status"] == "GRADED"
-    assert response["mean_exact_linf_star_discrepancy"] == pytest.approx((1 + 7 * 0.25) / 8)
+    assert response["mean_exact_linf_star_discrepancy"] == pytest.approx(expected)
     assert response["candidate_failure_count"] == 1
-    assert response["candidate_failures"][0]["failure_code"] == "RAISED"
+    assert response["candidate_failures"][0]["failure_code"] == code
+    assert response["panel_count"] == 8
 
 
 def test_public_dev_keeps_infrastructure_errors_unscored(monkeypatch):
