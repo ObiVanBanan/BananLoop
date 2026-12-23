@@ -148,3 +148,34 @@ def test_scored_pair_requires_both_windows_on_launch_day(tmp_path):
         with pytest.raises(DailyBudgetError, match="current budget day"):
             ledger.verify_pair_reservation("probe", **opts)
     ledger.close()
+
+
+def test_explicit_7200_override_preserves_existing_ledger_charges(tmp_path):
+    now = epoch("2026-12-23T12:00:00")
+    path = tmp_path / "day.sqlite3"
+    ledger = DailyBudgetLedger(path, clock=lambda: now)
+    ledger.charge("previous-work", 3508, category="preparation")
+    assert ledger.snapshot()["limit_seconds"] == 5400
+    ledger.close()
+
+    # The override is caller scoped and reads the same durable rows.
+    ledger = DailyBudgetLedger(path, clock=lambda: now, limit_seconds=7200)
+    assert ledger.snapshot() == {"day": "2026-12-23", "used_seconds": 3508,
+                                 "remaining_seconds": 3692, "limit_seconds": 7200}
+    pair = ledger.reserve_pair("new-task:dispatch:pair", profile_id="BL-043-12x2-600s-v1",
+                               scoring_reserve_seconds=720)
+    assert pair["created"] is True and pair["used_seconds"] == 5488
+    ledger.close()
+
+    # A default caller still sees the historical cap and cannot authorize more work.
+    ledger = DailyBudgetLedger(path, clock=lambda: now)
+    assert ledger.snapshot()["used_seconds"] == 5488
+    assert ledger.snapshot()["remaining_seconds"] == 0
+    with pytest.raises(DailyBudgetError, match="insufficient"):
+        ledger.charge("over-default", 1, category="other")
+    ledger.close()
+
+
+def test_daily_limit_override_rejects_unrecognized_values(tmp_path):
+    with pytest.raises(ValueError, match="explicit 7200-second override"):
+        DailyBudgetLedger(tmp_path / "invalid.sqlite3", limit_seconds=7201)

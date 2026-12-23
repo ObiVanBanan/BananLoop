@@ -304,7 +304,17 @@ def _require_graded_direct_evaluator_receipt(result: dict[str, Any]) -> dict[str
             and type(host_evaluator.get("failure_count")) is int
             and host_evaluator["failure_count"] == 0
             and host_evaluator.get("cleanup_status") == "CLEAN")
+    budget_bound = (isinstance(host_evaluator, dict)
+            and host_evaluator.get("budget_exhausted") is True
+            and isinstance(host_evaluator.get("budget_exhaustion_receipt_sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", host_evaluator["budget_exhaustion_receipt_sha256"])
+            and isinstance(host_evaluator.get("last_graded_candidate_sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", host_evaluator["last_graded_candidate_sha256"])
+            and isinstance(artifact, dict) and artifact.get("status") == "CAPTURED"
+            and artifact.get("entrypoint_sha256") == host_evaluator["last_graded_candidate_sha256"])
     if (status != "COMPLETED" or result.get("public_dev_evaluation_status") != "EVALUATED"
+            or (isinstance(host_evaluator, dict) and host_evaluator.get("budget_exhausted") is True
+                and not budget_bound)
             or not evaluator_clean):
         return {**result, "status": POST_DISPATCH_REJECTED,
                 "failure_reason": ("DIRECT_PUBLIC_DEV_GRADED_RECEIPT_MISSING"
@@ -515,6 +525,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
                           candidate_checkout: Path, python_binary: str,
                           output_path: Path, runtime_descriptor_path: Path,
                           profile_id: str | None = None,
+                          daily_limit_seconds: int = 5400,
                           now: datetime | None = None) -> dict[str, Any]:
     """Bind fresh Full and pinned-Python preflights to the exact pair manifest."""
     preparation_started = __import__("time").monotonic()
@@ -589,7 +600,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
         from .daily_budget import DailyBudgetError, DailyBudgetLedger, resolve_daily_ledger_path
         daily_path = resolve_daily_ledger_path()
         try:
-            daily = DailyBudgetLedger(daily_path)
+            daily = DailyBudgetLedger(daily_path, limit_seconds=daily_limit_seconds)
             preparation_seconds = max(1, int(__import__("math").ceil(
                 __import__("time").monotonic() - preparation_started)))
             preparation_charge = daily.charge(
@@ -599,6 +610,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
             if int(snapshot["remaining_seconds"]) < admission_contract.PAIR_RESERVE_SECONDS:
                 raise PairLaunchError("daily budget has no room for the pair, both frozen scores and cleanup")
             value["daily_budget_preflight"] = {"ledger_path": str(daily_path),
+                "limit_seconds": daily_limit_seconds,
                 "preparation_seconds": preparation_seconds,
                 "preparation_charge": preparation_charge, "snapshot": snapshot,
                 "pair_reservation_seconds": admission_contract.PAIR_RESERVE_SECONDS,
@@ -855,7 +867,7 @@ def run_admitted_pair(*, admission: dict[str, Any], claim_path: Path,
     if not daily_path.is_absolute() or daily_path.is_symlink():
         raise PairLaunchError("daily budget ledger path is missing or unsafe")
     from .daily_budget import DailyBudgetError, DailyBudgetLedger
-    daily = DailyBudgetLedger(daily_path)
+    daily = DailyBudgetLedger(daily_path, limit_seconds=int(daily_info.get("limit_seconds", 5400)))
     pair_id = str(daily_info["pair_id"])
     try:
         daily.verify_pair_reservation(pair_id, profile_id=selected_profile, cleanup_reserve_seconds=60,
@@ -1137,6 +1149,7 @@ def _parser():
         prepare.add_argument(f"--{name}", dest=name.replace("-", "_"), type=Path, required=True)
     prepare.add_argument("--profile", choices=tuple(admission_contract.PROFILE_SECONDS),
                          default=admission_contract.PROFILE_3600)
+    prepare.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200), default=5400)
     prepare.add_argument("--python", dest="python_binary", required=True,
                          help="fresh venv Python inside the pinned candidate checkout")
     prepare.add_argument("--docker", default="docker")
@@ -1145,6 +1158,7 @@ def _parser():
     preflight.add_argument("--full-preflight", type=Path, required=True)
     preflight.add_argument("--runtime-descriptor", type=Path, required=True)
     preflight.add_argument("--profile", choices=tuple(admission_contract.PROFILE_SECONDS))
+    preflight.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200), default=5400)
     preflight.add_argument("--candidate-checkout", type=Path, required=True)
     preflight.add_argument("--python", dest="python_binary", required=True)
     preflight.add_argument("--output", type=Path, required=True)
@@ -1158,6 +1172,8 @@ def _parser():
     run.add_argument("--grant-sha256")
     run.add_argument("--authorization-task-id")
     run.add_argument("--dispatch-id")
+    run.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200), default=5400,
+                     help="7200 is accepted only when the exact fresh grant binds that override")
     run.add_argument("--resume-unstarted-admission", action="store_true",
                      help="continue the same consumed admission only when no pair execution claim exists")
     run.add_argument("--old-supplemental-root", action="append", type=Path, default=[])
@@ -1211,7 +1227,7 @@ def main(argv: list[str] | None = None) -> int:
             full_preflight_path=args.full_preflight_output,
             candidate_checkout=args.candidate_checkout, python_binary=args.python_binary,
             output_path=args.pair_preflight_output, runtime_descriptor_path=args.runtime_descriptor,
-            profile_id=args.profile)
+            profile_id=args.profile, daily_limit_seconds=args.daily_budget_limit_seconds)
         print(json.dumps({"status": pair_preflight["status"],
             "pair_manifest_sha256": manifest["manifest_sha256"],
             "evaluator_sha256": descriptor["evaluator_sha256"],
@@ -1226,7 +1242,8 @@ def main(argv: list[str] | None = None) -> int:
                                       python_binary=args.python_binary,
                                       output_path=args.output,
                                       runtime_descriptor_path=args.runtime_descriptor,
-                                      profile_id=args.profile)
+                                      profile_id=args.profile,
+                                      daily_limit_seconds=args.daily_budget_limit_seconds)
         print(json.dumps(value, sort_keys=True))
         return 0
     if args.offline_fake:
@@ -1282,6 +1299,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise SystemExit("fresh campaign admission cannot bind legacy recovery claims")
             admitted = admission_contract.admit_fresh_pair(
                 **admission_inputs, resume_unstarted=args.resume_unstarted_admission,
+                daily_limit_seconds=args.daily_budget_limit_seconds,
                 preparation_seconds=max(1, int(time.monotonic() - main_started + 0.999999)))
             if args.resume_unstarted_admission:
                 receipt_path = args.grant.parent / "pair-launcher-fresh-no-dispatch-resume.json"

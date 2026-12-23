@@ -73,7 +73,8 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
                      state_root: Path, output_root: Path, work_root: Path, archive_root: Path,
                      candidate_checkout: Path, now: datetime | None = None,
                      resume_unstarted: bool = False,
-                     preparation_seconds: int = 1) -> dict[str, Any]:
+                     preparation_seconds: int = 1,
+                     daily_limit_seconds: int = 5400) -> dict[str, Any]:
     """Consume a new independent pair authorization without touching legacy claims.
 
     The authorization must bind this exact task/dispatch, manifest, preflight,
@@ -82,6 +83,11 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     recovery-only global pair claim.
     """
     grant, grant_sha = _read(grant_path)
+    from .daily_budget import DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS
+    if daily_limit_seconds not in {DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS}:
+        raise PairAdmissionError("daily budget limit is not an allowed short-profile value")
+    if grant.get("daily_budget_limit_seconds", DAILY_LIMIT_SECONDS) != daily_limit_seconds:
+        raise PairAdmissionError("daily limit override is not bound by the exact fresh grant")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     try:
         grant_created, grant_expires = _stamp(grant.get("created_at")), _stamp(grant.get("expires_at"))
@@ -172,12 +178,13 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     if (not isinstance(daily_preflight, dict)
             or daily_preflight.get("ledger_path") != str(daily_path)
             or daily_preflight.get("pair_reservation_seconds") != PAIR_RESERVE_SECONDS
+            or daily_preflight.get("limit_seconds", DAILY_LIMIT_SECONDS) != daily_limit_seconds
             or daily_preflight.get("scoring_reserve_seconds") != SCORING_RESERVE_SECONDS
             or daily_preflight.get("cleanup_reserve_seconds") != 60
             or type(daily_preflight.get("preparation_seconds")) is not int
             or daily_preflight["preparation_seconds"] <= 0):
         raise PairAdmissionError("fresh preflight does not bind the 600-second profile to the shared daily ledger")
-    daily = DailyBudgetLedger(daily_path, clock=lambda: current.timestamp())
+    daily = DailyBudgetLedger(daily_path, clock=lambda: current.timestamp(), limit_seconds=daily_limit_seconds)
     try:
         daily.verify_charge(f"preflight:{manifest_sha}", daily_preflight["preparation_seconds"],
                             category="preparation")
@@ -213,7 +220,7 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     if any(daily_path.is_relative_to(path) or path.is_relative_to(daily_path)
            for path in roots + protected + [checkout]):
         raise PairAdmissionError("daily budget ledger must be outside pair roots and protected trees")
-    daily = DailyBudgetLedger(daily_path, clock=lambda: current.timestamp())
+    daily = DailyBudgetLedger(daily_path, clock=lambda: current.timestamp(), limit_seconds=daily_limit_seconds)
     try:
         pair_id = expected_pair_id
         reservation = daily.reserve_pair(pair_id, profile_id=profile_id,
@@ -229,6 +236,7 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     finally:
         daily.close()
     daily_evidence = {"profile_id": profile_id, "pair_id": pair_id,
+                      "limit_seconds": daily_limit_seconds,
                       "ledger_path": str(daily_path), "reservation": reservation,
                       "preparation_seconds": preparation_seconds,
                       "preparation_charge": preparation_charge}

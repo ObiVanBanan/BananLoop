@@ -48,6 +48,20 @@ def test_direct_completion_with_host_evaluator_grade_can_continue():
     assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
 
 
+def test_direct_budget_exhaustion_requires_receipt_and_matching_graded_artifact():
+    candidate_sha = "a" * 64
+    result = {"status": "COMPLETED", "public_dev_evaluation_status": "EVALUATED",
+              "host_evaluator": {"status": "CLEAN", "evaluation_count": 1,
+                  "failure_count": 0, "cleanup_status": "CLEAN", "budget_exhausted": True,
+                  "budget_exhaustion_receipt_sha256": "b" * 64,
+                  "last_graded_candidate_sha256": candidate_sha},
+              "final_artifact": {"status": "CAPTURED", "entrypoint_sha256": candidate_sha}}
+    assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
+    result["final_artifact"]["entrypoint_sha256"] = "c" * 64
+    rejected = pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result)
+    assert rejected["status"] == "POST_DISPATCH_REJECTED"
+
+
 def test_short_profile_applies_600_second_deadline_to_both_arms_and_daily_ledger(
         prepared_pair, monkeypatch):
     from benchmarks.autonomous_v01 import daily_budget

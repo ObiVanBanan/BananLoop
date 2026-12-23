@@ -16,6 +16,7 @@ from typing import Callable
 from zoneinfo import ZoneInfo
 
 DAILY_LIMIT_SECONDS = 5400
+OVERRIDE_LIMIT_SECONDS = 7200
 LOCAL_ZONE = ZoneInfo("Asia/Yekaterinburg")
 PAIR_ARM_SECONDS = 600
 DEFAULT_CLEANUP_RESERVE_SECONDS = 60
@@ -53,8 +54,9 @@ class DailyBudgetLedger:
 
     def __init__(self, path: Path, *, clock: Callable[[], float] = time.time,
                  limit_seconds: int = DAILY_LIMIT_SECONDS):
-        if type(limit_seconds) is not int or limit_seconds != DAILY_LIMIT_SECONDS:
-            raise ValueError("BL-043 daily limit is fixed at 5400 seconds")
+        if type(limit_seconds) is not int or limit_seconds not in {DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS}:
+            raise ValueError("BL-043 daily limit must be 5400 seconds or the explicit 7200-second override")
+        self.limit_seconds = limit_seconds
         self.path = Path(path)
         if self.path.is_symlink():
             raise DailyBudgetError("daily budget ledger cannot be a symlink")
@@ -91,8 +93,8 @@ class DailyBudgetLedger:
         used = int(self._db.execute("SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?",
                                     (day,)).fetchone()[0])
         return {"day": day, "used_seconds": used,
-                "remaining_seconds": max(0, DAILY_LIMIT_SECONDS - used),
-                "limit_seconds": DAILY_LIMIT_SECONDS}
+                "remaining_seconds": max(0, self.limit_seconds - used),
+                "limit_seconds": self.limit_seconds}
 
     def _add(self, charge_id: str, seconds: int, category: str) -> dict[str, int | str]:
         if not isinstance(charge_id, str) or not charge_id or not isinstance(category, str) or not category:
@@ -114,7 +116,7 @@ class DailyBudgetLedger:
             else:
                 used = int(self._db.execute("SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?",
                                             (day,)).fetchone()[0])
-                if used + seconds > DAILY_LIMIT_SECONDS:
+                if used + seconds > self.limit_seconds:
                     raise DailyBudgetError("insufficient daily budget; pause until a later Yekaterinburg day")
                 self._db.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?)",
                                  (charge_id, day, seconds, category, now))
@@ -122,8 +124,8 @@ class DailyBudgetLedger:
                                         (day,)).fetchone()[0])
             self._db.execute("COMMIT")
             return {"day": day, "used_seconds": used,
-                    "remaining_seconds": DAILY_LIMIT_SECONDS-used,
-                    "limit_seconds": DAILY_LIMIT_SECONDS}
+                    "remaining_seconds": self.limit_seconds-used,
+                    "limit_seconds": self.limit_seconds}
         except BaseException:
             self._db.execute("ROLLBACK")
             raise
@@ -158,8 +160,8 @@ class DailyBudgetLedger:
                 ).fetchone()[0])
                 self._db.execute("COMMIT")
                 return {"day": day, "used_seconds": used,
-                        "remaining_seconds": DAILY_LIMIT_SECONDS-used,
-                        "limit_seconds": DAILY_LIMIT_SECONDS, "created": False}
+                        "remaining_seconds": self.limit_seconds-used,
+                        "limit_seconds": self.limit_seconds, "created": False}
             # Do not begin a pair whose reserved execution/cleanup window runs
             # into the next local day. Resume is a new scheduling decision.
             local = datetime.fromtimestamp(now, timezone.utc).astimezone(LOCAL_ZONE)
@@ -169,15 +171,15 @@ class DailyBudgetLedger:
             used = int(self._db.execute(
                 "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
             ).fetchone()[0])
-            if used + seconds > DAILY_LIMIT_SECONDS:
+            if used + seconds > self.limit_seconds:
                 raise DailyBudgetError("insufficient daily budget including cleanup reserve; pause")
             self._db.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?)",
                              (charge_id, day, seconds, "whole_pair_reservation", now))
             used += seconds
             self._db.execute("COMMIT")
             return {"day": day, "used_seconds": used,
-                    "remaining_seconds": DAILY_LIMIT_SECONDS-used,
-                    "limit_seconds": DAILY_LIMIT_SECONDS, "created": True}
+                    "remaining_seconds": self.limit_seconds-used,
+                    "limit_seconds": self.limit_seconds, "created": True}
         except BaseException:
             self._db.execute("ROLLBACK")
             raise
@@ -258,8 +260,8 @@ class DailyBudgetLedger:
                     ).fetchone()[0]
                     self._db.execute("COMMIT")
                     return {"day": day, "used_seconds": used,
-                            "remaining_seconds": DAILY_LIMIT_SECONDS-used,
-                            "limit_seconds": DAILY_LIMIT_SECONDS, "created": False}
+                            "remaining_seconds": self.limit_seconds-used,
+                            "limit_seconds": self.limit_seconds, "created": False}
                 if existing[1:] != (seconds, category):
                     raise DailyBudgetError("score reservation ID was already used with different parameters")
                 used = int(self._db.execute(
@@ -267,8 +269,8 @@ class DailyBudgetLedger:
                 ).fetchone()[0])
                 self._db.execute("COMMIT")
                 return {"day": day, "used_seconds": used,
-                        "remaining_seconds": DAILY_LIMIT_SECONDS-used,
-                        "limit_seconds": DAILY_LIMIT_SECONDS, "created": False}
+                        "remaining_seconds": self.limit_seconds-used,
+                        "limit_seconds": self.limit_seconds, "created": False}
             local = datetime.fromtimestamp(now, timezone.utc).astimezone(LOCAL_ZONE)
             day_end = datetime.combine(local.date(), datetime.min.time(), LOCAL_ZONE).timestamp() + 86400
             if now + seconds > day_end:
@@ -276,15 +278,15 @@ class DailyBudgetLedger:
             used = int(self._db.execute(
                 "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
             ).fetchone()[0])
-            if used + seconds > DAILY_LIMIT_SECONDS:
+            if used + seconds > self.limit_seconds:
                 raise DailyBudgetError("insufficient daily budget for scorer deadline and cleanup; defer scoring")
             self._db.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?)",
                              (charge_id, day, seconds, category, now))
             used += seconds
             self._db.execute("COMMIT")
             return {"day": day, "used_seconds": used,
-                    "remaining_seconds": DAILY_LIMIT_SECONDS-used,
-                    "limit_seconds": DAILY_LIMIT_SECONDS, "created": True}
+                    "remaining_seconds": self.limit_seconds-used,
+                    "limit_seconds": self.limit_seconds, "created": True}
         except BaseException:
             self._db.execute("ROLLBACK")
             raise

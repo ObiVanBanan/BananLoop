@@ -32,6 +32,7 @@ MAX_REQUEST_BYTES = 4096
 MAX_RESPONSE_BYTES = 16 * 1024
 FATAL_RESPONSE_NAME = "_proxy-failed.json"
 HOST_EVALUATOR_CLEANUP_GRACE_SECONDS = 60
+HOST_EVALUATOR_STARTUP_MARGIN_SECONDS = 5
 _REQUEST_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -152,6 +153,10 @@ class HostEvaluatorProxy:
         self._evaluation_count = 0
         self._failure_count = 0
         self._last_candidate_sha: str | None = None
+        self._last_graded_candidate_sha: str | None = None
+        self._last_graded_candidate: bytes | None = None
+        self._budget_exhausted = False
+        self._budget_exhaustion_receipt_sha256: str | None = None
         self._request_fd: int | None = None
         self._response_fd: int | None = None
         self._seen_requests: set[str] = set()
@@ -203,6 +208,12 @@ class HostEvaluatorProxy:
             )
             self._worker.join(timeout=1.0)
             worker_alive = self._worker.is_alive()
+        persisted_candidate: Path | None = None
+        if self._budget_exhausted and self._last_graded_candidate is not None:
+            try:
+                persisted_candidate = self._persist_last_graded_candidate()
+            except OSError:
+                self._error = self._error or "HOST_EVALUATOR_LAST_GRADED_CANDIDATE_PERSIST_FAILED"
         candidate_timeout_receipt_sha256 = self._verified_candidate_timeout_receipt_sha256()
         known_candidate_timeout = (
             not worker_alive
@@ -235,6 +246,8 @@ class HostEvaluatorProxy:
             return {"status": "UNKNOWN", "evaluation_count": self._evaluation_count,
                     "failure_count": self._failure_count,
                     "last_candidate_sha256": self._last_candidate_sha,
+                    "last_graded_candidate_sha256": self._last_graded_candidate_sha,
+                    "budget_exhausted": self._budget_exhausted,
                     "receipt_path": str(self.host_log), "failure": self._error,
                     "worker_error_class": self._worker_error_class,
                     "worker_failure_code": self._worker_failure_code,
@@ -259,6 +272,11 @@ class HostEvaluatorProxy:
                 "evaluation_count": self._evaluation_count,
                 "failure_count": self._failure_count,
                 "last_candidate_sha256": self._last_candidate_sha,
+                "last_graded_candidate_sha256": self._last_graded_candidate_sha,
+                "budget_exhausted": self._budget_exhausted,
+                "budget_exhaustion_receipt_sha256": self._budget_exhaustion_receipt_sha256,
+                **({"last_graded_candidate_path": str(persisted_candidate)}
+                   if persisted_candidate is not None else {}),
                 "receipt_path": str(self.host_log),
                 "failure": self._error,
                 "worker_error_class": self._worker_error_class,
@@ -266,6 +284,33 @@ class HostEvaluatorProxy:
                 "worker_cleanup_status": self._worker_cleanup_status,
                 "cleanup_status": "CLEAN" if cleaned else "UNKNOWN",
                 **({"scratch_retained": str(self.scratch)} if not cleaned else {})}
+
+    def _persist_last_graded_candidate(self) -> Path:
+        """Keep the last actually graded bytes outside the mutable worktree."""
+        if self._last_graded_candidate is None or self._last_graded_candidate_sha is None:
+            raise OSError("no graded candidate snapshot is available")
+        path = self.arm_root / "last-graded-candidate.bin"
+        if path.exists() or path.is_symlink():
+            raise OSError("last graded candidate snapshot already exists")
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o400)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(self._last_graded_candidate)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except BaseException:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            raise
+        if hashlib.sha256(path.read_bytes()).hexdigest() != self._last_graded_candidate_sha:
+            raise OSError("persisted last graded candidate digest differs")
+        return path
+
+    @property
+    def budget_exhausted(self) -> bool:
+        return self._budget_exhausted
 
     def _verified_candidate_timeout_receipt_sha256(self) -> str | None:
         """Verify the single durable failure receipt before classifying a timeout."""
@@ -408,52 +453,96 @@ class HostEvaluatorProxy:
             if available < 1:
                 raise TimeoutError("arm deadline leaves no time for host evaluator cleanup")
             timeout = max(1, min(request["timeout_seconds"], 3600, available))
-            evaluator_code = _evaluator_code_binding()
-            if self._uses_trusted_worker:
-                remaining_after_binding = math.floor(self.deadline.remaining())
-                timeout = min(timeout, remaining_after_binding - HOST_EVALUATOR_CLEANUP_GRACE_SECONDS)
-                if timeout < 1:
-                    raise TimeoutError("arm deadline leaves no time for evaluator and cleanup")
-            result = dict(self._run_host_score(candidate, timeout))
-            if _evaluator_code_binding() != evaluator_code:
-                raise RuntimeError("trusted evaluator source changed during scoring")
-            if (result.get("status") != "GRADED" or result.get("task_id") != self.task["task_id"]
-                    or isinstance(result.get("dev_score"), bool)
-                    or not isinstance(result.get("dev_score"), (int, float))
-                    or not math.isfinite(float(result["dev_score"]))
-                    or isinstance(result.get("dev_cells"), bool)
-                    or not isinstance(result.get("dev_cells"), int) or result["dev_cells"] < 1):
-                raise ValueError("public DEV adapter returned an invalid aggregate")
-            response = {"status": "GRADED", "task_id": self.task["task_id"],
-                        "dev_score": float(result["dev_score"]), "dev_cells": result["dev_cells"]}
-            self._evaluation_count += 1
-            self._last_candidate_sha = candidate_sha
-            configuration_hash = _canonical_sha({
-                "task_id": self.task["task_id"],
-                "candidate_path": self.candidate_path,
-                "source_task": str(Path(self.runtime["source_task_root"]).resolve(strict=True)),
-                "image": self.task["public_dev_image"],
-                "image_id": self.task["public_dev_image_id"],
-                "dev_command": self.dev_command,
-                "timeout_seconds": timeout,
-                "arm_deadline_epoch": self.deadline.epoch,
-            })
-            record = {"schema": PROXY_SCHEMA, "request_id": job_id,
-                      "arm_id": self.arm_id,
-                      "task_id": self.task["task_id"],
-                      **self.binding,
-                      **evaluator_code,
-                      "evaluator_config_sha256": configuration_hash,
-                      "candidate_sha256": candidate_sha,
-                      "request_sha256": hashlib.sha256(raw).hexdigest(),
-                      "response_sha256": hashlib.sha256(
-                          (json.dumps(response, sort_keys=True, separators=(",", ":"),
-                                      allow_nan=False) + "\n").encode()).hexdigest(),
-                      "image": self.task["public_dev_image"],
-                      "image_id": self.task["public_dev_image_id"],
-                      "dev_score": response["dev_score"], "dev_cells": response["dev_cells"],
-                      "status": "GRADED", "completed_at_epoch": time.time()}
-            self._append_receipt(record)
+            required_panel = 0
+            if self.task["task_id"] == "carps-star-discrepancy-subset-select":
+                from benchmarks.autoresearchexam.public_carps_dev import MIN_PANEL_TIMEOUT_SECONDS
+                required_panel = MIN_PANEL_TIMEOUT_SECONDS + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS
+            if self._budget_exhausted or timeout < required_panel:
+                self._last_candidate_sha = candidate_sha
+                self._budget_exhausted = True
+                response = {"status": "BUDGET_EXHAUSTED", "task_id": self.task["task_id"],
+                            "reason": "PUBLIC_DEV_PANEL_BUDGET_TOO_SMALL",
+                            "last_graded_candidate_sha256": self._last_graded_candidate_sha}
+                self._budget_exhaustion_receipt_sha256 = self._append_receipt({
+                    "schema": PROXY_SCHEMA, "request_id": job_id, "arm_id": self.arm_id,
+                    "task_id": self.task["task_id"], **self.binding,
+                    "status": "BUDGET_EXHAUSTED", "reason": "PUBLIC_DEV_PANEL_BUDGET_TOO_SMALL",
+                    "available_timeout_seconds": timeout,
+                    "required_timeout_seconds": required_panel,
+                    "candidate_sha256": candidate_sha,
+                    "last_graded_candidate_sha256": self._last_graded_candidate_sha,
+                    "request_sha256": hashlib.sha256(raw).hexdigest(),
+                    "completed_at_epoch": time.time(),
+                })
+            else:
+                evaluator_code = _evaluator_code_binding()
+                if self._uses_trusted_worker:
+                    remaining_after_binding = math.floor(self.deadline.remaining())
+                    timeout = min(timeout, remaining_after_binding - HOST_EVALUATOR_CLEANUP_GRACE_SECONDS)
+                    if (self.task["task_id"] == "carps-star-discrepancy-subset-select"
+                            and timeout < required_panel):
+                        self._budget_exhausted = True
+                        self._last_candidate_sha = candidate_sha
+                        self._budget_exhaustion_receipt_sha256 = self._append_receipt({
+                            "schema": PROXY_SCHEMA, "request_id": job_id, "arm_id": self.arm_id,
+                            "task_id": self.task["task_id"], **self.binding,
+                            "status": "BUDGET_EXHAUSTED",
+                            "reason": "PUBLIC_DEV_PANEL_BUDGET_TOO_SMALL",
+                            "available_timeout_seconds": max(0, timeout),
+                            "required_timeout_seconds": required_panel,
+                            "candidate_sha256": candidate_sha,
+                            "last_graded_candidate_sha256": self._last_graded_candidate_sha,
+                            "request_sha256": hashlib.sha256(raw).hexdigest(),
+                            "completed_at_epoch": time.time(),
+                        })
+                        response = {"status": "BUDGET_EXHAUSTED", "task_id": self.task["task_id"],
+                                    "reason": "PUBLIC_DEV_PANEL_BUDGET_TOO_SMALL",
+                                    "last_graded_candidate_sha256": self._last_graded_candidate_sha}
+                        self._write_response(job_id, response)
+                        return
+                    if timeout < 1:
+                        raise TimeoutError("arm deadline leaves no time for evaluator and cleanup")
+                result = dict(self._run_host_score(candidate, timeout))
+                if _evaluator_code_binding() != evaluator_code:
+                    raise RuntimeError("trusted evaluator source changed during scoring")
+                if (result.get("status") != "GRADED" or result.get("task_id") != self.task["task_id"]
+                        or isinstance(result.get("dev_score"), bool)
+                        or not isinstance(result.get("dev_score"), (int, float))
+                        or not math.isfinite(float(result["dev_score"]))
+                        or isinstance(result.get("dev_cells"), bool)
+                        or not isinstance(result.get("dev_cells"), int) or result["dev_cells"] < 1):
+                    raise ValueError("public DEV adapter returned an invalid aggregate")
+                response = {"status": "GRADED", "task_id": self.task["task_id"],
+                            "dev_score": float(result["dev_score"]), "dev_cells": result["dev_cells"]}
+                self._evaluation_count += 1
+                self._last_candidate_sha = candidate_sha
+                self._last_graded_candidate_sha = candidate_sha
+                self._last_graded_candidate = candidate
+                configuration_hash = _canonical_sha({
+                    "task_id": self.task["task_id"],
+                    "candidate_path": self.candidate_path,
+                    "source_task": str(Path(self.runtime["source_task_root"]).resolve(strict=True)),
+                    "image": self.task["public_dev_image"],
+                    "image_id": self.task["public_dev_image_id"],
+                    "dev_command": self.dev_command,
+                    "timeout_seconds": timeout,
+                    "arm_deadline_epoch": self.deadline.epoch,
+                })
+                receipt_sha = self._append_receipt({"schema": PROXY_SCHEMA, "request_id": job_id,
+                    "arm_id": self.arm_id,
+                    "task_id": self.task["task_id"],
+                    **self.binding,
+                    **evaluator_code,
+                    "evaluator_config_sha256": configuration_hash,
+                    "candidate_sha256": candidate_sha,
+                    "request_sha256": hashlib.sha256(raw).hexdigest(),
+                    "response_sha256": hashlib.sha256(
+                        (json.dumps(response, sort_keys=True, separators=(",", ":"),
+                                    allow_nan=False) + "\n").encode()).hexdigest(),
+                    "image": self.task["public_dev_image"],
+                    "image_id": self.task["public_dev_image_id"],
+                    "dev_score": response["dev_score"], "dev_cells": response["dev_cells"],
+                    "status": "GRADED", "completed_at_epoch": time.time()})
         except BaseException as exc:
             self._failure_count += 1
             candidate_digest = locals().get("candidate_sha")
@@ -554,7 +643,7 @@ class HostEvaluatorProxy:
             raise ValueError("pinned host evaluator response is malformed")
         return result
 
-    def _append_receipt(self, record: Mapping[str, Any]) -> None:
+    def _append_receipt(self, record: Mapping[str, Any]) -> str:
         encoded = (json.dumps(dict(record), sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
         fd = os.open(self.host_log, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0))
         try:
@@ -562,6 +651,7 @@ class HostEvaluatorProxy:
                 stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
+            return hashlib.sha256(encoded).hexdigest()
         except BaseException:
             try:
                 os.close(fd)
@@ -658,7 +748,7 @@ while time.monotonic() < deadline:
             result = json.loads(response_path.read_text(encoding="utf-8"))
             if isinstance(result, dict):
                 print(json.dumps(result, sort_keys=True))
-                raise SystemExit(0 if result.get("status") == "GRADED" else 1)
+                raise SystemExit(0 if result.get("status") in {"GRADED", "BUDGET_EXHAUSTED"} else 1)
     except (OSError, ValueError, json.JSONDecodeError):
         pass
     time.sleep(0.02)

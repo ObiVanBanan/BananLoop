@@ -1405,7 +1405,10 @@ class CodexDirectBackend:
             "browser is unavailable, report the exact error and continue the benchmark work when "
             "the task and pinned DEV command remain available; consultation failure alone does not "
             "block this arm. Never send hidden benchmark material to chat. Do not claim a DEV score "
-            "unless the host evaluator produced a feedback receipt. Task:\n\n" + instruction + output_mapping + "\n\nPinned DEV command: "
+            "unless the host evaluator produced a feedback receipt. If the evaluator reports "
+            "BUDGET_EXHAUSTED, stop editing and make no further evaluation requests; finish the "
+            "arm normally so the harness can retain the last graded candidate. Task:\n\n"
+            + instruction + output_mapping + "\n\nPinned DEV command: "
             + shlex.join(dev_command) + task_advisory
             + f"\nReasoning setting: {self.reasoning}."
         )
@@ -1590,6 +1593,32 @@ class CodexDirectBackend:
             public_dev_evaluation_status = "NOT_EVALUATED"
         else:
             public_dev_evaluation_status = "EVALUATED"
+        if (host_evaluator_summary is not None
+                and host_evaluator_summary.get("status") == "CLEAN"
+                and host_evaluator_summary.get("budget_exhausted") is True
+                and isinstance(host_evaluator_summary.get("last_graded_candidate_path"), str)
+                and isinstance(host_evaluator_summary.get("last_graded_candidate_sha256"), str)):
+            try:
+                graded_path = Path(host_evaluator_summary["last_graded_candidate_path"])
+                graded_bytes = graded_path.read_bytes()
+                expected_sha = host_evaluator_summary["last_graded_candidate_sha256"]
+                candidate_path = repo / str(task["adapter"]["candidate_path"])
+                if (graded_path.is_symlink() or hashlib.sha256(graded_bytes).hexdigest() != expected_sha
+                        or candidate_path.is_symlink() or not candidate_path.is_file()):
+                    raise OSError("last graded candidate binding is invalid")
+                temporary = candidate_path.with_name(candidate_path.name + ".graded-restore")
+                if temporary.exists() or temporary.is_symlink():
+                    raise OSError("graded candidate restore path already exists")
+                fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                             | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(graded_bytes)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(temporary, candidate_path)
+            except (OSError, KeyError, TypeError):
+                status = "INTERRUPTED_UNKNOWN"
+                public_dev_evaluation_status = "UNKNOWN"
         final_artifact = self.snapshot_final_artifacts(task=task, repo=repo, arm_root=arm_root)
         return {"status":status, "returncode":process.returncode,
                 "model_turns_observed":observed["model_turns_observed"],

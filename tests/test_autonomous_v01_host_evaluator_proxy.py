@@ -179,6 +179,50 @@ def test_host_proxy_rejects_symlink_candidate_without_scoring(tmp_path):
 
 
 @POSIX_QUEUE_ONLY
+def test_short_carps_budget_preserves_last_graded_candidate_and_cleans_proxy(tmp_path):
+    import hashlib
+
+    repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    task["task_id"] = "carps-star-discrepancy-subset-select"
+    runtime["dev_command"][runtime["dev_command"].index("--task-id") + 1] = task["task_id"]
+    first = candidate.read_bytes()
+    second = b"def estimate_risk(*args): return 0.75\n"
+    class Deadline:
+        epoch = 1_900_000_000
+        seconds = 400
+        def remaining(self): return self.seconds
+    deadline = Deadline()
+    calls = []
+    proxy = HostEvaluatorProxy(task=task, repo=repo, arm_root=arm, runtime=runtime,
+                               deadline=deadline,
+                               score_callback=lambda data, timeout: calls.append((data, timeout)) or {
+                                   "status": "GRADED", "task_id": task["task_id"],
+                                   "dev_score": .25, "dev_cells": 4})
+    proxy.start()
+    scratch = proxy.scratch
+    assert _run_wrapper(proxy, repo, runtime["dev_command"]).returncode == 0
+    assert calls == [(first, 400)]
+    candidate.write_bytes(second)
+    deadline.seconds = 250
+    exhausted = _run_wrapper(proxy, repo, runtime["dev_command"])
+    assert exhausted.returncode == 0
+    assert json.loads(exhausted.stdout)["status"] == "BUDGET_EXHAUSTED"
+    summary = proxy.close()
+    assert summary["status"] == "CLEAN"
+    assert summary["failure_count"] == 0 and summary["evaluation_count"] == 1
+    assert summary["budget_exhausted"] is True
+    assert summary["last_candidate_sha256"] == hashlib.sha256(second).hexdigest()
+    assert summary["last_graded_candidate_sha256"] == hashlib.sha256(first).hexdigest()
+    assert Path(summary["last_graded_candidate_path"]).read_bytes() == first
+    records = [json.loads(line) for line in Path(summary["receipt_path"]).read_text().splitlines()]
+    assert [record["status"] for record in records] == ["GRADED", "BUDGET_EXHAUSTED"]
+    assert records[1]["candidate_sha256"] == hashlib.sha256(second).hexdigest()
+    assert records[1]["last_graded_candidate_sha256"] == hashlib.sha256(first).hexdigest()
+    assert len(calls) == 1
+    assert not scratch.exists()
+
+
+@POSIX_QUEUE_ONLY
 def test_host_proxy_rejects_intermediate_directory_symlink_swap(tmp_path, monkeypatch):
     from benchmarks.autonomous_v01 import host_evaluator_proxy
 
