@@ -64,3 +64,11 @@ Offline API verification:
 ```sh
 uv run --with pytest python -m pytest -q tests/test_autonomous_v01_daily_budget.py
 ```
+
+### CARPS diagnostic pair
+
+The diagnostic path reserves 1,980 seconds atomically before launching Direct.
+This covers two 600-second arms, two 360-second frozen scoring subprocess
+windows and 60 seconds of cleanup. Preparation and excess overhead are charged
+separately. The reservation must still fit before local midnight at launch.
+The production series scores after global freeze and has a separate schedule.

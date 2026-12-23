@@ -562,12 +562,13 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
                 f"preflight:{hashlib.sha256(manifest_raw).hexdigest()}",
                 preparation_seconds, category="preparation")
             snapshot = daily.snapshot()
-            if int(snapshot["remaining_seconds"]) < 1260:
-                raise PairLaunchError("daily budget has no room for the 1200-second pair plus 60-second cleanup reserve")
+            if int(snapshot["remaining_seconds"]) < admission_contract.PAIR_RESERVE_SECONDS:
+                raise PairLaunchError("daily budget has no room for the pair, both frozen scores and cleanup")
             value["daily_budget_preflight"] = {"ledger_path": str(daily_path),
                 "preparation_seconds": preparation_seconds,
                 "preparation_charge": preparation_charge, "snapshot": snapshot,
-                "pair_reservation_seconds": 1260, "cleanup_reserve_seconds": 60}
+                "pair_reservation_seconds": admission_contract.PAIR_RESERVE_SECONDS,
+                "scoring_reserve_seconds": admission_contract.SCORING_RESERVE_SECONDS, "cleanup_reserve_seconds": 60}
         except DailyBudgetError as exc:
             raise PairLaunchError(f"short-profile daily budget blocked preflight: {exc}") from exc
         finally:
@@ -823,7 +824,8 @@ def run_admitted_pair(*, admission: dict[str, Any], claim_path: Path,
     daily = DailyBudgetLedger(daily_path)
     pair_id = str(daily_info["pair_id"])
     try:
-        daily.verify_pair_reservation(pair_id, profile_id=selected_profile, cleanup_reserve_seconds=60)
+        daily.verify_pair_reservation(pair_id, profile_id=selected_profile, cleanup_reserve_seconds=60,
+                                      scoring_reserve_seconds=admission_contract.SCORING_RESERVE_SECONDS)
     except DailyBudgetError as exc:
         daily.close()
         raise PairLaunchError(f"short-profile daily budget reservation could not be verified: {exc}") from exc
@@ -839,20 +841,21 @@ def run_admitted_pair(*, admission: dict[str, Any], claim_path: Path,
         finally:
             arm_elapsed += __import__("time").monotonic() - began
 
+    scoring_calls = 0
+
     def budgeted_scorer(task_id, files):
-        nonlocal scoring_elapsed
-        if int(daily.snapshot()["remaining_seconds"]) < 300:
-            raise PairLaunchError("daily budget lacks the 300-second scoring-stage window")
+        nonlocal scoring_elapsed, scoring_calls
+        if scoring_calls >= 2:
+            raise PairLaunchError("frozen pair scoring reservation exhausted")
+        scoring_calls += 1
         began = __import__("time").monotonic()
         try:
             return scorer(task_id, files)
         finally:
-            scoring_elapsed = __import__("time").monotonic() - began
-            seconds = max(1, int(__import__("math").ceil(scoring_elapsed)))
-            try:
-                daily.charge(f"{pair_id}:scoring", seconds, category="scoring")
-            except DailyBudgetError as exc:
-                raise PairLaunchError(f"daily budget blocked scoring accounting: {exc}") from exc
+            # Both wall windows are already paid. Count only excess time
+            # against the remaining overhead allowance.
+            scoring_elapsed += min(admission_contract.SCORER_WALL_SECONDS,
+                                   __import__("time").monotonic() - began)
 
     try:
         result = _run_admitted_pair_impl(admission=admission, claim_path=claim_path,
@@ -1304,7 +1307,7 @@ def main(argv: list[str] | None = None) -> int:
                     descriptor["public_dev_image"], "--image-id", descriptor["public_dev_image_id"],
                     "--timeout-seconds", "300"]
                 proc = __import__("subprocess").run(command, cwd=root, capture_output=True,
-                    text=True, timeout=360, check=False)
+                    text=True, timeout=admission_contract.SCORER_WALL_SECONDS, check=False)
             if proc.returncode != 0:
                 raise PairLaunchError("pinned public DEV scorer failed after freeze")
             lines = [line for line in proc.stdout.splitlines() if line.strip()]

@@ -61,7 +61,8 @@ def test_short_profile_applies_600_second_deadline_to_both_arms_and_daily_ledger
     daily_path = pair["tmp"] / "daily-budget.sqlite3"
     pair_id = "task_test_pair:ctx_test_pair:" + hashlib.sha256(pair["paths"]["manifest"].read_bytes()).hexdigest()
     daily = daily_budget.DailyBudgetLedger(daily_path)
-    reservation = daily.reserve_pair(pair_id, profile_id=admission_contract.PROFILE_600)
+    reservation = daily.reserve_pair(pair_id, profile_id=admission_contract.PROFILE_600,
+                                     scoring_reserve_seconds=720)
     daily.charge(f"{pair_id}:preparation", 1, category="preparation")
     daily.close()
     claim_path = pair["tmp"] / "claim-root" / "daily-claim.json"
@@ -103,11 +104,12 @@ def test_short_profile_applies_600_second_deadline_to_both_arms_and_daily_ledger
     assert outcome["status"] == "ARCHIVED_AND_SCORED"
     assert deadlines == [("codex_direct", 700.0), ("bananloop_full", 700.0)]
     daily = daily_budget.DailyBudgetLedger(daily_path)
-    verified = daily.verify_pair_reservation(pair_id, profile_id=admission_contract.PROFILE_600)
+    verified = daily.verify_pair_reservation(pair_id, profile_id=admission_contract.PROFILE_600,
+                                     scoring_reserve_seconds=720)
     snapshot = daily.snapshot()
     daily.close()
     assert verified["present"] is True
-    assert snapshot["used_seconds"] >= 1262  # 1200 arms, 60 cleanup, preparation and scoring
+    assert snapshot["used_seconds"] == 1981  # 1200 arms, 60 cleanup, 1 preparation and 720 scoring
 
 
 def test_image_layer_audit_is_bound_and_transferred_from_fixture_before_preflight(tmp_path):

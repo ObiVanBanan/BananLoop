@@ -29,6 +29,10 @@ GRANT_SCHEMA = "bananloop-autonomous-v01-carps-pair-authorization-v1"
 FRESH_GRANT_SCHEMA = "bananloop-autonomous-v01-carps-pair-authorization-v2"
 PREFLIGHT_SCHEMA = "bananloop-autonomous-v01-carps-pair-preflight-v1"
 MANIFEST_SCHEMA = "bananloop-autonomous-v01-carps-pair-manifest-v1"
+# Each frozen artifact is scored in its own subprocess after both arms finish.
+SCORER_WALL_SECONDS = 360
+SCORING_RESERVE_SECONDS = 2 * SCORER_WALL_SECONDS
+PAIR_RESERVE_SECONDS = 2 * 600 + 60 + SCORING_RESERVE_SECONDS
 PROFILE_600 = "BL-043-12x2-600s-v1"
 PROFILE_3600 = "BL-043-12x2-3600s-v1"
 PROFILE_SECONDS = {PROFILE_600: 600, PROFILE_3600: 3600}
@@ -167,7 +171,8 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     daily_preflight = preflight.get("daily_budget_preflight")
     if (not isinstance(daily_preflight, dict)
             or daily_preflight.get("ledger_path") != str(daily_path)
-            or daily_preflight.get("pair_reservation_seconds") != 1260
+            or daily_preflight.get("pair_reservation_seconds") != PAIR_RESERVE_SECONDS
+            or daily_preflight.get("scoring_reserve_seconds") != SCORING_RESERVE_SECONDS
             or daily_preflight.get("cleanup_reserve_seconds") != 60
             or type(daily_preflight.get("preparation_seconds")) is not int
             or daily_preflight["preparation_seconds"] <= 0):
@@ -213,6 +218,7 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
         pair_id = expected_pair_id
         reservation = daily.reserve_pair(pair_id, profile_id=profile_id,
                                          cleanup_reserve_seconds=60,
+                                         scoring_reserve_seconds=SCORING_RESERVE_SECONDS,
                                          now_epoch=current.timestamp())
         if reservation.get("created") is not True:
             raise PairAdmissionError("daily pair reservation already exists; a repeated reservation cannot launch")

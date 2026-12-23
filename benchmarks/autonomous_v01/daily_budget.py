@@ -127,16 +127,18 @@ class DailyBudgetLedger:
 
     def reserve_pair(self, pair_id: str, *, profile_id: str,
                      cleanup_reserve_seconds: int = DEFAULT_CLEANUP_RESERVE_SECONDS,
-                     now_epoch: float | None = None) -> dict[str, int | str | bool]:
+                     scoring_reserve_seconds: int = 0, now_epoch: float | None = None) -> dict[str, int | str | bool]:
         if profile_id != "BL-043-12x2-600s-v1":
             raise DailyBudgetError("daily pair reservation requires the pinned BL-043 short profile")
+        if type(scoring_reserve_seconds) is not int or scoring_reserve_seconds < 0:
+            raise ValueError("invalid scoring reserve")
         if type(cleanup_reserve_seconds) is not int or cleanup_reserve_seconds <= 0:
             raise ValueError("a positive cleanup reserve is required")
         # Include every non-arm stage and cleanup before authorizing a pair.
         # Reading the clock inside the same immediate transaction serializes
         # competing starts and binds the reservation to exactly one local day.
         charge_id = f"pair:{pair_id}"
-        seconds = 2 * PAIR_ARM_SECONDS + cleanup_reserve_seconds
+        seconds = 2 * PAIR_ARM_SECONDS + cleanup_reserve_seconds + scoring_reserve_seconds
         self._db.execute("BEGIN IMMEDIATE")
         try:
             now, day = self._now()
@@ -184,19 +186,25 @@ class DailyBudgetLedger:
         return self._add(f"work:{charge_id}", seconds, category)
 
     def verify_pair_reservation(self, pair_id: str, *, profile_id: str,
-                                cleanup_reserve_seconds: int = DEFAULT_CLEANUP_RESERVE_SECONDS
+                                cleanup_reserve_seconds: int = DEFAULT_CLEANUP_RESERVE_SECONDS,
+                                scoring_reserve_seconds: int = 0
                                 ) -> dict[str, int | str | bool]:
         """Read an existing short-profile reservation without authorizing replay."""
         if profile_id != "BL-043-12x2-600s-v1" or not isinstance(pair_id, str) or not pair_id:
             raise DailyBudgetError("daily pair reservation verification requires the pinned short profile")
+        if type(scoring_reserve_seconds) is not int or scoring_reserve_seconds < 0:
+            raise ValueError("invalid scoring reserve")
         if type(cleanup_reserve_seconds) is not int or cleanup_reserve_seconds <= 0:
             raise ValueError("a positive cleanup reserve is required")
         now, day = self._now()
         row = self._db.execute("SELECT day, seconds, category, created_epoch FROM charges WHERE charge_id=?",
                                (f"pair:{pair_id}",)).fetchone()
-        expected = 2 * PAIR_ARM_SECONDS + cleanup_reserve_seconds
+        expected = 2 * PAIR_ARM_SECONDS + cleanup_reserve_seconds + scoring_reserve_seconds
         if row is None or row[1] != expected or row[2] != "whole_pair_reservation":
             raise DailyBudgetError("short-profile daily pair reservation is missing or mismatched")
+        end_day = datetime.fromtimestamp(now + expected - 0.000001, LOCAL_ZONE).date().isoformat()
+        if row[0] != day or end_day != day:
+            raise DailyBudgetError("pair reservation no longer fits the current budget day")
         return {"present": True, "day": row[0], "seconds": row[1], "category": row[2],
                 "created_epoch": row[3], "current_day": day, "verified_at_epoch": now}
 

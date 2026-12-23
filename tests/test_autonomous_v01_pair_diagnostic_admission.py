@@ -243,7 +243,7 @@ def fresh_case(case, tmp_path, monkeypatch):
     daily.close()
     preflight["daily_budget_preflight"] = {"ledger_path": str(daily_path),
         "preparation_seconds": 1, "preparation_charge": prep_charge,
-        "pair_reservation_seconds": 1260, "cleanup_reserve_seconds": 60}
+        "pair_reservation_seconds": 1980, "scoring_reserve_seconds": 720, "cleanup_reserve_seconds": 60}
     preflight["exploration_python_preflight"] = {
         "status": "READY_NO_DISPATCH",
         "python_binary": str(checkout / ".venv/bin/python"),
@@ -295,7 +295,7 @@ def test_fresh_campaign_stops_when_daily_limit_cannot_cover_pair_and_cleanup(cas
     from benchmarks.autonomous_v01 import daily_budget
     path = daily_budget.resolve_daily_ledger_path()
     ledger = daily_budget.DailyBudgetLedger(path, clock=lambda: kwargs["now"].timestamp())
-    ledger.charge("prior-work", 4140, category="other")
+    ledger.charge("prior-work", 3420, category="other")
     ledger.close()
     with pytest.raises(admission.PairAdmissionError, match="insufficient daily budget including cleanup reserve"):
         admission.admit_fresh_pair(**kwargs)

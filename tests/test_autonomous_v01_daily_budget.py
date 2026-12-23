@@ -91,3 +91,16 @@ def test_resolver_is_independent_of_run_roots(tmp_path: Path, monkeypatch):
     reopened = DailyBudgetLedger(resolve_daily_ledger_path(), clock=lambda: now)
     assert reopened.snapshot()["used_seconds"] == 100
     reopened.close()
+
+
+def test_scored_pair_requires_both_windows_on_launch_day(tmp_path):
+    now = [epoch("2026-12-23T12:00:00")]
+    ledger = DailyBudgetLedger(tmp_path / "scored.sqlite3", clock=lambda: now[0])
+    opts = dict(profile_id="BL-043-12x2-600s-v1", scoring_reserve_seconds=720)
+    assert ledger.reserve_pair("probe", **opts)["used_seconds"] == 1980
+    assert ledger.verify_pair_reservation("probe", **opts)["present"]
+    for instant in ["2026-12-23T23:30:00", "2026-12-24T12:00:00"]:
+        now[0] = epoch(instant)
+        with pytest.raises(DailyBudgetError, match="current budget day"):
+            ledger.verify_pair_reservation("probe", **opts)
+    ledger.close()
