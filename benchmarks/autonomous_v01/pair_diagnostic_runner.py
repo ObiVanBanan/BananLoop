@@ -44,6 +44,27 @@ class PairLaunchError(ValueError):
     """The admitted pair cannot safely be launched or scored."""
 
 
+def _reviewed_aux_cache(audit: dict[str, Any]) -> bool:
+    """Match only the locally inspected Debian 12 amd64 exports (see BL-043 review).
+
+    validate_audit recomputes the digest. Recompute here too so no detached
+    digest or changed padding can inherit the review.
+    """
+    reviewed = "2fe77b17763ea4776dce6fb79bc501290732ab564ebd0a5aabba85a908b3d173"
+    if audit.get("audit_sha256") != reviewed:
+        return False
+    from benchmarks.autoresearchexam.image_layer_audit import _canonical
+    content = {k: v for k, v in audit.items() if k != "audit_sha256"}
+    if hashlib.sha256(_canonical(content)).hexdigest() != reviewed:
+        return False
+    changes = audit["effective_rootfs_comparison"]["structured_field_differences"]
+    fields = [item["field_diff"] for item in changes if item["path"] == "var/cache/ldconfig/aux-cache"]
+    return (len(fields) == 1 and fields[0]["record_count"] == 108
+            and fields[0]["record_set_equal"] is True
+            and fields[0]["changed_record_field_counts"] == {
+                "ino": 24, "ctime": 24, "dev": 108, "struct_padding_hex": 89})
+
+
 def _read_bound_image_layer_audit(runtime_descriptor_path: Path) -> dict[str, Any]:
     """Read the complete operator content audit from the fixture bound to runtime.
 
@@ -104,6 +125,8 @@ def _read_bound_image_layer_audit(runtime_descriptor_path: Path) -> dict[str, An
         raise PairLaunchError("CARPS local image layer audit is missing, incomplete, or bound to another pin") from exc
     return {"status": "COMPLETE_WITH_REVIEWABLE_DIFFERENCES",
             "authority": audit["authority"], "audit_sha256": audit["audit_sha256"],
+            "local_aux_cache_review": ("REVIEWED_GLIBC_236_AMD64_PADDING"
+                                       if _reviewed_aux_cache(audit) else "NOT_APPLICABLE"),
             "image_id": admission_contract.IMAGE_ID,
             "layer_count": summary.get("pinned_layer_count"),
             "hidden_entry_count": summary.get("hidden_entry_count"),
@@ -527,7 +550,10 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
     # difference still needs review. The contract does not supply a publisher
     # identity/trust policy or a registry manifest digest for cosign.
     image_content_audit = _read_bound_image_layer_audit(Path(runtime_descriptor_path))
-    if image_content_audit["review_required_content_difference_count"]:
+    pending = image_content_audit["review_required_content_difference_count"]
+    if pending == 1 and image_content_audit.get("local_aux_cache_review") == "REVIEWED_GLIBC_236_AMD64_PADDING":
+        pending -= 1
+    if pending:
         raise PairLaunchError(
             "CARPS image composition not proven: "
             f"{image_content_audit['review_required_content_difference_count']} layer content differences "

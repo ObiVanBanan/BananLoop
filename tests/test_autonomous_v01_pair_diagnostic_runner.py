@@ -292,7 +292,7 @@ def test_pair_preflight_stops_before_python_when_content_composition_is_unproven
     assert not output.exists()
 
 
-def test_offline_pair_preflight_blocks_real_aux_cache_padding_difference(prepared_pair, monkeypatch):
+def test_offline_pair_preflight_records_exact_aux_cache_review(prepared_pair, monkeypatch):
     import base64
     import gzip
     import io
@@ -359,12 +359,21 @@ def test_offline_pair_preflight_blocks_real_aux_cache_padding_difference(prepare
         lambda python, _checkout: {"executable": python, "pydantic": "offline-test",
                                    "cli": str(checkout / "src/bananloop/cli.py"),
                                    "python_prefix": str(checkout / ".venv")})
-    output = pair["tmp"] / "blocked-real-image-preflight.json"
-    with pytest.raises(PairLaunchError, match="1 layer content differences remain review-required"):
-        pair_diagnostic_runner.create_pair_preflight(manifest_path=manifest_path,
-            full_preflight_path=full_path, candidate_checkout=checkout, python_binary="/offline/python",
-            output_path=output, runtime_descriptor_path=runtime_path)
-    assert not output.exists()
+    output = pair["tmp"] / "reviewed-image-preflight.json"
+    result = pair_diagnostic_runner.create_pair_preflight(
+        manifest_path=manifest_path, full_preflight_path=full_path, candidate_checkout=checkout,
+        python_binary="/offline/python", output_path=output, runtime_descriptor_path=runtime_path)
+    assert result["status"] == "READY"
+    review = result["image_layer_content_audit"]
+    assert review["review_required_content_difference_count"] == 1
+    assert review["local_aux_cache_review"] == "REVIEWED_GLIBC_236_AMD64_PADDING"
+    assert review["reviewer_decision"] == "NOT_MADE_BY_PAIR_PREFLIGHT"
+    changes = audit_value["effective_rootfs_comparison"]["structured_field_differences"]
+    aux = next(x["field_diff"] for x in changes if x["path"] == "var/cache/ldconfig/aux-cache")
+    aux["implementation_padding_changed_records"][0]["clean_hex"] = "deadbeef"
+    assert not pair_diagnostic_runner._reviewed_aux_cache(audit_value)
+    audit_value["audit_sha256"] = canonical_sha({k: v for k, v in audit_value.items() if k != "audit_sha256"})
+    assert not pair_diagnostic_runner._reviewed_aux_cache(audit_value)
 
 
 @pytest.mark.parametrize("status", sorted(pair_diagnostic_runner.NONTERMINAL))
