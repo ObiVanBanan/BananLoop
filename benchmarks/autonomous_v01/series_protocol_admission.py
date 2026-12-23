@@ -161,8 +161,12 @@ def _selected_arms(manifest: dict[str, Any], batch_index: int) -> list[tuple[str
         for arm in pair.get("arms", []) if isinstance(arm, dict)
     }
     arm_ids = plan["batches"][batch_index - 1].get("arm_ids")
-    if not isinstance(arm_ids, list) or len(arm_ids) != 3 or len(set(arm_ids)) != 3:
-        raise SeriesAdmissionError("protocol handoff must cover exactly three distinct batch arms")
+    batch_size = plan.get("batch_size")
+    if not isinstance(arm_ids, list) or len(arm_ids) != batch_size or len(set(arm_ids)) != batch_size:
+        raise SeriesAdmissionError("protocol handoff arm count differs from the frozen batch plan")
+    if (manifest.get("execution_profile_id") == "BL-043-12x2-600s-v1"
+            and (batch_size != 2 or len({arm_id.split("--")[0] for arm_id in arm_ids}) != 1)):
+        raise SeriesAdmissionError("short-profile protocol handoff must cover exactly one complete pair")
     try:
         return [(arm_id, *arm_lookup[arm_id]) for arm_id in arm_ids]
     except KeyError as exc:

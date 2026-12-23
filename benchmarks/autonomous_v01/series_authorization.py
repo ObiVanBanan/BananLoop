@@ -363,7 +363,7 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
         "notice": "Approval is valid only for this exact manifest, preflight, source, command and policy.",
     }
     if manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID:
-        request["execution_policy"]["execution_profile_id"] = BL043_SHORT_PROFILE_ID
+        request["execution_policy"] = batch_execution_policy(manifest, batch_index)
     if ready:
         payload = authorization_signing_payload(request)
         request["receipt_payload"] = payload
@@ -524,6 +524,7 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
             or record.get("model") != "gpt-6-luna"
             or record.get("model") != manifest.get("model")
             or record.get("seconds_per_arm") != manifest_profile(manifest)[1]
+            or record.get("execution_profile_id", manifest_profile(manifest)[0]) != manifest_profile(manifest)[0]
             or record.get("usage_policy") != "OBSERVE_ONLY"
             or record.get("estimated_spend") != "UNKNOWN"
             or record.get("provider_enforced_spend_cap") != "NONE_CONFIRMED"
@@ -537,9 +538,12 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
         raise SeriesAdmissionError("chat grant requires the frozen batch manifest")
     approved_indices = record.get("approved_batch_indices")
     only_authorized_indices = record.get("only_authorized_batch_indices")
-    if (not isinstance(approved_indices, list)
+    short_profile = manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID
+    valid_approval = (isinstance(approved_indices, list)
+                      and (approved_indices in [[index] for index in range(1, batch_count + 1)]
+                           if short_profile else approved_indices in ([1], [1, 2, 3], [4])))
+    if (not valid_approval
             or any(type(index) is not int for index in approved_indices)
-            or approved_indices not in ([1], [1, 2, 3], [4])
             or not isinstance(only_authorized_indices, list)
             or any(type(index) is not int for index in only_authorized_indices)
             or only_authorized_indices != approved_indices):
@@ -548,11 +552,16 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
         )
     approved = [arm for index in approved_indices
                 for arm in plan["batches"][index - 1].get("arm_ids", [])]
-    already_authorized_indices = [] if approved_indices in ([1], [1, 2, 3]) else [1, 2, 3]
+    already_authorized_indices = (list(range(1, max(approved_indices))) if short_profile else
+                                  [] if approved_indices in ([1], [1, 2, 3]) else [1, 2, 3])
     already_authorized_arms = [arm for index in already_authorized_indices
                                for arm in plan["batches"][index - 1].get("arm_ids", [])]
-    remaining = list(plan["ordered_arm_ids"][(max(approved_indices)) * 3:])
-    expected_arm_count = 9 if approved_indices == [1, 2, 3] else 3
+    authorized_end = (max(approved_indices) * plan["batch_size"] if short_profile
+                      else (max(approved_indices) * 3 if approved_indices in ([1], [1, 2, 3])
+                            else 12))
+    remaining = list(plan["ordered_arm_ids"][authorized_end:])
+    expected_arm_count = (plan["batch_size"] if short_profile else
+                          (9 if approved_indices == [1, 2, 3] else 3))
     if (len(approved) != expected_arm_count or record.get("approved_arm_ids") != approved
             or record.get("remaining_not_authorized_arm_ids") != remaining
             or record.get("previously_authorized_batch_indices", []) != already_authorized_indices
@@ -565,7 +574,7 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
              "remaining_not_authorized_arm_ids": remaining,
              "sequential_only": True, "stop_on_unknown": True,
              "scoring_barrier": "all_24_terminal_and_globally_frozen"}
-    if approved_indices == [4]:
+    if approved_indices == [4] or (short_profile and already_authorized_indices):
         scope["previously_authorized_batch_indices"] = already_authorized_indices
         scope["previously_authorized_arm_ids"] = already_authorized_arms
     if record.get("scope_sha256") != canonical_sha(scope):
@@ -587,12 +596,16 @@ def create_chat_owner_confirmation(*, manifest_path: Path, preflight_path: Path,
                                    series_protocol_handoff_path: Path | None = None) -> dict[str, Any]:
     """Record a bounded grant already given in chat; no physical input is simulated."""
     _require_local_confirmation_platform()
-    if type(batch_index) is not int or batch_index not in {1, 2, 3, 4}:
-        raise SeriesAdmissionError("chat authorization is limited to batches 1 through 4")
+    if type(batch_index) is not int:
+        raise SeriesAdmissionError("chat authorization requires an integer batch index")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     expires_at = current.replace(microsecond=0) + timedelta(hours=36)
     manifest_path, preflight_path = Path(manifest_path), Path(preflight_path)
     manifest = _read_object(manifest_path, "manifest")
+    max_batch = (manifest.get("dispatch_plan", {}).get("batch_count", 0)
+                 if manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID else 4)
+    if not 1 <= batch_index <= max_batch:
+        raise SeriesAdmissionError("chat authorization batch index exceeds the pinned manifest scope")
     preflight = _read_object(preflight_path, "preflight")
     chat_path = Path(chat_authorization_path)
     chat_authorization = _read_object(chat_path, "chat authorization")
@@ -948,6 +961,8 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
     if set(ids) != set(TASK_IDS) or len(set(ids)) != EXPECTED_TASK_COUNT or len(arms) != 24:
         raise SeriesAdmissionError("manifest task set or arm count differs from the curated 12x2 protocol")
     plan = manifest.get("dispatch_plan")
+    if profile_id == BL043_SHORT_PROFILE_ID and plan is None:
+        raise SeriesAdmissionError("BL-043 short profile requires a pair-aligned dispatch plan")
     if plan is not None:
         ordered = [f"{pair['task']['task_id']}--{arm['system']}"
                    for pair in entries for arm in pair["arms"]]
@@ -982,7 +997,8 @@ def batch_execution_policy(manifest: dict[str, Any], batch_index: int | None) ->
             or not isinstance(plan, dict) or not 1 <= batch_index <= plan.get("batch_count", 0)):
         raise SeriesAdmissionError("batch authorization requires a valid manifest batch index")
     _validate_manifest(manifest)
-    return {**base, "arm_count": 3, "scope": "SERIES_BATCH",
+    return {**base, "arm_count": len(plan["batches"][batch_index - 1]["arm_ids"]),
+            "scope": "SERIES_BATCH",
             "batch_index": batch_index, "batch_count": plan["batch_count"],
             "arm_ids": plan["batches"][batch_index - 1]["arm_ids"]}
 
@@ -1008,13 +1024,17 @@ def _validate_batch_resume_roots(*, manifest: dict[str, Any], batch_index: int,
     if json.loads(saved_manifest.read_text(encoding="utf-8")) != manifest:
         raise SeriesAdmissionError("saved series manifest differs from the newly approved manifest")
     state = _read_object(state_path, "series state")
+    plan_details = manifest["dispatch_plan"]
     if (state.get("schema") != "bananloop-autonomous-v01-batched-series-state-v1"
             or state.get("manifest_sha256") != manifest["manifest_sha256"]
+            or state.get("batch_size") != plan_details["batch_size"]
+            or state.get("batch_count") != plan_details["batch_count"]
             or not isinstance(state.get("arms"), dict)):
         raise SeriesAdmissionError("later batch series state does not match the manifest")
     plan = manifest["dispatch_plan"]["ordered_arm_ids"]
     selected = set(manifest["dispatch_plan"]["batches"][batch_index - 1]["arm_ids"])
     batch_size = manifest["dispatch_plan"]["batch_size"]
+    short_profile = manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID
     prior = set(plan[:(batch_index - 1) * batch_size])
     for arm_id in plan:
         entry = state["arms"].get(arm_id)
@@ -1023,9 +1043,11 @@ def _validate_batch_resume_roots(*, manifest: dict[str, Any], batch_index: int,
         status = entry.get("status")
         if arm_id in prior:
             receipt = result_root / arm_id / "result.json"
-            if (not isinstance(status, str) or status in {
-                    "NOT_LAUNCHED", "STARTED", "UNKNOWN", "INTERRUPTED_UNKNOWN",
-                    "DISPATCH_UNKNOWN", "STOPPED_UNKNOWN", "INDETERMINATE"}
+            unfinished = {"NOT_LAUNCHED", "STARTED"}
+            if not short_profile:
+                unfinished |= {"UNKNOWN", "INTERRUPTED_UNKNOWN", "DISPATCH_UNKNOWN",
+                               "STOPPED_UNKNOWN", "INDETERMINATE"}
+            if (not isinstance(status, str) or status in unfinished
                     or receipt.is_symlink() or not receipt.is_file()
                     or sha256_file(receipt) != entry.get("result_sha256")):
                 raise SeriesAdmissionError("previous batch is incomplete, unknown, or its receipt changed")
@@ -1130,16 +1152,15 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
     expiry = _timestamp(request.get("expires_at"), "request expires_at")
     if expiry <= current:
         raise SeriesAdmissionError("owner authorization request has expired")
-    expected_policy = {
-        "arm_count": 24, "seconds_per_arm": manifest_profile(manifest)[1], "usage_policy": "OBSERVE_ONLY",
+    expected_policy = (batch_execution_policy(manifest, batch_index)
+                       if manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID else {
+        "arm_count": 24, "seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
         "paid_api": False, "estimated_spend": "UNKNOWN",
-        "provider_enforced_spend_cap": "NONE_CONFIRMED",
-        "provider_fallback": False, "hard_call_or_iteration_cap": False,
+        "provider_enforced_spend_cap": "NONE_CONFIRMED", "provider_fallback": False,
+        "hard_call_or_iteration_cap": False,
         "scoring": "after_all_24_arms_terminal_and_frozen",
         "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED",
-    }
-    if manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID:
-        expected_policy["execution_profile_id"] = BL043_SHORT_PROFILE_ID
+    })
     if request.get("execution_policy") != expected_policy:
         raise SeriesAdmissionError("authorization request execution policy differs from protocol")
     request_binding = authorization_signing_payload(request)

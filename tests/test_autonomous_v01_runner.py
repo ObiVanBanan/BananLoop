@@ -225,6 +225,13 @@ def test_short_profile_is_explicit_and_batches_whole_pairs():
                                       source_sha="0" * 40,
                                       now=datetime(2026, 12, 23, tzinfo=timezone.utc),
                                       execution_profile_id=BL043_SHORT_PROFILE_ID)
+    no_plan = dict(manifest)
+    no_plan.pop("dispatch_plan")
+    no_plan["manifest_sha256"] = canonical_sha(
+        {key: value for key, value in no_plan.items() if key != "manifest_sha256"}
+    )
+    with pytest.raises(Exception, match="pair-aligned dispatch plan"):
+        _validate_manifest(no_plan)
 
 
 def test_manifest_rejects_missing_or_duplicate_catalogue_entries():

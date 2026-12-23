@@ -31,16 +31,33 @@ finally:
     ledger.close()
 ```
 
-The reservation charges 1200 arm seconds plus a 60-second cleanup reserve
-atomically before either arm launches. It refuses to start if that reserve
+The reservation charges 1200 arm seconds plus the requested per-pair overhead
+reserve atomically before either arm launches. Production integration charges
+measured pre-dispatch preparation and reserves another 360 seconds for scoring
+and cleanup. It refuses to start if that reserve
 does not fit before local midnight or within the daily 5400-second limit.
 Preparation, scoring and other completed work are charged using stable unique
 IDs. Repeating an operation ID is idempotent. Do not retry a consumed/UNKNOWN
 pair on a later day: the original durable reservation remains in the ledger,
 and the repeated call returns `created=False`.
 New work on a later Yekaterinburg calendar day uses that day's remaining budget.
-Clock rollback fails closed. The ledger currently requires integration into
-series authorization and runner before any production invocation can use it.
+Clock rollback fails closed. The production batch path uses this ledger before
+consuming the one-use handoff/authorization and before either arm starts.
+
+## Profile CLI
+
+Use the same profile for preparation and preflight:
+
+```sh
+python -m benchmarks.autonomous_v01.runner prepare --execution-profile BL-043-12x2-600s-v1 \
+  --catalogue benchmarks/autonomous_v01/task-catalogue.json --out manifest.json \
+  --seed 43 --model gpt-6-luna --reasoning medium --codex-version "$CODEX_VERSION"
+python -m benchmarks.autonomous_v01.runner preflight --execution-profile BL-043-12x2-600s-v1 \
+  --catalogue benchmarks/autonomous_v01/task-catalogue.json --out preflight.json
+```
+
+Omitting `--execution-profile` preserves the legacy 3600-second behavior.
+Short-profile manifests carry a separate profile ID and digest.
 
 Offline API verification:
 

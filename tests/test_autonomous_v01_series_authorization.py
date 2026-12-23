@@ -414,10 +414,12 @@ def _chat_grant(prepared, *, batch_indices=(1, 2, 3), authorization_task_id="tas
     manifest = json.loads(prepared["manifest_path"].read_text())
     ordered = [f"{pair['task']['task_id']}--{arm['system']}"
                for pair in manifest["tasks"] for arm in pair["arms"]]
-    batches = [ordered[index:index + 3] for index in range(0, 24, 3)]
+    short_profile = manifest.get("execution_profile_id") == "BL-043-12x2-600s-v1"
+    batch_size = 2 if short_profile else 3
+    batches = [ordered[index:index + batch_size] for index in range(0, 24, batch_size)]
     manifest["dispatch_plan"] = {
         "schema": "bananloop-autonomous-v01-24-arm-batch-plan-v1",
-        "batch_size": 3, "batch_count": 8, "ordered_arm_ids": ordered,
+        "batch_size": batch_size, "batch_count": len(batches), "ordered_arm_ids": ordered,
         "batches": [{"batch_index": index, "arm_ids": ids}
                     for index, ids in enumerate(batches, start=1)],
         "unlaunched_status": "NOT_LAUNCHED",
@@ -428,11 +430,15 @@ def _chat_grant(prepared, *, batch_indices=(1, 2, 3), authorization_task_id="tas
     prepared["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
     preflight = json.loads(prepared["preflight_path"].read_text())
     preflight["manifest_sha256"] = manifest["manifest_sha256"]
+    if short_profile:
+        preflight["execution_profile_id"] = "BL-043-12x2-600s-v1"
+        preflight["arm_deadline_seconds"] = 600
     prepared["preflight_path"].write_text(json.dumps(preflight), encoding="utf-8")
     approved = [arm for batch_index in batch_indices for arm in batches[batch_index - 1]]
-    prior_indices = [] if tuple(batch_indices) in ((1,), (1, 2, 3)) else [1, 2, 3]
+    prior_indices = (list(range(1, max(batch_indices))) if short_profile else
+                     [] if tuple(batch_indices) in ((1,), (1, 2, 3)) else [1, 2, 3])
     prior_arms = [arm for index in prior_indices for arm in batches[index - 1]]
-    remaining = ordered[max(batch_indices) * 3:]
+    remaining = ordered[max(batch_indices) * batch_size:]
     scope = {"manifest_sha256": manifest["manifest_sha256"],
              "approved_batch_indices": list(batch_indices), "approved_arm_ids": approved,
              "remaining_not_authorized_arm_ids": remaining,
@@ -448,7 +454,7 @@ def _chat_grant(prepared, *, batch_indices=(1, 2, 3), authorization_task_id="tas
         "dispatch_id": dispatch_id,
         "manifest_sha256": manifest["manifest_sha256"],
         "candidate_source_sha": manifest["candidate_source_sha"],
-        "model": "gpt-6-luna", "seconds_per_arm": ARM_SECONDS,
+        "model": "gpt-6-luna", "seconds_per_arm": 600 if short_profile else ARM_SECONDS,
         "usage_policy": "OBSERVE_ONLY", "estimated_spend": "UNKNOWN",
         "provider_enforced_spend_cap": "NONE_CONFIRMED",
         "approved_batch_indices": list(batch_indices), "approved_arm_ids": approved,
@@ -460,6 +466,8 @@ def _chat_grant(prepared, *, batch_indices=(1, 2, 3), authorization_task_id="tas
                                      "User explicitly authorized batches 1-3 (9 of 24); later batches require a new instruction."),
         "scope_sha256": canonical_sha(scope),
     }
+    if short_profile:
+        grant["execution_profile_id"] = "BL-043-12x2-600s-v1"
     if prior_indices:
         grant["previously_authorized_batch_indices"] = prior_indices
         grant["previously_authorized_arm_ids"] = prior_arms
@@ -1786,6 +1794,124 @@ def test_authorized_batch_dispatches_three_and_keeps_remaining_unlaunched(prepar
     assert (archive_root / "batches" / "batch-01" / "chat-authorization.json").is_file()
     state = json.loads((result_root / "series-state.json").read_text())
     assert sum(entry["status"] == "NOT_LAUNCHED" for entry in state["arms"].values()) == 21
+
+
+@pytest.mark.skipif(os.name == "nt", reason="local interactive audit requires POSIX ownership semantics")
+@pytest.mark.parametrize("preused_seconds,expected", [(0, "success"), (0, "unknown"), (4200, "blocked")])
+def test_short_profile_dispatch_reserves_whole_pair_and_fails_closed_on_daily_budget(
+        prepared, monkeypatch, preused_seconds, expected):
+    from benchmarks.autonomous_v01 import daily_budget
+    from benchmarks.autonomous_v01.production_series import run_authorized_batch
+
+    manifest = json.loads(prepared["manifest_path"].read_text())
+    manifest["execution_profile_id"] = "BL-043-12x2-600s-v1"
+    manifest["seconds_per_arm"] = 600
+    for pair in manifest["tasks"]:
+        for arm in pair["arms"]:
+            arm["deadline_seconds"] = 600
+    manifest["manifest_sha256"] = canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    )
+    prepared["manifest_path"].write_text(json.dumps(manifest), encoding="utf-8")
+    preflight = json.loads(prepared["preflight_path"].read_text())
+    preflight.update(manifest_sha256=manifest["manifest_sha256"],
+                     execution_profile_id="BL-043-12x2-600s-v1", arm_deadline_seconds=600)
+    prepared["preflight_path"].write_text(json.dumps(preflight), encoding="utf-8")
+    grant_path = _chat_grant(prepared, batch_indices=(1,), grant_directory="short-chat-grant")
+
+    result_root = prepared["tmp_path"] / f"short-results-{preused_seconds}"
+    archive_root = prepared["tmp_path"] / f"short-archive-{preused_seconds}"
+    state_root = prepared["tmp_path"] / f"short-state-{preused_seconds}"
+    receipt_path = prepared["tmp_path"] / f"short-auth-{preused_seconds}" / "owner-receipt.json"
+    now = prepared["now"].timestamp() + 1
+    ledger_path = prepared["tmp_path"] / "shared-daily.sqlite3"
+    monkeypatch.setattr(daily_budget, "resolve_daily_ledger_path", lambda: ledger_path)
+    if preused_seconds:
+        ledger = daily_budget.DailyBudgetLedger(ledger_path, clock=lambda: now)
+        ledger.charge("previous-work", preused_seconds, category="preparation")
+        ledger.close()
+    create_chat_owner_confirmation(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+        state_root=state_root, result_root=result_root, archive_root=archive_root,
+        receipt_path=receipt_path, chat_authorization_path=grant_path,
+        batch_index=1, now=prepared["now"],
+    )
+    deadlines, launches = [], []
+
+    def dispatch(task, system, arm_root, deadline, usage, candidate, manifest_path, preflight_path):
+        deadlines.append(deadline)
+        launches.append(task["task_id"])
+        status = "INTERRUPTED_UNKNOWN" if expected == "unknown" and len(launches) == 1 else "COMPLETED"
+        return {"status": status, "usage": None}
+
+    args = dict(
+        manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+        candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+        authorization_path=receipt_path, trust_policy_path=None, codex_binary="codex",
+        harbor_binary=prepared["harbor"], python_binary="python3", state_root=state_root,
+        result_root=result_root, archive_root=archive_root, dispatch_arm=dispatch,
+        scorer=lambda *args: 1, batch_index=1, clock=lambda: now,
+        protocol_handoff_verifier=_offline_protocol_handoff,
+    )
+    if expected in {"success", "unknown"}:
+        outcome = run_authorized_batch(**args)
+        if expected == "success":
+            assert outcome["status"] == "BATCH_COMPLETE_PENDING_SERIES"
+            assert len(launches) == 2 and launches[0] == launches[1]
+            assert deadlines == [now + 600, now + 600]
+        else:
+            assert outcome["status"] == "STOPPED_UNKNOWN"
+            assert len(launches) == 1
+            manifest_ids = json.loads(prepared["manifest_path"].read_text())["dispatch_plan"]["batches"][0]["arm_ids"]
+            state = json.loads((result_root / "series-state.json").read_text())
+            assert state["arms"][manifest_ids[0]]["status"] == "INTERRUPTED_UNKNOWN"
+            assert state["arms"][manifest_ids[1]]["status"] == "PAIR_CONSUMED_NOT_LAUNCHED"
+        ledger = daily_budget.DailyBudgetLedger(ledger_path, clock=lambda: now)
+        assert ledger.snapshot()["used_seconds"] == 1560
+        ledger.close()
+        # Resume on a later Yekaterinburg day advances to batch 2 and reserves
+        # a new pair without replaying either arm from batch 1.
+        next_grant = _chat_grant(
+            prepared, batch_indices=(2,), grant_directory="short-chat-grant-2"
+        )
+        next_receipt = prepared["tmp_path"] / "short-auth-next" / "owner-receipt.json"
+        next_now = now + 86400
+        next_preflight = json.loads(prepared["preflight_path"].read_text())
+        next_preflight["generated_at"] = datetime.fromtimestamp(
+            next_now, timezone.utc
+        ).isoformat().replace("+00:00", "Z")
+        prepared["preflight_path"].write_text(json.dumps(next_preflight), encoding="utf-8")
+        create_chat_owner_confirmation(
+            manifest_path=prepared["manifest_path"], preflight_path=prepared["preflight_path"],
+            candidate_checkout=prepared["repo"], runtime_root=prepared["runtime"],
+            codex_binary="codex", harbor_binary=prepared["harbor"], python_binary="python3",
+            state_root=state_root, result_root=result_root, archive_root=archive_root,
+            receipt_path=next_receipt, chat_authorization_path=next_grant,
+            batch_index=2, now=datetime.fromtimestamp(next_now, timezone.utc),
+        )
+        args.update(authorization_path=next_receipt, batch_index=2,
+                    clock=lambda: next_now)
+        next_outcome = run_authorized_batch(**args)
+        assert next_outcome["status"] == "BATCH_COMPLETE_PENDING_SERIES"
+        if expected == "success":
+            assert len(launches) == 4
+            assert launches[:2] == [launches[0], launches[0]]
+            assert launches[2:] == [launches[2], launches[2]]
+            assert launches[0] != launches[2]
+        else:
+            assert len(launches) == 3
+            assert launches == [launches[0], launches[1], launches[1]]
+            assert launches[0] != launches[1]
+        ledger = daily_budget.DailyBudgetLedger(ledger_path, clock=lambda: next_now)
+        assert ledger.snapshot()["used_seconds"] == 1560
+        ledger.close()
+    else:
+        with pytest.raises(Exception, match="insufficient daily budget"):
+            run_authorized_batch(**args)
+        assert launches == []
+        assert not result_root.exists()
     assert not (archive_root / "global-freeze.json").exists()
 
 

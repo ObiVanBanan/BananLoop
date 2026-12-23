@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .full_arm_launch import launch_full_arm
-from .runner import ARM_SECONDS
+from .runner import ARM_SECONDS, BL043_SHORT_PROFILE_ID, manifest_profile
 
 
 def _atomic_json(path: Path, value: dict[str, Any]) -> None:
@@ -46,6 +46,12 @@ def run_full_series(*, manifest_path: Path, preflight_path: Path,
         raise ValueError("manifest SHA differs from the explicit pin")
     if manifest.get("model") != model:
         raise ValueError("series model differs from its manifest")
+    if "execution_profile_id" in manifest or "seconds_per_arm" in manifest:
+        profile_id, arm_seconds = manifest_profile(manifest)
+    else:  # compatibility with the older Full-only resumable receipt format
+        profile_id, arm_seconds = "ARE-12x2-3600s-v1", ARM_SECONDS
+    if profile_id == BL043_SHORT_PROFILE_ID:
+        raise ValueError("BL-043 short profile requires the paired production batch runner")
     checkout = candidate_checkout.resolve(strict=True)
     python_paths = [str(checkout / "src"), str(checkout)]
     python_paths.extend(path for path in os.environ.get("PYTHONPATH", "").split(os.pathsep)
@@ -78,7 +84,7 @@ def run_full_series(*, manifest_path: Path, preflight_path: Path,
         arm_id = f"{pair['pair_id']}-bananloop_full"
         arm = next((item for item in pair.get("arms", [])
                     if item.get("system") == "bananloop_full"), None)
-        if not isinstance(arm, dict) or arm.get("deadline_seconds") != ARM_SECONDS:
+        if not isinstance(arm, dict) or arm.get("deadline_seconds") != arm_seconds:
             raise ValueError(f"{task_id}: unsupported or missing Full arm")
         descriptor_path = runtime_root / f"{task_id}.json"
         descriptor = json.loads(descriptor_path.read_text(encoding="utf-8"))
