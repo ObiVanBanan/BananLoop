@@ -226,7 +226,24 @@ def fresh_case(case, tmp_path, monkeypatch):
     # Fresh dispatch identity cannot collide with historical or old test IDs.
     task_id, dispatch_id = "task_aacd70ba79d1", "ctx_0abbce3f9f22"
     checkout = (tmp_path / "checkout").resolve(strict=False)
+    from benchmarks.autonomous_v01 import daily_budget
+    daily_path = tmp_path / "daily-budget.sqlite3"
+    monkeypatch.setattr(daily_budget, "resolve_daily_ledger_path", lambda: daily_path)
+    manifest = json.loads(paths["manifest"].read_text())
+    manifest["profile_id"] = admission.PROFILE_600
+    manifest["seconds_per_arm"] = 600
+    manifest["manifest_sha256"] = canonical_sha({k: v for k, v in manifest.items() if k != "manifest_sha256"})
+    write(paths["manifest"], manifest)
     preflight = json.loads(paths["preflight"].read_text())
+    preflight["manifest_sha256"] = hashlib.sha256(paths["manifest"].read_bytes()).hexdigest()
+    preflight["profile_id"] = admission.PROFILE_600
+    preflight["seconds_per_arm"] = 600
+    daily = daily_budget.DailyBudgetLedger(daily_path, clock=lambda: now.timestamp())
+    prep_charge = daily.charge(f"preflight:{preflight['manifest_sha256']}", 1, category="preparation")
+    daily.close()
+    preflight["daily_budget_preflight"] = {"ledger_path": str(daily_path),
+        "preparation_seconds": 1, "preparation_charge": prep_charge,
+        "pair_reservation_seconds": 1260, "cleanup_reserve_seconds": 60}
     preflight["exploration_python_preflight"] = {
         "status": "READY_NO_DISPATCH",
         "python_binary": str(checkout / ".venv/bin/python"),
@@ -235,10 +252,12 @@ def fresh_case(case, tmp_path, monkeypatch):
         "pinned_cli_path": str(checkout / "src/bananloop/cli.py"),
     }
     write(paths["preflight"], preflight)
+    pair_id = f"{task_id}:{dispatch_id}:{hashlib.sha256(paths['manifest'].read_bytes()).hexdigest()}"
     grant = {"schema": admission.FRESH_GRANT_SCHEMA, "approved": True,
              "authorization_basis": "explicit-user-task", "authorization_task_id": task_id,
              "dispatch_id": dispatch_id, "scope": "CARPS_ONE_DIAGNOSTIC_PAIR",
              "max_pairs": 1, "max_arms": 2, "parent_mutation": "PROHIBITED",
+             "profile_id": admission.PROFILE_600, "pair_id": pair_id,
              "created_at": now.isoformat(), "expires_at": "2026-12-19T12:30:00+00:00",
              "roots": roots,
              "manifest_sha256": hashlib.sha256(paths["manifest"].read_bytes()).hexdigest(),
@@ -267,7 +286,27 @@ def test_fresh_campaign_admission_is_independent_and_one_use(case, tmp_path, mon
     assert admitted["status"] == "PAIR_ADMITTED_ONCE"
     assert Path(admitted["claim_path"]).is_file()
     assert not (admission.GLOBAL_LEDGER / "carps-reconciled-pair-claim-consumed.json").exists()
-    with pytest.raises(admission.PairAdmissionError, match="already consumed"):
+    with pytest.raises(admission.PairAdmissionError, match="daily pair reservation already exists"):
+        admission.admit_fresh_pair(**kwargs)
+
+
+def test_fresh_campaign_stops_when_daily_limit_cannot_cover_pair_and_cleanup(case, tmp_path, monkeypatch):
+    kwargs = fresh_case(case, tmp_path, monkeypatch)
+    from benchmarks.autonomous_v01 import daily_budget
+    path = daily_budget.resolve_daily_ledger_path()
+    ledger = daily_budget.DailyBudgetLedger(path, clock=lambda: kwargs["now"].timestamp())
+    ledger.charge("prior-work", 4140, category="other")
+    ledger.close()
+    with pytest.raises(admission.PairAdmissionError, match="insufficient daily budget including cleanup reserve"):
+        admission.admit_fresh_pair(**kwargs)
+
+
+def test_fresh_campaign_rejects_mixed_profile_grant(case, tmp_path, monkeypatch):
+    kwargs = fresh_case(case, tmp_path, monkeypatch)
+    grant = json.loads(kwargs["grant_path"].read_text())
+    grant["profile_id"] = admission.PROFILE_3600
+    kwargs["expected_grant_sha256"] = write(kwargs["grant_path"], grant)
+    with pytest.raises(admission.PairAdmissionError, match="same 600-second profile"):
         admission.admit_fresh_pair(**kwargs)
 
 

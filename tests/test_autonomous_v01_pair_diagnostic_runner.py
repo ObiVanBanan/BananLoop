@@ -48,6 +48,68 @@ def test_direct_completion_with_host_evaluator_grade_can_continue():
     assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
 
 
+def test_short_profile_applies_600_second_deadline_to_both_arms_and_daily_ledger(
+        prepared_pair, monkeypatch):
+    from benchmarks.autonomous_v01 import daily_budget
+
+    pair = prepared_pair
+    manifest = pair["manifest"]
+    manifest["profile_id"] = admission_contract.PROFILE_600
+    manifest["seconds_per_arm"] = 600
+    manifest["manifest_sha256"] = canonical_sha({k: v for k, v in manifest.items() if k != "manifest_sha256"})
+    pair["paths"]["manifest"].write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+    daily_path = pair["tmp"] / "daily-budget.sqlite3"
+    pair_id = "task_test_pair:ctx_test_pair:" + hashlib.sha256(pair["paths"]["manifest"].read_bytes()).hexdigest()
+    daily = daily_budget.DailyBudgetLedger(daily_path)
+    reservation = daily.reserve_pair(pair_id, profile_id=admission_contract.PROFILE_600)
+    daily.charge(f"{pair_id}:preparation", 1, category="preparation")
+    daily.close()
+    claim_path = pair["tmp"] / "claim-root" / "daily-claim.json"
+    claim_path.parent.mkdir()
+    claim_path.write_text("{}\n")
+    admission = {"schema": "bananloop-autonomous-v01-carps-pair-claim-v2",
+        "status": "PAIR_ADMITTED_ONCE", "claim_path": str(claim_path),
+        "ledger_path": str(pair["tmp"] / "daily-claim-ledger"), "profile_id": admission_contract.PROFILE_600,
+        "roots": {"state": str(pair["tmp"] / "state"), "output": str(pair["run_root"]),
+            "work": str(pair["tmp"] / "work"), "archive": str(pair["archive_root"]),
+            "parent": str(pair["protected_roots"][0]),
+            "old_supplemental": [str(pair["protected_roots"][1])]},
+        "daily_budget": {"profile_id": admission_contract.PROFILE_600, "pair_id": pair_id,
+            "ledger_path": str(daily_path), "reservation": reservation}}
+    monkeypatch.setattr(pair_diagnostic_runner, "_verify_claim", lambda *_args, **_kwargs: {
+        "profile_id": admission_contract.PROFILE_600, "daily_budget": admission["daily_budget"]})
+    deadlines = []
+
+    def dispatch(task, system, root, deadline, usage):
+        deadlines.append((system, deadline))
+        payload = system.encode()
+        (root / "final-artifacts").mkdir()
+        (root / "final-artifacts" / "select_subset.py").write_bytes(payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        usage.record(f"{task['task_id']}--{system}", "fake-provider",
+                     {"model_calls": 1, "usage": {"input_tokens": 1, "output_tokens": 1}})
+        return {"status": "COMPLETED", "usage": {"input_tokens": 1, "output_tokens": 1},
+            "final_artifact": {"status": "CAPTURED", "entrypoint": "select_subset.py",
+                "entrypoint_sha256": digest, "files": [{"path": "select_subset.py",
+                    "sha256": digest, "size_bytes": len(payload)}]}}
+
+    outcome = pair_diagnostic_runner.run_admitted_pair(
+        admission=admission, claim_path=claim_path, manifest_path=pair["paths"]["manifest"],
+        preflight_path=pair["paths"]["preflight"], runtime_descriptor_path=pair["paths"]["runtime"],
+        evaluator_descriptor_path=pair["paths"]["evaluator"], state_root=pair["tmp"] / "state",
+        work_root=pair["tmp"] / "work", run_root=pair["run_root"], archive_root=pair["archive_root"],
+        protected_roots=pair["protected_roots"], dispatch_arm=dispatch, scorer=lambda *_args: 1.0,
+        clock=lambda: 100.0, profile_id=admission_contract.PROFILE_600)
+    assert outcome["status"] == "ARCHIVED_AND_SCORED"
+    assert deadlines == [("codex_direct", 700.0), ("bananloop_full", 700.0)]
+    daily = daily_budget.DailyBudgetLedger(daily_path)
+    verified = daily.verify_pair_reservation(pair_id, profile_id=admission_contract.PROFILE_600)
+    snapshot = daily.snapshot()
+    daily.close()
+    assert verified["present"] is True
+    assert snapshot["used_seconds"] >= 1262  # 1200 arms, 60 cleanup, preparation and scoring
+
+
 def test_image_layer_audit_is_bound_and_transferred_from_fixture_before_preflight(tmp_path):
     from bananloop.evaluator_fixture import EvaluatorFixtureV1
 

@@ -182,3 +182,30 @@ class DailyBudgetLedger:
         if category not in {"preparation", "scoring", "cleanup", "other"}:
             raise ValueError("unsupported daily charge category")
         return self._add(f"work:{charge_id}", seconds, category)
+
+    def verify_pair_reservation(self, pair_id: str, *, profile_id: str,
+                                cleanup_reserve_seconds: int = DEFAULT_CLEANUP_RESERVE_SECONDS
+                                ) -> dict[str, int | str | bool]:
+        """Read an existing short-profile reservation without authorizing replay."""
+        if profile_id != "BL-043-12x2-600s-v1" or not isinstance(pair_id, str) or not pair_id:
+            raise DailyBudgetError("daily pair reservation verification requires the pinned short profile")
+        if type(cleanup_reserve_seconds) is not int or cleanup_reserve_seconds <= 0:
+            raise ValueError("a positive cleanup reserve is required")
+        now, day = self._now()
+        row = self._db.execute("SELECT day, seconds, category, created_epoch FROM charges WHERE charge_id=?",
+                               (f"pair:{pair_id}",)).fetchone()
+        expected = 2 * PAIR_ARM_SECONDS + cleanup_reserve_seconds
+        if row is None or row[1] != expected or row[2] != "whole_pair_reservation":
+            raise DailyBudgetError("short-profile daily pair reservation is missing or mismatched")
+        return {"present": True, "day": row[0], "seconds": row[1], "category": row[2],
+                "created_epoch": row[3], "current_day": day, "verified_at_epoch": now}
+
+    def verify_charge(self, charge_id: str, seconds: int, *, category: str) -> bool:
+        """Verify a previously recorded stage charge without repeating it."""
+        if not isinstance(charge_id, str) or not charge_id or type(seconds) is not int or seconds <= 0:
+            raise ValueError("charge ID and positive whole seconds are required")
+        row = self._db.execute("SELECT seconds, category FROM charges WHERE charge_id=?",
+                               (f"work:{charge_id}",)).fetchone()
+        if row != (seconds, category):
+            raise DailyBudgetError("daily stage charge is missing or mismatched")
+        return True

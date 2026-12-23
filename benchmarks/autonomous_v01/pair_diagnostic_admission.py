@@ -29,6 +29,9 @@ GRANT_SCHEMA = "bananloop-autonomous-v01-carps-pair-authorization-v1"
 FRESH_GRANT_SCHEMA = "bananloop-autonomous-v01-carps-pair-authorization-v2"
 PREFLIGHT_SCHEMA = "bananloop-autonomous-v01-carps-pair-preflight-v1"
 MANIFEST_SCHEMA = "bananloop-autonomous-v01-carps-pair-manifest-v1"
+PROFILE_600 = "BL-043-12x2-600s-v1"
+PROFILE_3600 = "BL-043-12x2-3600s-v1"
+PROFILE_SECONDS = {PROFILE_600: 600, PROFILE_3600: 3600}
 # One fixed location and key, independent of all caller-selected paths and grants.
 GLOBAL_LEDGER = Path.home() / ".local/state/bananloop/carps-pair-diagnostic-ledger"
 OLD_TASKS = {"task_bfa5dc0d75a8"}
@@ -65,7 +68,8 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
                      old_supplemental_roots: list[Path],
                      state_root: Path, output_root: Path, work_root: Path, archive_root: Path,
                      candidate_checkout: Path, now: datetime | None = None,
-                     resume_unstarted: bool = False) -> dict[str, Any]:
+                     resume_unstarted: bool = False,
+                     preparation_seconds: int = 1) -> dict[str, Any]:
     """Consume a new independent pair authorization without touching legacy claims.
 
     The authorization must bind this exact task/dispatch, manifest, preflight,
@@ -106,10 +110,15 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
                 "parent_state_sha256": parent_sha}
     if any(grant.get(key) != value for key, value in bindings.items()):
         raise PairAdmissionError("fresh grant evidence bytes differ from approved bindings")
+    profile_id = manifest.get("profile_id")
+    expected_pair_id = f"{authorization_task_id}:{dispatch_id}:{manifest_sha}"
+    if (profile_id != PROFILE_600 or grant.get("profile_id") != profile_id
+            or grant.get("pair_id") != expected_pair_id):
+        raise PairAdmissionError("fresh grant and manifest must bind the same 600-second profile and stable pair ID")
     if (manifest.get("schema") != MANIFEST_SCHEMA or manifest.get("task_id") != TASK_ID
             or manifest.get("candidate_source_sha") != SOURCE_SHA
             or manifest.get("model") != "gpt-6-luna" or manifest.get("reasoning") != "medium"
-            or manifest.get("seconds_per_arm") != 3600 or manifest.get("capacity") != 1
+            or manifest.get("seconds_per_arm") != PROFILE_SECONDS[profile_id] or manifest.get("capacity") != 1
             or manifest.get("stop_on_unknown") is not True
             or manifest.get("arms") != [{"arm_id": ARM_IDS[0], "system": "codex_direct"},
                                          {"arm_id": ARM_IDS[1], "system": "bananloop_full"}]
@@ -140,6 +149,8 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
         raise PairAdmissionError("fresh evaluator bytes or tiers differ from the manifest")
     if (preflight.get("schema") != PREFLIGHT_SCHEMA or preflight.get("status") != "READY"
             or preflight.get("blockers") != [] or preflight.get("arm_ids") != ARM_IDS
+            or preflight.get("profile_id") != profile_id
+            or preflight.get("seconds_per_arm") != PROFILE_SECONDS[profile_id]
             or preflight.get("manifest_sha256") != manifest_sha
             or preflight.get("candidate_source_sha") != SOURCE_SHA
             or preflight.get("runtime_descriptor_sha256") != runtime_sha
@@ -151,6 +162,24 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     age = current - _stamp(preflight.get("generated_at"))
     if age < timedelta(0) or age > timedelta(hours=1):
         raise PairAdmissionError("fresh pair preflight is stale or in the future")
+    from .daily_budget import DailyBudgetError, DailyBudgetLedger, resolve_daily_ledger_path
+    daily_path = resolve_daily_ledger_path()
+    daily_preflight = preflight.get("daily_budget_preflight")
+    if (not isinstance(daily_preflight, dict)
+            or daily_preflight.get("ledger_path") != str(daily_path)
+            or daily_preflight.get("pair_reservation_seconds") != 1260
+            or daily_preflight.get("cleanup_reserve_seconds") != 60
+            or type(daily_preflight.get("preparation_seconds")) is not int
+            or daily_preflight["preparation_seconds"] <= 0):
+        raise PairAdmissionError("fresh preflight does not bind the 600-second profile to the shared daily ledger")
+    daily = DailyBudgetLedger(daily_path, clock=lambda: current.timestamp())
+    try:
+        daily.verify_charge(f"preflight:{manifest_sha}", daily_preflight["preparation_seconds"],
+                            category="preparation")
+    except DailyBudgetError as exc:
+        raise PairAdmissionError(f"fresh preflight daily preparation charge is missing: {exc}") from exc
+    finally:
+        daily.close()
     if parent.get("status") != "STOPPED_UNKNOWN":
         raise PairAdmissionError("protected parent must remain STOPPED_UNKNOWN")
 
@@ -174,6 +203,29 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     from . import no_dispatch_reconciliation as active_check
     if active_check._active_processes() or active_check._active_containers():
         raise PairAdmissionError("active benchmark work blocks fresh pair admission")
+    if type(preparation_seconds) is not int or preparation_seconds <= 0:
+        raise PairAdmissionError("fresh pair preparation time must be a positive whole number of seconds")
+    if any(daily_path.is_relative_to(path) or path.is_relative_to(daily_path)
+           for path in roots + protected + [checkout]):
+        raise PairAdmissionError("daily budget ledger must be outside pair roots and protected trees")
+    daily = DailyBudgetLedger(daily_path, clock=lambda: current.timestamp())
+    try:
+        pair_id = expected_pair_id
+        reservation = daily.reserve_pair(pair_id, profile_id=profile_id,
+                                         cleanup_reserve_seconds=60,
+                                         now_epoch=current.timestamp())
+        if reservation.get("created") is not True:
+            raise PairAdmissionError("daily pair reservation already exists; a repeated reservation cannot launch")
+        preparation_charge = daily.charge(f"{pair_id}:preparation", preparation_seconds,
+                                          category="preparation")
+    except DailyBudgetError as exc:
+        raise PairAdmissionError(f"short-profile daily budget blocked admission: {exc}") from exc
+    finally:
+        daily.close()
+    daily_evidence = {"profile_id": profile_id, "pair_id": pair_id,
+                      "ledger_path": str(daily_path), "reservation": reservation,
+                      "preparation_seconds": preparation_seconds,
+                      "preparation_charge": preparation_charge}
     for path, digest in ((grant_path, grant_sha), (manifest_path, manifest_sha),
                          (preflight_path, preflight_sha), (runtime_descriptor_path, runtime_sha),
                          (evaluator_descriptor_path, evaluator_sha), (parent_state_path, parent_sha)):
@@ -189,6 +241,7 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     claim = {"schema": "bananloop-autonomous-v01-carps-pair-claim-v2",
              "authorization_task_id": authorization_task_id, "dispatch_id": dispatch_id,
              "grant_sha256": grant_sha, **bindings, "roots": approved_roots,
+             "profile_id": profile_id, "daily_budget": daily_evidence,
              "created_at": current.isoformat().replace("+00:00", "Z")}
     execution_claim = ledger_path / "carps-pair-execution.json"
     if resume_unstarted:
@@ -205,7 +258,8 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
                 "authorization_task_id": authorization_task_id, "dispatch_id": dispatch_id,
                 "grant_path": str(_path(grant_path)), "grant_sha256": grant_sha,
                 "claim_path": str(claim_path), "ledger_path": str(ledger_path),
-                "roots": approved_roots, **bindings}
+                "roots": approved_roots, "profile_id": profile_id,
+                "daily_budget": daily_evidence, **bindings}
     if claim_path.exists() or claim_path.is_symlink():
         raise PairAdmissionError("fresh campaign one-use admission already consumed")
     try:
@@ -227,7 +281,8 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
             "authorization_task_id": authorization_task_id, "dispatch_id": dispatch_id,
             "grant_path": str(_path(grant_path)), "grant_sha256": grant_sha,
             "claim_path": str(claim_path), "ledger_path": str(ledger_path),
-            "roots": approved_roots, **bindings}
+            "roots": approved_roots, "profile_id": profile_id,
+            "daily_budget": daily_evidence, **bindings}
 
 
 class PairAdmissionError(ValueError):

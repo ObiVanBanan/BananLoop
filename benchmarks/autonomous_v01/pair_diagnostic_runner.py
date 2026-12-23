@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import zipfile
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
@@ -317,10 +318,22 @@ def _verify_claim(admission: dict[str, Any], *, manifest: dict[str, Any],
                     "preflight_sha256": hashlib.sha256(preflight_raw).hexdigest(),
                     "runtime_descriptor_sha256": hashlib.sha256(runtime_raw).hexdigest(),
                     "evaluator_descriptor_sha256": hashlib.sha256(evaluator_raw).hexdigest()}
+        daily = claim.get("daily_budget")
+        reservation = daily.get("reservation") if isinstance(daily, dict) else None
+        if (claim.get("profile_id") != admission_contract.PROFILE_600
+                or not isinstance(daily, dict) or daily.get("profile_id") != claim.get("profile_id")
+                or not isinstance(daily.get("pair_id"), str)
+                or not isinstance(daily.get("ledger_path"), str)
+                or not isinstance(reservation, dict) or reservation.get("created") is not True):
+            raise PairLaunchError("fresh short-profile claim lacks its one-use daily budget reservation")
         if (grant.get("schema") != admission_contract.FRESH_GRANT_SCHEMA
                 or hashlib.sha256(grant_raw).hexdigest() != admission.get("grant_sha256")
                 or grant.get("authorization_task_id") != admission.get("authorization_task_id")
                 or grant.get("dispatch_id") != admission.get("dispatch_id")
+                or claim.get("profile_id") != manifest.get("profile_id")
+                or grant.get("profile_id") != manifest.get("profile_id")
+                or admission.get("profile_id") != manifest.get("profile_id")
+                or claim.get("daily_budget") != admission.get("daily_budget")
                 or claim.get("authorization_task_id") != admission.get("authorization_task_id")
                 or claim.get("dispatch_id") != admission.get("dispatch_id")
                 or claim.get("grant_sha256") != admission.get("grant_sha256")
@@ -384,17 +397,21 @@ def _freeze(root: Path, manifest_path: Path, records: list[dict[str, Any]],
 
 
 def create_pair_manifest(*, full_manifest_path: Path, runtime_descriptor_path: Path,
-                         evaluator_descriptor_path: Path, output_path: Path) -> dict[str, Any]:
+                         evaluator_descriptor_path: Path, output_path: Path,
+                         profile_id: str = admission_contract.PROFILE_3600) -> dict[str, Any]:
     """Create the exact CARPS pair manifest from a pinned Full task manifest."""
     full, full_raw = _read(Path(full_manifest_path))
     runtime, runtime_raw = _read(Path(runtime_descriptor_path))
     evaluator, evaluator_raw = _read(Path(evaluator_descriptor_path))
+    seconds_per_arm = admission_contract.PROFILE_SECONDS.get(profile_id)
+    if seconds_per_arm is None:
+        raise PairLaunchError("unsupported CARPS pair time profile")
     matches = [item for item in full.get("tasks", [])
                if isinstance(item, dict) and item.get("task", {}).get("task_id") == admission_contract.TASK_ID]
     if (full.get("kind") != "SINGLE_FULL_DEV" or full.get("candidate_source_sha") != admission_contract.SOURCE_SHA
             or full.get("model") != "gpt-6-luna" or full.get("reasoning") != "medium"
             or len(matches) != 1 or matches[0].get("task", {}).get("task_sha256") != admission_contract.TASK_SHA256
-            or matches[0].get("arms") != [{"system": "bananloop_full", "deadline_seconds": 3600,
+            or matches[0].get("arms") != [{"system": "bananloop_full", "deadline_seconds": seconds_per_arm,
                                            "usage_policy": "OBSERVE_ONLY"}]
             or runtime.get("task_id") != admission_contract.TASK_ID
             or runtime.get("task_sha256") != admission_contract.TASK_SHA256
@@ -408,7 +425,8 @@ def create_pair_manifest(*, full_manifest_path: Path, runtime_descriptor_path: P
         raise PairLaunchError("task fixture or evaluator content pin is malformed")
     body = {"schema": admission_contract.MANIFEST_SCHEMA,
         "task_id": admission_contract.TASK_ID, "candidate_source_sha": admission_contract.SOURCE_SHA,
-        "model": "gpt-6-luna", "reasoning": "medium", "seconds_per_arm": 3600,
+        "model": "gpt-6-luna", "reasoning": "medium", "profile_id": profile_id,
+        "seconds_per_arm": seconds_per_arm,
         "capacity": 1, "stop_on_unknown": True,
         "arms": [{"arm_id": admission_contract.ARM_IDS[0], "system": "codex_direct"},
                  {"arm_id": admission_contract.ARM_IDS[1], "system": "bananloop_full"}],
@@ -465,10 +483,18 @@ def create_evaluator_descriptor(*, runtime_descriptor_path: Path,
 def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
                           candidate_checkout: Path, python_binary: str,
                           output_path: Path, runtime_descriptor_path: Path,
+                          profile_id: str | None = None,
                           now: datetime | None = None) -> dict[str, Any]:
     """Bind fresh Full and pinned-Python preflights to the exact pair manifest."""
+    preparation_started = __import__("time").monotonic()
     manifest, manifest_raw = _read(Path(manifest_path))
     full_preflight, full_preflight_raw = _read(Path(full_preflight_path))
+    manifest_profile = manifest.get("profile_id", admission_contract.PROFILE_3600)
+    selected_profile = profile_id or manifest_profile
+    seconds_per_arm = admission_contract.PROFILE_SECONDS.get(selected_profile)
+    if (seconds_per_arm is None or manifest_profile != selected_profile
+            or manifest.get("seconds_per_arm") != seconds_per_arm):
+        raise PairLaunchError("pair preflight profile differs from the frozen manifest")
     current = now or datetime.now(timezone.utc)
     try:
         generated = datetime.fromisoformat(str(full_preflight["generated_at"]).replace("Z", "+00:00"))
@@ -517,6 +543,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
         "arm_ids": admission_contract.ARM_IDS,
         "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
         "candidate_source_sha": admission_contract.SOURCE_SHA,
+        "profile_id": selected_profile, "seconds_per_arm": seconds_per_arm,
         "runtime_descriptor_sha256": manifest["runtime_descriptor_sha256"],
         "evaluator_descriptor_sha256": manifest["evaluator_descriptor_sha256"],
         "full_preflight_sha256": hashlib.sha256(full_preflight_raw).hexdigest(),
@@ -524,6 +551,28 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
         "exploration_python_preflight": exploration_python,
         "generated_at": current.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
         "live_models_started": False, "evaluator_started": False}
+    if selected_profile == admission_contract.PROFILE_600:
+        from .daily_budget import DailyBudgetError, DailyBudgetLedger, resolve_daily_ledger_path
+        daily_path = resolve_daily_ledger_path()
+        try:
+            daily = DailyBudgetLedger(daily_path)
+            preparation_seconds = max(1, int(__import__("math").ceil(
+                __import__("time").monotonic() - preparation_started)))
+            preparation_charge = daily.charge(
+                f"preflight:{hashlib.sha256(manifest_raw).hexdigest()}",
+                preparation_seconds, category="preparation")
+            snapshot = daily.snapshot()
+            if int(snapshot["remaining_seconds"]) < 1260:
+                raise PairLaunchError("daily budget has no room for the 1200-second pair plus 60-second cleanup reserve")
+            value["daily_budget_preflight"] = {"ledger_path": str(daily_path),
+                "preparation_seconds": preparation_seconds,
+                "preparation_charge": preparation_charge, "snapshot": snapshot,
+                "pair_reservation_seconds": 1260, "cleanup_reserve_seconds": 60}
+        except DailyBudgetError as exc:
+            raise PairLaunchError(f"short-profile daily budget blocked preflight: {exc}") from exc
+        finally:
+            if "daily" in locals():
+                daily.close()
     output = Path(output_path)
     if output.exists() or output.is_symlink():
         raise PairLaunchError("pair preflight output must be new")
@@ -532,14 +581,15 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
     return value
 
 
-def run_admitted_pair(*, admission: dict[str, Any], claim_path: Path,
+def _run_admitted_pair_impl(*, admission: dict[str, Any], claim_path: Path,
                       manifest_path: Path, preflight_path: Path,
                       runtime_descriptor_path: Path, evaluator_descriptor_path: Path,
                       state_root: Path, work_root: Path, run_root: Path, archive_root: Path,
                       protected_roots: list[Path],
                       dispatch_arm: Callable[[dict[str, Any], str, Path, float, UsageLedger], dict[str, Any]],
                       scorer: Callable[[str, Mapping[str, bytes]], int | float],
-                      clock: Callable[[], float], max_seconds_per_arm: int = 3600,
+                      clock: Callable[[], float], max_seconds_per_arm: int | None = None,
+                      profile_id: str | None = None,
                       protected_receipts: Mapping[Path, str] | None = None) -> dict[str, Any]:
     """Consume a pair execution fence, dispatch serially, freeze both, then score.
 
@@ -550,9 +600,15 @@ def run_admitted_pair(*, admission: dict[str, Any], claim_path: Path,
     """
     from .runner import _atomic_json
 
-    if max_seconds_per_arm != 3600:
-        raise PairLaunchError("diagnostic pair budget is fixed at 3600 seconds per arm")
     manifest, manifest_raw = _read(Path(manifest_path))
+    frozen_profile = manifest.get("profile_id", admission_contract.PROFILE_3600)
+    selected_profile = profile_id or frozen_profile
+    expected_seconds = admission_contract.PROFILE_SECONDS.get(selected_profile)
+    if (expected_seconds is None or frozen_profile != selected_profile
+            or manifest.get("seconds_per_arm", 3600) != expected_seconds
+            or (max_seconds_per_arm is not None and max_seconds_per_arm != expected_seconds)):
+        raise PairLaunchError("runtime profile or per-arm deadline differs from the frozen pair manifest")
+    max_seconds_per_arm = expected_seconds
     _preflight, preflight_raw = _read(Path(preflight_path))
     _runtime, runtime_raw = _read(Path(runtime_descriptor_path))
     _evaluator, evaluator_raw = _read(Path(evaluator_descriptor_path))
@@ -571,6 +627,13 @@ def run_admitted_pair(*, admission: dict[str, Any], claim_path: Path,
                           *[Path(path) for path in approved_roots.get("old_supplemental", [])]]
     if [Path(path) for path in protected_roots] != expected_protected:
         raise PairLaunchError("historical protected roots differ from the approved parent binding")
+    if admission.get("schema") == "bananloop-autonomous-v01-carps-pair-claim-v2":
+        daily_path = Path(admission["daily_budget"]["ledger_path"])
+        if (not daily_path.is_absolute() or daily_path.is_symlink()
+                or any(daily_path.is_relative_to(path) or path.is_relative_to(daily_path)
+                           for path in [Path(state_root), Path(work_root), Path(run_root),
+                                        Path(archive_root), *expected_protected, Path(claim_path).parent])):
+            raise PairLaunchError("daily budget ledger must remain outside pair and protected roots")
     if (manifest.get("schema") != admission_contract.MANIFEST_SCHEMA
             or manifest.get("manifest_sha256") != admission_contract.canonical_sha(
                 {k: v for k, v in manifest.items() if k != "manifest_sha256"})
@@ -719,6 +782,100 @@ def run_admitted_pair(*, admission: dict[str, Any], claim_path: Path,
             "archive": str(archive), "scores": result}
 
 
+def run_admitted_pair(*, admission: dict[str, Any], claim_path: Path,
+                      manifest_path: Path, preflight_path: Path,
+                      runtime_descriptor_path: Path, evaluator_descriptor_path: Path,
+                      state_root: Path, work_root: Path, run_root: Path, archive_root: Path,
+                      protected_roots: list[Path],
+                      dispatch_arm: Callable[[dict[str, Any], str, Path, float, UsageLedger], dict[str, Any]],
+                      scorer: Callable[[str, Mapping[str, bytes]], int | float],
+                      clock: Callable[[], float], max_seconds_per_arm: int | None = None,
+                      profile_id: str | None = None,
+                      protected_receipts: Mapping[Path, str] | None = None) -> dict[str, Any]:
+    """Run the frozen profile and account short-profile stages durably."""
+    manifest, _ = _read(Path(manifest_path))
+    frozen_profile = manifest.get("profile_id", admission_contract.PROFILE_3600)
+    selected_profile = profile_id or frozen_profile
+    seconds_per_arm = admission_contract.PROFILE_SECONDS.get(selected_profile)
+    if (seconds_per_arm is None or selected_profile != frozen_profile
+            or manifest.get("seconds_per_arm", 3600) != seconds_per_arm
+            or (max_seconds_per_arm is not None and max_seconds_per_arm != seconds_per_arm)):
+        raise PairLaunchError("runtime profile or per-arm deadline differs from the frozen pair manifest")
+    if selected_profile != admission_contract.PROFILE_600:
+        return _run_admitted_pair_impl(admission=admission, claim_path=claim_path,
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            runtime_descriptor_path=runtime_descriptor_path, evaluator_descriptor_path=evaluator_descriptor_path,
+            state_root=state_root, work_root=work_root, run_root=run_root, archive_root=archive_root,
+            protected_roots=protected_roots, dispatch_arm=dispatch_arm, scorer=scorer, clock=clock,
+            max_seconds_per_arm=seconds_per_arm, profile_id=selected_profile,
+            protected_receipts=protected_receipts)
+
+    daily_info = admission.get("daily_budget")
+    receipt = daily_info.get("reservation") if isinstance(daily_info, dict) else None
+    if (admission.get("profile_id") != admission_contract.PROFILE_600
+            or not isinstance(daily_info, dict) or daily_info.get("profile_id") != selected_profile
+            or not isinstance(receipt, dict) or receipt.get("created") is not True):
+        raise PairLaunchError("600-second profile requires its one-use daily budget reservation")
+    daily_path = Path(str(daily_info.get("ledger_path", "")))
+    if not daily_path.is_absolute() or daily_path.is_symlink():
+        raise PairLaunchError("daily budget ledger path is missing or unsafe")
+    from .daily_budget import DailyBudgetError, DailyBudgetLedger
+    daily = DailyBudgetLedger(daily_path)
+    pair_id = str(daily_info["pair_id"])
+    try:
+        daily.verify_pair_reservation(pair_id, profile_id=selected_profile, cleanup_reserve_seconds=60)
+    except DailyBudgetError as exc:
+        daily.close()
+        raise PairLaunchError(f"short-profile daily budget reservation could not be verified: {exc}") from exc
+    started = __import__("time").monotonic()
+    arm_elapsed = 0.0
+    scoring_elapsed = 0.0
+
+    def budgeted_dispatch(task, system, root, deadline_epoch, usage):
+        nonlocal arm_elapsed
+        began = __import__("time").monotonic()
+        try:
+            return dispatch_arm(task, system, root, deadline_epoch, usage)
+        finally:
+            arm_elapsed += __import__("time").monotonic() - began
+
+    def budgeted_scorer(task_id, files):
+        nonlocal scoring_elapsed
+        if int(daily.snapshot()["remaining_seconds"]) < 300:
+            raise PairLaunchError("daily budget lacks the 300-second scoring-stage window")
+        began = __import__("time").monotonic()
+        try:
+            return scorer(task_id, files)
+        finally:
+            scoring_elapsed = __import__("time").monotonic() - began
+            seconds = max(1, int(__import__("math").ceil(scoring_elapsed)))
+            try:
+                daily.charge(f"{pair_id}:scoring", seconds, category="scoring")
+            except DailyBudgetError as exc:
+                raise PairLaunchError(f"daily budget blocked scoring accounting: {exc}") from exc
+
+    try:
+        result = _run_admitted_pair_impl(admission=admission, claim_path=claim_path,
+            manifest_path=manifest_path, preflight_path=preflight_path,
+            runtime_descriptor_path=runtime_descriptor_path, evaluator_descriptor_path=evaluator_descriptor_path,
+            state_root=state_root, work_root=work_root, run_root=run_root, archive_root=archive_root,
+            protected_roots=protected_roots, dispatch_arm=budgeted_dispatch, scorer=budgeted_scorer,
+            clock=clock, max_seconds_per_arm=seconds_per_arm, profile_id=selected_profile,
+            protected_receipts=protected_receipts)
+        return result
+    finally:
+        elapsed = __import__("time").monotonic() - started
+        cleanup_seconds = max(0, int(__import__("math").ceil(elapsed - arm_elapsed - scoring_elapsed)))
+        cleanup_overage = max(0, cleanup_seconds - 60)
+        try:
+            if cleanup_overage:
+                daily.charge(f"{pair_id}:cleanup-overage", cleanup_overage, category="cleanup")
+        except DailyBudgetError as exc:
+            raise PairLaunchError(f"daily budget blocked cleanup accounting: {exc}") from exc
+        finally:
+            daily.close()
+
+
 def build_real_carps_dispatcher(*, pair_manifest_path: Path, pair_preflight_path: Path,
                                 full_manifest_path: Path, candidate_checkout: Path,
                                 runtime_root: Path, full_state_root: Path, direct_work_root: Path,
@@ -752,8 +909,13 @@ def build_real_carps_dispatcher(*, pair_manifest_path: Path, pair_preflight_path
         raise PairLaunchError("Full single-arm manifest digest is invalid")
     full_matches = [entry for entry in full_manifest.get("tasks", [])
                     if entry.get("task", {}).get("task_id") == pair_manifest.get("task_id")]
+    pair_seconds = admission_contract.PROFILE_SECONDS.get(pair_manifest.get("profile_id",
+        admission_contract.PROFILE_3600))
     if (len(full_matches) != 1 or full_matches[0].get("task") != pair_manifest.get("task")
             or full_manifest.get("model") != model or full_manifest.get("reasoning") != reasoning
+            or pair_seconds is None or pair_manifest.get("seconds_per_arm") != pair_seconds
+            or full_matches[0].get("arms") != [{"system": "bananloop_full",
+                "deadline_seconds": pair_seconds, "usage_policy": "OBSERVE_ONLY"}]
             or full_manifest.get("candidate_source_sha") != pair_manifest.get("candidate_source_sha")):
         raise PairLaunchError("Full task/model/source differs from the admitted pair")
     runtime_descriptor_path = runtime / f"{pair_manifest['task_id']}.json"
@@ -936,6 +1098,8 @@ def _parser():
                  "evaluator-descriptor-output", "pair-manifest-output", "full-preflight-output",
                  "pair-preflight-output"):
         prepare.add_argument(f"--{name}", dest=name.replace("-", "_"), type=Path, required=True)
+    prepare.add_argument("--profile", choices=tuple(admission_contract.PROFILE_SECONDS),
+                         default=admission_contract.PROFILE_3600)
     prepare.add_argument("--python", dest="python_binary", required=True,
                          help="fresh venv Python inside the pinned candidate checkout")
     prepare.add_argument("--docker", default="docker")
@@ -943,6 +1107,7 @@ def _parser():
     preflight.add_argument("--manifest", type=Path, required=True)
     preflight.add_argument("--full-preflight", type=Path, required=True)
     preflight.add_argument("--runtime-descriptor", type=Path, required=True)
+    preflight.add_argument("--profile", choices=tuple(admission_contract.PROFILE_SECONDS))
     preflight.add_argument("--candidate-checkout", type=Path, required=True)
     preflight.add_argument("--python", dest="python_binary", required=True)
     preflight.add_argument("--output", type=Path, required=True)
@@ -969,6 +1134,7 @@ def _parser():
     run.add_argument("--python", dest="python_binary")
     run.add_argument("--model", default="gpt-6-luna")
     run.add_argument("--reasoning", default="medium")
+    run.add_argument("--profile", choices=tuple(admission_contract.PROFILE_SECONDS))
     run.add_argument("--offline-fake", action="store_true",
                      help="exercise the exact state machine with a deterministic non-dispatch provider")
     run.add_argument("--offline-test-ledger", type=Path,
@@ -983,6 +1149,7 @@ def main(argv: list[str] | None = None) -> int:
     """CLI used for production dispatch and for offline fake-provider integration tests."""
     import sys
 
+    main_started = time.monotonic()
     args = _parser().parse_args(argv)
     if args.command == "prepare":
         from . import single_full
@@ -997,7 +1164,7 @@ def main(argv: list[str] | None = None) -> int:
         manifest = create_pair_manifest(full_manifest_path=args.full_manifest,
             runtime_descriptor_path=args.runtime_descriptor,
             evaluator_descriptor_path=args.evaluator_descriptor_output,
-            output_path=args.pair_manifest_output)
+            output_path=args.pair_manifest_output, profile_id=args.profile)
         full_preflight = single_full.create_single_full_preflight(
             manifest_path=args.full_manifest, expected_manifest_sha256=full_manifest["manifest_sha256"],
             candidate_checkout=args.candidate_checkout, runtime_root=args.runtime_root,
@@ -1006,7 +1173,8 @@ def main(argv: list[str] | None = None) -> int:
         pair_preflight = create_pair_preflight(manifest_path=args.pair_manifest_output,
             full_preflight_path=args.full_preflight_output,
             candidate_checkout=args.candidate_checkout, python_binary=args.python_binary,
-            output_path=args.pair_preflight_output, runtime_descriptor_path=args.runtime_descriptor)
+            output_path=args.pair_preflight_output, runtime_descriptor_path=args.runtime_descriptor,
+            profile_id=args.profile)
         print(json.dumps({"status": pair_preflight["status"],
             "pair_manifest_sha256": manifest["manifest_sha256"],
             "evaluator_sha256": descriptor["evaluator_sha256"],
@@ -1020,7 +1188,8 @@ def main(argv: list[str] | None = None) -> int:
                                       candidate_checkout=args.candidate_checkout,
                                       python_binary=args.python_binary,
                                       output_path=args.output,
-                                      runtime_descriptor_path=args.runtime_descriptor)
+                                      runtime_descriptor_path=args.runtime_descriptor,
+                                      profile_id=args.profile)
         print(json.dumps(value, sort_keys=True))
         return 0
     if args.offline_fake:
@@ -1075,7 +1244,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.reconciliation or args.recovery_claim:
                 raise SystemExit("fresh campaign admission cannot bind legacy recovery claims")
             admitted = admission_contract.admit_fresh_pair(
-                **admission_inputs, resume_unstarted=args.resume_unstarted_admission)
+                **admission_inputs, resume_unstarted=args.resume_unstarted_admission,
+                preparation_seconds=max(1, int(time.monotonic() - main_started + 0.999999)))
             if args.resume_unstarted_admission:
                 receipt_path = args.grant.parent / "pair-launcher-fresh-no-dispatch-resume.json"
                 _write_once(receipt_path, _fresh_unstarted_resume_receipt(
@@ -1153,7 +1323,8 @@ def main(argv: list[str] | None = None) -> int:
         run_root=args.output_root, archive_root=args.archive_root,
         protected_roots=[Path(admitted["roots"]["parent"]),
                          *[Path(path) for path in admitted["roots"]["old_supplemental"]]],
-        dispatch_arm=dispatch, scorer=scorer, clock=__import__("time").time)
+        dispatch_arm=dispatch, scorer=scorer, clock=__import__("time").time,
+        profile_id=args.profile)
     print(json.dumps(outcome, sort_keys=True, default=str))
     return 0 if outcome["status"] == "ARCHIVED_AND_SCORED" else 2
 
