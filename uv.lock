@@ -20,6 +20,8 @@ name = "bananloop"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pydantic" },
     { name = "pyjwt", extra = ["crypto"] },
 ]
@@ -45,6 +47,7 @@ test = [
 requires-dist = [
     { name = "cryptography", marker = "extra == 'benchmark'", specifier = ">=42" },
     { name = "cryptography", marker = "extra == 'test'", specifier = ">=42" },
+    { name = "numpy", specifier = ">=1.26,<3" },
     { name = "numpy", marker = "extra == 'test'", specifier = ">=1.26,<3" },
     { name = "pydantic", specifier = ">=2.7" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },

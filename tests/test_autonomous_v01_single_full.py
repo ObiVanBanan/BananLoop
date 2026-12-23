@@ -356,12 +356,14 @@ def test_exploration_python_preflight_rejects_foreign_checkout_and_ignores_pytho
     (foreign_package / "cli.py").write_text("FOREIGN_CLI = True\n", encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(foreign / "src"))
     python_binary = str(checkout / ".venv" / "bin" / "python")
-    observed = {"pydantic": "test-version", "cli": str(foreign_package / "cli.py"),
+    observed = {"pydantic": "test-version", "numpy": "test-numpy-version",
+                "cli": str(foreign_package / "cli.py"),
                 "python_prefix": str(checkout / ".venv")}
 
     def run(_argv, **kwargs):
         assert "PYTHONPATH" not in kwargs["env"]
         assert "PYTHONHOME" not in kwargs["env"]
+        assert "import json, pathlib, sys, pydantic, numpy, bananloop.cli" in _argv[2]
         expected_cli = str((package / "cli.py").resolve())
         expected_prefix = str((checkout / ".venv").resolve())
         if observed["cli"] != expected_cli:
@@ -381,6 +383,7 @@ def test_exploration_python_preflight_rejects_foreign_checkout_and_ignores_pytho
 
     assert evidence["executable"] == python_binary
     assert evidence["pydantic"] == "test-version"
+    assert evidence["numpy"] == "test-numpy-version"
     assert evidence["cli"] == str((package / "cli.py").resolve())
     assert evidence["python_prefix"] == str((checkout / ".venv").resolve())
 

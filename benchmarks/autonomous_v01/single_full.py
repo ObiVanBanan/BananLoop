@@ -190,7 +190,10 @@ def _preflight_exploration_python(python_binary: str, candidate_checkout: Path) 
     if not isinstance(python_binary, str) or not python_binary.strip():
         raise SingleFullAdmissionError("Full exploration Python executable is missing")
     probe = (
-        "import json, pathlib, sys, pydantic, bananloop.cli; "
+        # CARPS public DEV scoring loads its pinned public panel with NumPy in
+        # the trusted host worker. Probe that dependency before any model arm
+        # can start; the benchmark environment must provide it at runtime.
+        "import json, pathlib, sys, pydantic, numpy, bananloop.cli; "
         "expected=(pathlib.Path.cwd()/'src/bananloop/cli.py').resolve(strict=True); "
         "observed=pathlib.Path(bananloop.cli.__file__).resolve(strict=True); "
         "assert observed == expected, f'CLI source is outside pinned checkout: {observed}'; "
@@ -198,7 +201,7 @@ def _preflight_exploration_python(python_binary: str, candidate_checkout: Path) 
         "observed_prefix=pathlib.Path(sys.prefix).resolve(strict=True); "
         "assert observed_prefix == expected_prefix, "
         "f'Python environment is outside pinned checkout: {observed_prefix}'; "
-        "print(json.dumps({'pydantic':pydantic.__version__,'cli':str(observed),"
+        "print(json.dumps({'pydantic':pydantic.__version__,'numpy':numpy.__version__,'cli':str(observed),"
         "'python_prefix':str(observed_prefix)}))"
     )
     try:
@@ -221,13 +224,15 @@ def _preflight_exploration_python(python_binary: str, candidate_checkout: Path) 
     if (result.returncode != 0 or not isinstance(evidence, dict)
             or evidence.get("cli") != str(expected_cli)
             or evidence.get("python_prefix") != str(expected_prefix)
-            or not isinstance(evidence.get("pydantic"), str) or not evidence["pydantic"]):
+            or not isinstance(evidence.get("pydantic"), str) or not evidence["pydantic"]
+            or not isinstance(evidence.get("numpy"), str) or not evidence["numpy"]):
         detail = (result.stderr or result.stdout or "interpreter returned no import evidence").strip()
         raise SingleFullAdmissionError(
             f"Full exploration Python preflight rejected interpreter before claim creation: {detail[:500]}"
         )
     return {"executable": python_binary, "pydantic": evidence["pydantic"],
-            "cli": evidence["cli"], "python_prefix": evidence["python_prefix"]}
+            "numpy": evidence["numpy"], "cli": evidence["cli"],
+            "python_prefix": evidence["python_prefix"]}
 
 
 def create_single_full_preflight(*, manifest_path: Path,
