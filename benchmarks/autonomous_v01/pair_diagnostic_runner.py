@@ -76,13 +76,21 @@ def _read_bound_image_layer_audit(runtime_descriptor_path: Path) -> dict[str, An
             comparison_raw = archive.read("public-image-comparison.json")
             build_raw = archive.read("public-image-build-evidence.json")
             comparison = json.loads(comparison_raw)
-            if (comparison.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
+            comparison_pinned_id = comparison.get("pinned_image", {}).get(
+                "docker_image_id" if comparison.get("schema") == "bananloop-public-image-rebuild-comparison-v2" else "id")
+            if (comparison.get("schema") not in {
+                        "bananloop-public-image-rebuild-comparison-v1",
+                        "bananloop-public-image-rebuild-comparison-v2"}
                     or comparison.get("build_evidence_sha256") != hashlib.sha256(build_raw).hexdigest()
-                    or comparison.get("pinned_image", {}).get("id") != admission_contract.IMAGE_ID):
+                    or comparison_pinned_id != admission_contract.IMAGE_ID):
                 raise ValueError
         from benchmarks.autoresearchexam.image_layer_audit import validate_audit
         validate_audit(audit, expected_image_id=admission_contract.IMAGE_ID,
                        expected_source_revision=comparison.get("source", {}).get("revision", ""))
+        if comparison.get("schema") == "bananloop-public-image-rebuild-comparison-v2":
+            from benchmarks.autoresearchexam.image_layer_audit import validate_comparison_evidence
+            validate_comparison_evidence(comparison, build_raw, audit,
+                                         expected_image_id=admission_contract.IMAGE_ID)
         summary = audit.get("summary", {})
         if (backend.get("public_dev_image_id") != admission_contract.IMAGE_ID
                 or backend.get("public_image_layer_audit_sha256") != hashlib.sha256(raw).hexdigest()

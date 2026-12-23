@@ -1,50 +1,49 @@
 {
   "build": {
-    "command": "docker buildx build --pull=false --platform linux/amd64 --load --tag bananloop-are-carps-public-dev-evidence:2026-11-13 --file Dockerfile .",
-    "dockerfile_sha256": "db4287837f939b925e9ded958953713889f16044efb71ddc853e86aa802f3714",
-    "dockerignore_sha256": "172c9772dd4171f99e71b3648c2da214e5e24c74d8b8166159cddfca1acb64bb",
-    "private_sidecar_excluded_by_source_dockerignore": true,
-    "public_app_file_count": 9,
-    "public_app_manifest_sha256": "01277effe2366ff7391856ed09c19ecee23647668842c8d434324e80f69f7351",
-    "requirements_sha256": "cf4d1dc9a101f290fca565d8a6fb4f3ca3f1ada0912c93a81bf37f3fcdf20973"
+    "apt_snapshot": "https://snapshot.debian.org/archive/debian/20260801T000000Z plus debian-security/20260801T000000Z",
+    "base_image": "public.ecr.aws/docker/library/python:3.13-slim-bookworm@sha256:01f42367a0a94ad4bc17111776fd66e3500c1d87c15bbd6055b7371d39c124fb",
+    "base_pull": "enabled (--pull)",
+    "build_cache": "disabled (--no-cache)",
+    "command": "docker buildx build --pull --no-cache --platform linux/amd64 --load --tag bananloop-are-carps-public-dev-evidence:2026-12-23-task_89702ac947a1-clean-v2 --file Dockerfile .",
+    "context": "pinned public source task environment directory",
+    "dockerignore_excludes": "are-grader-ctx",
+    "platform": "linux/amd64"
   },
-  "image": {
-    "architecture": "amd64",
-    "id": "sha256:1bb6c112e0e005fb8636dc374f2b762f3d79537b228073c4d2736bd09083bba8",
-    "os": "linux",
-    "reference": "bananloop-are-carps-public-dev-evidence:2026-11-13",
-    "rootfs_layers": [
+  "clean_image": {
+    "buildkit_console_manifest_digest": "sha256:3cfb483d71220b85874c664e6794e6fc72ce5a77c55f2a05482c7ca7856256c9",
+    "buildkit_console_manifest_list_digest": "sha256:a7ac0393deb25edcd7a96f2d6ed7f505ed140e2baf0dcb217f1f76c9f156b05e",
+    "buildkit_reported_media_types": "not_included_in_console_receipt",
+    "config_digest": "sha256:176333e61f85c924921d39e8e6e1a977ca8623b88cdc697468a4146d034c4247",
+    "created": "2026-12-23T12:17:26.25818845+05:00",
+    "docker_image_id": "sha256:a7ac0393deb25edcd7a96f2d6ed7f505ed140e2baf0dcb217f1f76c9f156b05e",
+    "docker_inspect_rootfs_layers_match": true,
+    "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+    },
+    "reference": "bananloop-are-carps-public-dev-evidence:2026-12-23-task_89702ac947a1-clean-v2",
+    "rootfs_diff_ids": [
       "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
       "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
       "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
       "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
-      "sha256:8acc8d01e834809156470336c0305a178916cad73b2628e3ae2567e08ba47914",
-      "sha256:45eedfeb995ae307df76a04281510eaeba48a46cb2ad9e314f728cd4982f98ac",
-      "sha256:df54d24bd4256bc52f231f21279522559804b91c0b566d7f17b56135416bf056",
-      "sha256:d728b9dc0ddb953be455cc2bed1657b89f701c6c8dcd1a6b19806ff1fbc50792",
-      "sha256:745abf70ee81b21c6f1d7ddd53906146ebccb05ecc954dea35cf809f957a96ae",
-      "sha256:9bf2b00f3ac8ed7a66b604bfdad67477bcdc883a5db456fbd99d4f9e16e67e4d",
-      "sha256:94f8d29f6d012f03d507362b7a912d6ecd8cbe83f313d9e5186105fd91e6b06e",
+      "sha256:4f507f4beea80f8712e807da7e7c5b479a5edc646e0f9c72c75a7f966ceb81b9",
+      "sha256:92845e94bb843e1008f8ea9843672b2985ab6cbd38cbdf578a04770f1bd7c375",
+      "sha256:017aae0bab7134aa421c6f7f7124dfd525cb0c7ed252008d2c448485046b240e",
+      "sha256:aa3123c19609cbeb705ef34e4a02a30de38b3cfd9b8bf4e28c7621500786b3fd",
+      "sha256:e2915ba001c0a1aa44bc8311fdf639401262f7fdda59db1fbb3ceeeeea038e1c",
+      "sha256:a92126ae834a2cb08f91b5e867ab851cea13be958efdb068202d1f5a5e4e2b77",
+      "sha256:765b33606d0b7b5dc4cd90877948ca9e749f1b7f692e0755f48caafef1dafb22",
       "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3"
-    ],
-    "user": "agent",
-    "working_dir": "/app"
+    ]
   },
-  "limits": "Local reproducible build and runtime contents check; not a cryptographic signature or audit of the remote official Validation service.",
-  "runtime_inspection": {
-    "command": "docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --entrypoint python3 <image> -c <list /app files and sha256>",
-    "exact_match_to_pinned_public_source_app": true,
-    "exit_code": 0,
-    "extra_files_under_app": [],
-    "missing_files_under_app": [],
-    "observed_app_file_count": 9,
-    "observed_app_manifest_sha256": "01277effe2366ff7391856ed09c19ecee23647668842c8d434324e80f69f7351"
-  },
-  "schema": "bananloop-are-carps-public-image-rebuild-evidence-v1",
+  "evidence_scope": "local public-source build inputs and image bytes; no publisher signature or registry manifest claim",
+  "schema": "bananloop-carps-clean-build-receipt-v2",
   "source": {
+    "dockerfile_sha256": "db4287837f939b925e9ded958953713889f16044efb71ddc853e86aa802f3714",
+    "dockerignore_sha256": "172c9772dd4171f99e71b3648c2da214e5e24c74d8b8166159cddfca1acb64bb",
+    "environment_path": "carps-star-discrepancy-subset-select/environment",
     "repository": "bespokelabsai/AutoResearchExam",
-    "revision": "23c0d92e11af1dea821f972b5f0a739060958002",
-    "task_id": "carps-star-discrepancy-subset-select",
-    "task_version": "1.1.0"
+    "revision": "23c0d92e11af1dea821f972b5f0a739060958002"
   }
 }

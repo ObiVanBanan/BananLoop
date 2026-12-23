@@ -123,8 +123,8 @@ def test_image_layer_audit_is_bound_and_transferred_from_fixture_before_prefligh
     comparison = json.loads(comparison_raw)
     backend = {"public_dev_image_id": admission_contract.IMAGE_ID,
                "public_image_layer_audit_sha256": hashlib.sha256(audit_raw).hexdigest(),
-               "public_image_layer_audit_status": "COMPLETE_WITH_REVIEWABLE_DIFFERENCES",
-               "public_image_layer_audit_review_required_count": 3}
+               "public_image_layer_audit_status": json.loads(audit_raw)["status"],
+               "public_image_layer_audit_review_required_count": json.loads(audit_raw)["summary"]["review_required_content_difference_count"]}
     bundle_stream = io.BytesIO()
     with zipfile.ZipFile(bundle_stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("are-public-carps-backend.json", json.dumps(backend).encode())
@@ -146,7 +146,7 @@ def test_image_layer_audit_is_bound_and_transferred_from_fixture_before_prefligh
 
     evidence = pair_diagnostic_runner._read_bound_image_layer_audit(runtime_path)
     assert evidence["authority"] == "operator_generated_local_layer_inventory_not_publisher_authenticated"
-    assert evidence["review_required_content_difference_count"] == 3
+    assert evidence["review_required_content_difference_count"] == 1
     assert evidence["audit_sha256"] == json.loads(audit_raw)["audit_sha256"]
 
 
@@ -289,6 +289,81 @@ def test_pair_preflight_stops_before_python_when_content_composition_is_unproven
             full_preflight_path=full_path, candidate_checkout=checkout,
             python_binary="/unused/python", output_path=output,
             runtime_descriptor_path=pair["paths"]["runtime"])
+    assert not output.exists()
+
+
+def test_offline_pair_preflight_blocks_real_aux_cache_padding_difference(prepared_pair, monkeypatch):
+    import base64
+    import gzip
+    import io
+    import zipfile
+    from datetime import datetime, timezone
+
+    from bananloop.evaluator_fixture import EvaluatorFixtureV1
+    from benchmarks.autonomous_v01 import single_full
+
+    pair = prepared_pair
+    evidence_root = Path(__file__).resolve().parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    audit_raw = (evidence_root / "carps-public-image-layer-content-audit.json").read_bytes()
+    comparison_raw = (evidence_root / "carps-public-image-comparison.json").read_bytes()
+    build_raw = (evidence_root / "carps-public-image-rebuild-evidence.json").read_bytes()
+    audit_value = json.loads(audit_raw)
+    compressed_audit = gzip.compress(audit_raw, compresslevel=9, mtime=0)
+    backend = {"public_dev_image_id": admission_contract.IMAGE_ID,
+        "public_image_layer_audit_sha256": hashlib.sha256(audit_raw).hexdigest(),
+        "public_image_layer_audit_status": audit_value["status"],
+        "public_image_layer_audit_review_required_count": audit_value["summary"]["review_required_content_difference_count"]}
+    bundle_stream = io.BytesIO()
+    with zipfile.ZipFile(bundle_stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("public-image-layer-content-audit.json.gz", compressed_audit)
+        archive.writestr("public-image-comparison.json", comparison_raw)
+        archive.writestr("public-image-build-evidence.json", build_raw)
+        archive.writestr("are-public-carps-backend.json", json.dumps(backend, sort_keys=True))
+    bundle = bundle_stream.getvalue()
+    encode = lambda raw: base64.b64encode(raw).decode("ascii")
+    fixture = EvaluatorFixtureV1.model_validate({
+        "schema_version": 1,
+        "evaluator_bundle_base64": encode(bundle),
+        "execution_backend_id": "bananloop-public-are-carps-v1",
+        "entrypoint": ["python3", "{evaluator}/carps_runner.py"],
+        "tiers": [
+            {"tier": "dev", "cases": [{"case_id": "public-dev", "repetition": 1,
+                                           "input_base64": encode(b"{}")} ]},
+            {"tier": "validation", "cases": [{"case_id": "public-validation", "repetition": 1,
+                                                  "input_base64": encode(b"{}")} ]},
+        ],
+    })
+    fixture_path = pair["tmp"] / "real-image-audit-fixture.json"
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    runtime = {"task_id": admission_contract.TASK_ID, "fixture_path": str(fixture_path),
+               "fixture_sha256": fixture.content_digest()}
+    runtime_path = pair["paths"]["runtime"]
+    runtime_path.write_text(json.dumps(runtime, sort_keys=True, separators=(",", ":")) + "\n")
+    manifest_path = pair["paths"]["manifest"]
+    manifest = json.loads(manifest_path.read_text())
+    manifest["runtime_descriptor_sha256"] = hashlib.sha256(runtime_path.read_bytes()).hexdigest()
+    manifest["evaluator_descriptor_sha256"] = hashlib.sha256(
+        pair["paths"]["evaluator"].read_bytes()).hexdigest()
+    manifest["full_single_manifest_sha256"] = "d" * 64
+    manifest["manifest_sha256"] = canonical_sha({key: value for key, value in manifest.items()
+                                                   if key != "manifest_sha256"})
+    manifest_path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+    full_path = pair["tmp"] / "full-preflight-real-audit.json"
+    full_path.write_text(json.dumps({"status": "READY_SINGLE_FULL_DEV", "blockers": [],
+        "manifest_sha256": manifest["full_single_manifest_sha256"], "task_id": manifest["task_id"],
+        "candidate_source_sha": admission_contract.SOURCE_SHA,
+        "generated_at": datetime.now(timezone.utc).isoformat()}))
+    checkout = pair["tmp"] / "checkout-real-audit"
+    checkout.mkdir()
+    monkeypatch.setattr(single_full, "_preflight_exploration_python",
+        lambda python, _checkout: {"executable": python, "pydantic": "offline-test",
+                                   "cli": str(checkout / "src/bananloop/cli.py"),
+                                   "python_prefix": str(checkout / ".venv")})
+    output = pair["tmp"] / "blocked-real-image-preflight.json"
+    with pytest.raises(PairLaunchError, match="1 layer content differences remain review-required"):
+        pair_diagnostic_runner.create_pair_preflight(manifest_path=manifest_path,
+            full_preflight_path=full_path, candidate_checkout=checkout, python_binary="/offline/python",
+            output_path=output, runtime_descriptor_path=runtime_path)
     assert not output.exists()
 
 

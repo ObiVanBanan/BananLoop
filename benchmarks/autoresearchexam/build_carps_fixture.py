@@ -144,14 +144,22 @@ def build_fixture(
         root=repo, limit=_IMAGE_LAYER_AUDIT_MAX_BYTES,
     )
     image_comparison_value = json.loads(image_comparison)
-    if (image_comparison_value.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
+    comparison_pinned_id = image_comparison_value.get("pinned_image", {}).get(
+        "docker_image_id" if image_comparison_value.get("schema") == "bananloop-public-image-rebuild-comparison-v2" else "id")
+    if (image_comparison_value.get("schema") not in {
+                "bananloop-public-image-rebuild-comparison-v1",
+                "bananloop-public-image-rebuild-comparison-v2"}
             or image_comparison_value.get("build_evidence_sha256") != _digest(image_build_evidence)
-            or image_comparison_value.get("pinned_image", {}).get("id") != public_dev_image_id):
+            or comparison_pinned_id != public_dev_image_id):
         raise ValueError("CARPS public image evidence does not bind the selected image pin")
     image_layer_audit = json.loads(image_layer_audit_raw)
     from .image_layer_audit import validate_audit
     validate_audit(image_layer_audit, expected_image_id=public_dev_image_id,
                    expected_source_revision=image_comparison_value["source"]["revision"])
+    from .image_layer_audit import validate_comparison_evidence
+    if image_comparison_value.get("schema") == "bananloop-public-image-rebuild-comparison-v2":
+        validate_comparison_evidence(image_comparison_value, image_build_evidence,
+                                     image_layer_audit, expected_image_id=public_dev_image_id)
     if image_layer_audit.get("summary", {}).get("unclassified_content_difference_count") != 0:
         raise ValueError("CARPS image layer audit has unclassified content differences")
     compressed_image_layer_audit = gzip.compress(image_layer_audit_raw, compresslevel=9, mtime=0)

@@ -242,14 +242,22 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                     raise ValueError
                 image_layer_audit = json.loads(image_layer_audit_raw)
                 image_comparison_value = json.loads(image_comparison)
-                if (image_comparison_value.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
+                comparison_pinned_id = image_comparison_value.get("pinned_image", {}).get(
+                    "docker_image_id" if image_comparison_value.get("schema") == "bananloop-public-image-rebuild-comparison-v2" else "id")
+                if (image_comparison_value.get("schema") not in {
+                            "bananloop-public-image-rebuild-comparison-v1",
+                            "bananloop-public-image-rebuild-comparison-v2"}
                         or image_comparison_value.get("build_evidence_sha256")
                         != hashlib.sha256(image_build_evidence).hexdigest()
-                        or image_comparison_value.get("pinned_image", {}).get("id") != self.dev_image_id):
+                        or comparison_pinned_id != self.dev_image_id):
                     raise ValueError
                 from .image_layer_audit import validate_audit
                 validate_audit(image_layer_audit, expected_image_id=self.dev_image_id,
                     expected_source_revision=image_comparison_value.get("source", {}).get("revision", ""))
+                if image_comparison_value.get("schema") == "bananloop-public-image-rebuild-comparison-v2":
+                    from benchmarks.autoresearchexam.image_layer_audit import validate_comparison_evidence
+                    validate_comparison_evidence(image_comparison_value, image_build_evidence,
+                        image_layer_audit, expected_image_id=self.dev_image_id)
                 if (manifest.get("public_image_layer_audit_sha256") != hashlib.sha256(image_layer_audit_raw).hexdigest()
                         or manifest.get("public_image_layer_audit_status") != image_layer_audit.get("status")
                         or manifest.get("public_image_layer_audit_review_required_count")
