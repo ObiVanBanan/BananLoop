@@ -189,6 +189,44 @@ def test_manifest_freezes_exact_curated_tasks_and_randomizes_only_arm_order():
     assert "reserved_calls" not in manifest
 
 
+def test_short_profile_is_explicit_and_batches_whole_pairs():
+    from benchmarks.autonomous_v01.runner import BL043_SHORT_PROFILE_ID, manifest_profile
+    from benchmarks.autonomous_v01.series_authorization import _valid_ready_preflight, _validate_manifest
+    from datetime import datetime, timezone
+
+    catalogue = json.loads(CATALOGUE.read_text(encoding="utf-8"))
+    manifest = build_manifest(
+        catalogue=catalogue, seed=91, model="pinned-model", reasoning="high",
+        codex_version="0.169.0", full_feature_flags={"mode": "Full"},
+        execution_profile_id=BL043_SHORT_PROFILE_ID,
+    )
+    manifest.update(kind="ARE_PREPARATION_ONLY", launch_authorized=False)
+    manifest["manifest_sha256"] = canonical_sha(
+        {key: value for key, value in manifest.items() if key != "manifest_sha256"}
+    )
+    _validate_manifest(manifest)
+    assert manifest_profile(manifest) == (BL043_SHORT_PROFILE_ID, 600)
+    assert manifest["dispatch_plan"]["batch_count"] == 12
+    assert all(len(batch["arm_ids"]) == 2 for batch in manifest["dispatch_plan"]["batches"])
+    assert all(batch["arm_ids"][0].split("--")[0] == batch["arm_ids"][1].split("--")[0]
+               for batch in manifest["dispatch_plan"]["batches"])
+    ready = {"schema": "bananloop-autonomous-v01-preflight-v1",
+             "status": "READY_NON_RPDI_DIAGNOSTIC", "blockers": [],
+             "manifest_sha256": manifest["manifest_sha256"],
+             "candidate_source_sha": "0" * 40, "eligible_task_ids": sorted(TASK_IDS),
+             "planned_distinct_tasks": 12, "arms": 24, "arm_deadline_seconds": 600,
+             "execution_profile_id": BL043_SHORT_PROFILE_ID,
+             "call_limit_policy": "OBSERVE_ONLY", "generated_at": "2026-12-23T00:00:00Z"}
+    assert _valid_ready_preflight(ready, manifest_sha=manifest["manifest_sha256"],
+                                  source_sha="0" * 40, now=datetime(2026, 12, 23, tzinfo=timezone.utc),
+                                  execution_profile_id=BL043_SHORT_PROFILE_ID)
+    ready["execution_profile_id"] = "ARE-12x2-3600s-v1"
+    assert not _valid_ready_preflight(ready, manifest_sha=manifest["manifest_sha256"],
+                                      source_sha="0" * 40,
+                                      now=datetime(2026, 12, 23, tzinfo=timezone.utc),
+                                      execution_profile_id=BL043_SHORT_PROFILE_ID)
+
+
 def test_manifest_rejects_missing_or_duplicate_catalogue_entries():
     catalogue = json.loads(CATALOGUE.read_text(encoding="utf-8"))
     with pytest.raises(ValueError, match="content digest"):

@@ -21,7 +21,10 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from benchmarks.autonomous_v01.runner import ARM_SECONDS, EXPECTED_TASK_COUNT, TASK_IDS, canonical_sha
+from benchmarks.autonomous_v01.runner import (
+    ARM_SECONDS, BL043_SHORT_PROFILE_ID, EXPECTED_TASK_COUNT, TASK_IDS,
+    canonical_sha, manifest_profile,
+)
 from benchmarks.v02_full.evidence import (
     EvidenceError, SignedEvidence, canonical_bytes, load_trust_policy,
 )
@@ -230,7 +233,7 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
         command.extend(("--batch-index", str(batch_index)))
     if trust_policy_path is not None:
         command.extend(["--trust-policy", str(trust_policy_path)])
-    return {
+    result = {
         "schema": "bananloop-autonomous-v01-production-launch-v1",
         "command": command,
         "working_directory": trusted_runner["checkout"],
@@ -264,7 +267,7 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
         "reasoning": manifest.get("reasoning"),
         "arm_count": EXPECTED_TASK_COUNT * 2,
         "task_ids": sorted(TASK_IDS),
-        "seconds_per_arm": ARM_SECONDS,
+        "seconds_per_arm": manifest_profile(manifest)[1],
         "usage_policy": "OBSERVE_ONLY",
         "paid_api": False,
         "estimated_spend": "UNKNOWN",
@@ -273,6 +276,9 @@ def build_launch_configuration(*, manifest_path: Path, preflight_path: Path,
         "judge_policy": "after_all_24_arms_terminal_and_frozen",
         "scope": SERIES_SCOPE,
     }
+    if manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID:
+        result["execution_profile_id"] = BL043_SHORT_PROFILE_ID
+    return result
 
 
 def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
@@ -306,6 +312,7 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
     preflight_ready = preflight_bound and _valid_ready_preflight(
         preflight, manifest_sha=manifest["manifest_sha256"],
         source_sha=manifest["candidate_source_sha"], now=datetime.now(timezone.utc),
+        execution_profile_id=manifest_profile(manifest)[0],
     )
     if expiry <= datetime.now(timezone.utc):
         raise SeriesAdmissionError("authorization request expiry must be in the future")
@@ -342,7 +349,7 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
         "launch_configuration_sha256": canonical_sha(configuration),
         "execution_policy": {
             "arm_count": EXPECTED_TASK_COUNT * 2,
-            "seconds_per_arm": ARM_SECONDS,
+            "seconds_per_arm": manifest_profile(manifest)[1],
             "usage_policy": "OBSERVE_ONLY",
             "paid_api": False,
             "estimated_spend": "UNKNOWN",
@@ -355,6 +362,8 @@ def build_authorization_request(*, manifest_path: Path, preflight_path: Path,
         "expires_at": expiry.isoformat().replace("+00:00", "Z"),
         "notice": "Approval is valid only for this exact manifest, preflight, source, command and policy.",
     }
+    if manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID:
+        request["execution_policy"]["execution_profile_id"] = BL043_SHORT_PROFILE_ID
     if ready:
         payload = authorization_signing_payload(request)
         request["receipt_payload"] = payload
@@ -405,7 +414,8 @@ def create_local_owner_confirmation(*, manifest_path: Path, preflight_path: Path
     preflight = _read_object(Path(preflight_path), "preflight")
     _validate_manifest(manifest)
     if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
-                                  source_sha=manifest["candidate_source_sha"], now=current):
+                                  source_sha=manifest["candidate_source_sha"], now=current,
+                                  execution_profile_id=manifest_profile(manifest)[0]):
         raise SeriesAdmissionError("preflight is not READY, fresh, and bound to manifest/source")
     head = subprocess.run(["git", "-C", str(candidate_checkout), "rev-parse", "--verify", "HEAD"],
                           check=True, capture_output=True, text=True).stdout.strip()
@@ -513,7 +523,7 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
             or record.get("candidate_source_sha") != manifest.get("candidate_source_sha")
             or record.get("model") != "gpt-6-luna"
             or record.get("model") != manifest.get("model")
-            or record.get("seconds_per_arm") != ARM_SECONDS
+            or record.get("seconds_per_arm") != manifest_profile(manifest)[1]
             or record.get("usage_policy") != "OBSERVE_ONLY"
             or record.get("estimated_spend") != "UNKNOWN"
             or record.get("provider_enforced_spend_cap") != "NONE_CONFIRMED"
@@ -522,8 +532,9 @@ def validate_chat_authorization_record(record: dict[str, Any], *, manifest: dict
             or record.get("scoring_barrier") != "all_24_terminal_and_globally_frozen"):
         raise SeriesAdmissionError("chat grant is malformed or exceeds its recorded scope")
     plan = manifest.get("dispatch_plan")
-    if not isinstance(plan, dict) or not isinstance(plan.get("batches"), list) or len(plan["batches"]) != 8:
-        raise SeriesAdmissionError("chat grant requires the frozen eight-batch manifest")
+    batch_count = manifest.get("dispatch_plan", {}).get("batch_count")
+    if not isinstance(plan, dict) or not isinstance(plan.get("batches"), list) or len(plan["batches"]) != batch_count:
+        raise SeriesAdmissionError("chat grant requires the frozen batch manifest")
     approved_indices = record.get("approved_batch_indices")
     only_authorized_indices = record.get("only_authorized_batch_indices")
     if (not isinstance(approved_indices, list)
@@ -590,7 +601,8 @@ def create_chat_owner_confirmation(*, manifest_path: Path, preflight_path: Path,
                                                batch_index=batch_index)
     _validate_manifest(manifest)
     if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
-                                  source_sha=manifest["candidate_source_sha"], now=current):
+                                  source_sha=manifest["candidate_source_sha"], now=current,
+                                  execution_profile_id=manifest_profile(manifest)[0]):
         raise SeriesAdmissionError("preflight is not READY, fresh, and bound to manifest/source")
     head = subprocess.run(["git", "-C", str(candidate_checkout), "rev-parse", "--verify", "HEAD"],
                           check=True, capture_output=True, text=True).stdout.strip()
@@ -696,6 +708,7 @@ def verify_local_owner_confirmation(*, receipt: dict[str, Any], manifest_path: P
     _validate_manifest(manifest)
     if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
                                   source_sha=manifest["candidate_source_sha"], now=current,
+                                  execution_profile_id=manifest_profile(manifest)[0],
                                   require_fresh=not after_admission):
         raise SeriesAdmissionError("preflight is not READY, fresh, and bound to manifest/source")
     head = subprocess.run(["git", "-C", str(candidate_checkout), "rev-parse", "--verify", "HEAD"],
@@ -871,7 +884,11 @@ def _timestamp(value: str, label: str) -> datetime:
 
 def _valid_ready_preflight(preflight: dict[str, Any], *, manifest_sha: str,
                            source_sha: str, now: datetime,
+                           execution_profile_id: str = "ARE-12x2-3600s-v1",
                            require_fresh: bool = True) -> bool:
+    profile_id = preflight.get("execution_profile_id", "ARE-12x2-3600s-v1")
+    seconds = {"ARE-12x2-3600s-v1": ARM_SECONDS,
+               BL043_SHORT_PROFILE_ID: 600}.get(profile_id)
     if (preflight.get("schema") != "bananloop-autonomous-v01-preflight-v1"
             or preflight.get("status") != "READY_NON_RPDI_DIAGNOSTIC"
             or preflight.get("blockers") != []
@@ -880,7 +897,9 @@ def _valid_ready_preflight(preflight: dict[str, Any], *, manifest_sha: str,
             or preflight.get("eligible_task_ids") != sorted(TASK_IDS)
             or preflight.get("planned_distinct_tasks") != EXPECTED_TASK_COUNT
             or preflight.get("arms") != EXPECTED_TASK_COUNT * 2
-            or preflight.get("arm_deadline_seconds") != ARM_SECONDS
+            or profile_id != execution_profile_id
+            or preflight.get("arm_deadline_seconds") != seconds
+            or seconds is None
             or preflight.get("call_limit_policy") != "OBSERVE_ONLY"):
         return False
     if not require_fresh:
@@ -895,11 +914,14 @@ def _valid_ready_preflight(preflight: dict[str, Any], *, manifest_sha: str,
 
 def _validate_manifest(manifest: dict[str, Any]) -> None:
     digest = canonical_sha({k: v for k, v in manifest.items() if k != "manifest_sha256"})
+    try:
+        profile_id, seconds = manifest_profile(manifest)
+    except ValueError as exc:
+        raise SeriesAdmissionError(str(exc)) from exc
     if (manifest.get("schema") != "bananloop-autonomous-v01-experiment-manifest-v1"
             or manifest.get("kind") != "ARE_PREPARATION_ONLY"
             or manifest.get("launch_authorized") is not False
             or manifest.get("manifest_sha256") != digest
-            or manifest.get("seconds_per_arm") != ARM_SECONDS
             or manifest.get("call_limit_policy") != "OBSERVE_ONLY"
             or manifest.get("judge_policy") != "after_all_24_arms_terminal_and_frozen"):
         raise SeriesAdmissionError("manifest is not a valid frozen ARE preparation manifest")
@@ -918,10 +940,10 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
         if (not isinstance(pair_arms, list) or len(pair_arms) != 2
                 or {item.get("system") for item in pair_arms if isinstance(item, dict)}
                 != {"codex_direct", "bananloop_full"}
-                or any(item.get("deadline_seconds") != ARM_SECONDS
+                or any(item.get("deadline_seconds") != seconds
                        or item.get("usage_policy") != "OBSERVE_ONLY"
                        for item in pair_arms if isinstance(item, dict))):
-            raise SeriesAdmissionError(f"{task_id}: pair must contain both fixed 3600-second arms")
+            raise SeriesAdmissionError(f"{task_id}: pair deadlines differ from the pinned {profile_id} profile")
         arms.extend(f"{task_id}--{item['system']}" for item in pair_arms)
     if set(ids) != set(TASK_IDS) or len(set(ids)) != EXPECTED_TASK_COUNT or len(arms) != 24:
         raise SeriesAdmissionError("manifest task set or arm count differs from the curated 12x2 protocol")
@@ -931,10 +953,11 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
                    for pair in entries for arm in pair["arms"]]
         batches = [item.get("arm_ids") for item in plan.get("batches", [])
                    if isinstance(item, dict)] if isinstance(plan, dict) else []
-        expected_batches = [ordered[index:index + 3] for index in range(0, 24, 3)]
+        batch_size = 2 if profile_id == BL043_SHORT_PROFILE_ID else 3
+        expected_batches = [ordered[index:index + batch_size] for index in range(0, 24, batch_size)]
         if (not isinstance(plan, dict)
                 or plan.get("schema") != "bananloop-autonomous-v01-24-arm-batch-plan-v1"
-                or plan.get("batch_size") != 3 or plan.get("batch_count") != 8
+                or plan.get("batch_size") != batch_size or plan.get("batch_count") != len(expected_batches)
                 or plan.get("ordered_arm_ids") != ordered or batches != expected_batches
                 or plan.get("unlaunched_status") != "NOT_LAUNCHED"
                 or plan.get("scoring_barrier") != "after_all_24_terminal_results_and_global_freeze"):
@@ -943,21 +966,24 @@ def _validate_manifest(manifest: dict[str, Any]) -> None:
 
 def batch_execution_policy(manifest: dict[str, Any], batch_index: int | None) -> dict[str, Any]:
     """Return the immutable authorization scope for the whole run or one 3-arm batch."""
-    base = {"seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
+    profile_id, seconds = manifest_profile(manifest)
+    base = {"seconds_per_arm": seconds, "usage_policy": "OBSERVE_ONLY",
             "paid_api": False, "estimated_spend": "UNKNOWN",
             "provider_enforced_spend_cap": "NONE_CONFIRMED", "provider_fallback": False,
             "hard_call_or_iteration_cap": False,
             "scoring": "after_all_24_arms_terminal_and_frozen",
             "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED"}
+    if profile_id == BL043_SHORT_PROFILE_ID:
+        base["execution_profile_id"] = profile_id
     if batch_index is None:
         return {**base, "arm_count": 24}
     plan = manifest.get("dispatch_plan")
     if (isinstance(batch_index, bool) or not isinstance(batch_index, int)
-            or not isinstance(plan, dict) or not 1 <= batch_index <= 8):
-        raise SeriesAdmissionError("batch authorization requires a valid manifest batch index 1..8")
+            or not isinstance(plan, dict) or not 1 <= batch_index <= plan.get("batch_count", 0)):
+        raise SeriesAdmissionError("batch authorization requires a valid manifest batch index")
     _validate_manifest(manifest)
     return {**base, "arm_count": 3, "scope": "SERIES_BATCH",
-            "batch_index": batch_index, "batch_count": 8,
+            "batch_index": batch_index, "batch_count": plan["batch_count"],
             "arm_ids": plan["batches"][batch_index - 1]["arm_ids"]}
 
 
@@ -988,7 +1014,8 @@ def _validate_batch_resume_roots(*, manifest: dict[str, Any], batch_index: int,
         raise SeriesAdmissionError("later batch series state does not match the manifest")
     plan = manifest["dispatch_plan"]["ordered_arm_ids"]
     selected = set(manifest["dispatch_plan"]["batches"][batch_index - 1]["arm_ids"])
-    prior = set(plan[:(batch_index - 1) * 3])
+    batch_size = manifest["dispatch_plan"]["batch_size"]
+    prior = set(plan[:(batch_index - 1) * batch_size])
     for arm_id in plan:
         entry = state["arms"].get(arm_id)
         if not isinstance(entry, dict):
@@ -1076,6 +1103,7 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
         raise SeriesAdmissionError("candidate source is absent, differs from manifest, or checkout is dirty")
     if not _valid_ready_preflight(preflight, manifest_sha=manifest["manifest_sha256"],
                                   source_sha=source_sha, now=now or datetime.now(timezone.utc),
+                                  execution_profile_id=manifest_profile(manifest)[0],
                                   require_fresh=not _after_admission):
         raise SeriesAdmissionError("preflight is not READY or is not bound to this manifest/source")
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -1103,13 +1131,15 @@ def verify_owner_authorization(*, manifest_path: Path, preflight_path: Path,
     if expiry <= current:
         raise SeriesAdmissionError("owner authorization request has expired")
     expected_policy = {
-        "arm_count": 24, "seconds_per_arm": ARM_SECONDS, "usage_policy": "OBSERVE_ONLY",
+        "arm_count": 24, "seconds_per_arm": manifest_profile(manifest)[1], "usage_policy": "OBSERVE_ONLY",
         "paid_api": False, "estimated_spend": "UNKNOWN",
         "provider_enforced_spend_cap": "NONE_CONFIRMED",
         "provider_fallback": False, "hard_call_or_iteration_cap": False,
         "scoring": "after_all_24_arms_terminal_and_frozen",
         "rpdi14_authorization": "NOT_GRANTED_OR_IMPLIED",
     }
+    if manifest_profile(manifest)[0] == BL043_SHORT_PROFILE_ID:
+        expected_policy["execution_profile_id"] = BL043_SHORT_PROFILE_ID
     if request.get("execution_policy") != expected_policy:
         raise SeriesAdmissionError("authorization request execution policy differs from protocol")
     request_binding = authorization_signing_payload(request)

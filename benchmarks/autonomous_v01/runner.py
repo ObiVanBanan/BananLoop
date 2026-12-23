@@ -141,6 +141,10 @@ def _is_regular_single_link_file(metadata: os.stat_result) -> bool:
     return stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1
 HARBOR_BINARY = Path("/home/sonik/bananloop-benchmark-env/harbor-venv/bin/harbor")
 EXPECTED_TASK_COUNT = 12
+LEGACY_SERIES_PROFILE_ID = "ARE-12x2-3600s-v1"
+BL043_SHORT_PROFILE_ID = "BL-043-12x2-600s-v1"
+SERIES_PROFILE_SECONDS = {LEGACY_SERIES_PROFILE_ID: ARM_SECONDS,
+                          BL043_SHORT_PROFILE_ID: 600}
 TASK_IDS = (
     "budgeted-imputation-mcar50", "carps-star-discrepancy-subset-select",
     "cpu-decoder-graph-executor", "cpu-llm-decode-throughput",
@@ -155,6 +159,17 @@ TASK_IDS = (
 def canonical_sha(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"),
                                 ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+
+
+def manifest_profile(manifest: dict[str, Any]) -> tuple[str, int]:
+    """Resolve explicit short profile or preserve legacy unpinned manifests."""
+    profile_id = manifest.get("execution_profile_id", LEGACY_SERIES_PROFILE_ID)
+    seconds = SERIES_PROFILE_SECONDS.get(profile_id) if isinstance(profile_id, str) else None
+    if seconds is None:
+        raise ValueError("unsupported series execution profile")
+    if manifest.get("seconds_per_arm") != seconds:
+        raise ValueError("manifest execution profile and arm deadline disagree")
+    return profile_id, seconds
 
 
 def host_capacity_report() -> dict[str, Any]:
@@ -570,7 +585,8 @@ def _implementation_gates() -> dict[str, bool]:
 
 def build_manifest(*, catalogue: dict[str, Any], seed: int,
                    model: str, reasoning: str, codex_version: str,
-                   full_feature_flags: dict[str, Any]) -> dict[str, Any]:
+                   full_feature_flags: dict[str, Any],
+                   execution_profile_id: str = LEGACY_SERIES_PROFILE_ID) -> dict[str, Any]:
     """Freeze the owner-curated 12 tasks and reproducibly randomize arm order."""
     validate_catalogue(catalogue)
     access_declaration = validate_source_access_declaration()
@@ -582,6 +598,9 @@ def build_manifest(*, catalogue: dict[str, Any], seed: int,
         raise ValueError("selection seed must be an integer")
     if not model or not reasoning or not codex_version or not full_feature_flags:
         raise ValueError("model, reasoning, Codex version, and Full flags are required")
+    seconds = SERIES_PROFILE_SECONDS.get(execution_profile_id)
+    if seconds is None:
+        raise ValueError("unsupported series execution profile")
     rng = random.Random(seed)
     tasks = []
     for index, task_id in enumerate(TASK_IDS, start=1):
@@ -594,14 +613,16 @@ def build_manifest(*, catalogue: dict[str, Any], seed: int,
         rng.shuffle(arms)
         tasks.append({"pair_id": f"are-{index:02d}", "task": dict(task),
                       "arm_order": arms,
-                      "arms": [{"system": system, "deadline_seconds": ARM_SECONDS,
+                      "arms": [{"system": system, "deadline_seconds": seconds,
                                 "usage_policy": "OBSERVE_ONLY"}
                                for system in arms]})
     ordered_arm_ids = [
         f"{pair['task']['task_id']}--{arm['system']}"
         for pair in tasks for arm in pair["arms"]
     ]
-    batch_size = 3
+    # Short series admission reserves complete pairs. Legacy manifests retain
+    # their existing 3-arm partition and hash semantics.
+    batch_size = 2 if execution_profile_id == BL043_SHORT_PROFILE_ID else 3
     batches = [ordered_arm_ids[offset:offset + batch_size]
                for offset in range(0, len(ordered_arm_ids), batch_size)]
     manifest = {
@@ -614,7 +635,7 @@ def build_manifest(*, catalogue: dict[str, Any], seed: int,
         "reasoning": reasoning,
         "codex_version": codex_version,
         "full_feature_flags": full_feature_flags,
-        "seconds_per_arm": ARM_SECONDS,
+        "seconds_per_arm": seconds,
         "call_limit_policy": "OBSERVE_ONLY",
         "judge_policy": "after_all_24_arms_terminal_and_frozen",
         "integrity_note": (
@@ -638,6 +659,8 @@ def build_manifest(*, catalogue: dict[str, Any], seed: int,
         },
         "board_games": "separate_secondary_experiment_requires_separate_approval_and_budget",
     }
+    if execution_profile_id != LEGACY_SERIES_PROFILE_ID:
+        manifest["execution_profile_id"] = execution_profile_id
     manifest["manifest_sha256"] = canonical_sha(
         {key: value for key, value in manifest.items() if key != "manifest_sha256"}
     )
@@ -649,9 +672,13 @@ def offline_preflight(*, catalogue_path: Path = CATALOGUE,
                       codex_version: str | None = None,
                       harbor_version: str | None = None,
                       image_inspector: Callable[[str], str | None] | None = None,
-                      runtime_root: Path | None = None) -> dict[str, Any]:
+                      runtime_root: Path | None = None,
+                      execution_profile_id: str = LEGACY_SERIES_PROFILE_ID) -> dict[str, Any]:
     """Check frozen task inputs and local runtime pins without running any agent."""
     catalogue = read_json(catalogue_path)
+    deadline_seconds = SERIES_PROFILE_SECONDS.get(execution_profile_id)
+    if deadline_seconds is None:
+        raise ValueError("unsupported series execution profile")
     try:
         validate_catalogue(catalogue)
     except ValueError as exc:
@@ -662,7 +689,8 @@ def offline_preflight(*, catalogue_path: Path = CATALOGUE,
             "catalogue_file_sha256": hashlib.sha256(catalogue_path.read_bytes()).hexdigest(),
             "planned_distinct_tasks": EXPECTED_TASK_COUNT,
             "arms": EXPECTED_TASK_COUNT * 2,
-            "arm_deadline_seconds": ARM_SECONDS,
+            "arm_deadline_seconds": deadline_seconds,
+            "execution_profile_id": execution_profile_id,
             "capacity": host_capacity_report(),
             "call_limit_policy": "OBSERVE_ONLY",
             "blockers": [f"PREP_BLOCKED_CATALOGUE_INTEGRITY: {exc}"],
@@ -727,7 +755,8 @@ def offline_preflight(*, catalogue_path: Path = CATALOGUE,
         "eligible_task_ids": sorted(ids),
         "planned_distinct_tasks": EXPECTED_TASK_COUNT,
         "arms": EXPECTED_TASK_COUNT * 2,
-        "arm_deadline_seconds": ARM_SECONDS,
+        "arm_deadline_seconds": deadline_seconds,
+        "execution_profile_id": execution_profile_id,
         "capacity": host_capacity_report(),
         "implementation_gates": implementation_gates,
         "call_limit_policy": "OBSERVE_ONLY",
@@ -2744,7 +2773,8 @@ class BananLoopFullBackend:
 
 def _prepare_series_manifest(*, catalogue: dict[str, Any], seed: int, model: str,
                              reasoning: str, codex_version: str,
-                             candidate_source_sha: str | None) -> dict[str, Any]:
+                             candidate_source_sha: str | None,
+                             execution_profile_id: str = LEGACY_SERIES_PROFILE_ID) -> dict[str, Any]:
     """Freeze the proposed arms without running or authorizing any backend."""
     from bananloop.contracts import FeatureFlagsV2
 
@@ -2753,6 +2783,7 @@ def _prepare_series_manifest(*, catalogue: dict[str, Any], seed: int, model: str
     manifest = build_manifest(
         catalogue=catalogue, seed=seed, model=model, reasoning=reasoning,
         codex_version=codex_version, full_feature_flags=FeatureFlagsV2().model_dump(mode="json"),
+        execution_profile_id=execution_profile_id,
     )
     manifest.pop("manifest_sha256")
     manifest.update(
@@ -2787,6 +2818,9 @@ def main() -> int:
     parser.add_argument("--model", help="model pin for prepare")
     parser.add_argument("--reasoning", help="reasoning pin for prepare")
     parser.add_argument("--candidate-source-sha", help="proposed exact candidate checkout for prepare")
+    parser.add_argument("--execution-profile", choices=tuple(SERIES_PROFILE_SECONDS),
+                        default=LEGACY_SERIES_PROFILE_ID,
+                        help="immutable series duration profile; default preserves legacy 3600s")
     parser.add_argument("--candidate-checkout", type=Path)
     parser.add_argument("--trusted-runner-checkout", type=Path,
                         help="separate checkout containing the trusted series runner")
@@ -2889,6 +2923,7 @@ def main() -> int:
                 catalogue=read_json(args.catalogue), seed=args.seed, model=args.model,
                 reasoning=args.reasoning, codex_version=args.codex_version,
                 candidate_source_sha=args.candidate_source_sha,
+                execution_profile_id=args.execution_profile,
             )
             _atomic_json(args.out, manifest, replace=False)
         except (OSError, ValueError) as exc:
@@ -2936,7 +2971,8 @@ def main() -> int:
                                codex_version=codex_version,
                                harbor_version=harbor_version,
                                image_inspector=lambda image: inspect_docker_image(image, args.docker_binary),
-                               runtime_root=args.runtime_root)
+                               runtime_root=args.runtime_root,
+                               execution_profile_id=args.execution_profile)
     encoded = json.dumps(report, sort_keys=True, indent=2) + "\n"
     if args.out:
         if args.out.is_symlink() or (args.out.exists() and not args.out.is_file()):
