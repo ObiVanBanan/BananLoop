@@ -440,6 +440,7 @@ def _resume_short_profile_scoring_locked(*, manifest_path: Path, result_root: Pa
         DailyBudgetError, DailyBudgetLedger, resolve_daily_ledger_path,
     )
 
+    stage_start = clock()
     manifest_path = Path(manifest_path)
     result_root, archive_root = Path(result_root), Path(archive_root)
     manifest = _read_manifest(manifest_path)
@@ -621,6 +622,12 @@ def _resume_short_profile_scoring_locked(*, manifest_path: Path, result_root: Pa
                 cached[system] = target_result
                 if not _archive_matches_freeze(archive_root, frozen_files):
                     raise SeriesAdmissionError("scorer mutated globally frozen arm artifacts")
+                if target_result["status"] == "SCORED":
+                    ledger.settle_completed_score(
+                        manifest_sha256=manifest["manifest_sha256"], task_id=task_id,
+                        system=system, elapsed_seconds=max(1, math.ceil(clock() - stage_start)),
+                    )
+                stage_start = clock()
             if all(system in cached for system in ("codex_direct", "bananloop_full")):
                 pair_score = {"task_id": task_id, "manifest_sha256": manifest["manifest_sha256"],
                               "arms": {system: cached[system]

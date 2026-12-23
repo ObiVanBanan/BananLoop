@@ -65,7 +65,10 @@ Short-profile manifests carry a separate profile ID and digest.
 ## Resume post-freeze scoring
 
 After the final batch writes `global-freeze.json`, scoring runs only when each
-individual arm score can first reserve 3900 seconds. A budget shortfall returns
+individual arm score can first reserve 3900 seconds. Once a successful score
+has been saved and the frozen files rechecked, the ledger charges elapsed
+time rounded up to whole seconds and retains the one-use key. A failed or
+interrupted score keeps its full reservation. A budget shortfall returns
 `SCORING_PAUSED_BUDGET`; the archive contains durable per-arm score state and
 the global freeze, so run this command on the next day without running an arm
 batch again:

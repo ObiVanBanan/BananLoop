@@ -6,6 +6,7 @@ All timestamps are UTC epochs; budget days are derived in Asia/Yekaterinburg.
 """
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 import os
@@ -251,6 +252,14 @@ class DailyBudgetLedger:
             ).fetchone()
             category = "score_arm_reservation"
             if existing:
+                if existing[2] == "score_completed":
+                    used = self._db.execute(
+                        "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
+                    ).fetchone()[0]
+                    self._db.execute("COMMIT")
+                    return {"day": day, "used_seconds": used,
+                            "remaining_seconds": DAILY_LIMIT_SECONDS-used,
+                            "limit_seconds": DAILY_LIMIT_SECONDS, "created": False}
                 if existing[1:] != (seconds, category):
                     raise DailyBudgetError("score reservation ID was already used with different parameters")
                 used = int(self._db.execute(
@@ -276,6 +285,32 @@ class DailyBudgetLedger:
             return {"day": day, "used_seconds": used,
                     "remaining_seconds": DAILY_LIMIT_SECONDS-used,
                     "limit_seconds": DAILY_LIMIT_SECONDS, "created": True}
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+
+    def settle_completed_score(self, *, manifest_sha256: str, task_id: str, system: str,
+                               elapsed_seconds: int) -> None:
+        """Settle only after the terminal score is durable. Keep its one-use key."""
+        if type(elapsed_seconds) is not int or elapsed_seconds < 1:
+            raise ValueError("elapsed score time must be positive whole seconds")
+        key = f"score:{manifest_sha256}:{task_id}:{system}"
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            now, day = self._now()
+            row = self._db.execute(
+                "SELECT day, seconds, category, created_epoch FROM charges WHERE charge_id=?", (key,)
+            ).fetchone()
+            if not row or row[2] != "score_arm_reservation" or row[0] != day:
+                raise DailyBudgetError("missing, expired or settled score reservation")
+            charged = max(elapsed_seconds, math.ceil(now - row[3]))
+            if charged > row[1]:
+                raise DailyBudgetError("scoring exceeded its reserved window")
+            self._db.execute(
+                "UPDATE charges SET seconds=?, category='score_completed' WHERE charge_id=?",
+                (charged, key),
+            )
+            self._db.execute("COMMIT")
         except BaseException:
             self._db.execute("ROLLBACK")
             raise

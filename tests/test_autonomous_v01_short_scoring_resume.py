@@ -181,3 +181,31 @@ def test_unknown_prepaid_score_is_not_replayed_but_later_arms_resume(tmp_path):
     )
     assert repeated["status"] == "ARCHIVED_WITH_SCORING_UNKNOWN"
     assert len(called) == 24
+
+
+def test_fast_scores_share_one_day_and_remain_consumed(tmp_path):
+    path, results, archive, manifest = _prepare_frozen_short_series(tmp_path)
+    ledger_path = tmp_path / "daily.sqlite3"
+    now = [datetime(2026, 12, 23, 9, tzinfo=ZoneInfo("Asia/Yekaterinburg")).timestamp()]
+    calls = []
+
+    def fast_score(task_id, files):
+        calls.append(task_id)
+        now[0] += 30
+        return 1.0
+
+    outcome = resume_short_profile_scoring(
+        manifest_path=path, result_root=results, archive_root=archive,
+        scorer=fast_score, clock=lambda: now[0], ledger_path=ledger_path,
+    )
+    assert outcome["status"] == "ARCHIVED_AND_SCORED"
+    assert len(calls) == 24
+    ledger = DailyBudgetLedger(ledger_path, clock=lambda: now[0])
+    try:
+        assert ledger.snapshot()["used_seconds"] == 720
+        assert not ledger.reserve_score(
+            manifest_sha256=manifest["manifest_sha256"], task_id=calls[0],
+            system="codex_direct", profile_id=manifest["execution_profile_id"],
+        )["created"]
+    finally:
+        ledger.close()
