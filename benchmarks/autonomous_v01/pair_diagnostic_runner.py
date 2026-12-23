@@ -11,11 +11,15 @@ offline fake-provider integration tests.
 from __future__ import annotations
 
 import hashlib
+import base64
+import gzip
+import io
 import json
 import os
 import re
 import shutil
 import tempfile
+import zipfile
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,48 +39,69 @@ SECRET = re.compile(rb"(?:sk-[A-Za-z0-9]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|"
                      rb"(?i:OPENAI_API_KEY|AZURE_OPENAI_API_KEY|ANTHROPIC_API_KEY)\s*[:=]\s*\S+|"
                      rb"(?i:authorization\s*:\s*bearer\s+)\S+)")
 
-# The CARPS image publisher identity must be established from an independent
-# source before this is populated.  A policy copied from the runtime
-# descriptor would let the operator choose their own trusted signer.
-CARPS_IMAGE_PROVENANCE_POLICY: dict[str, str] | None = None
-
-
 class PairLaunchError(ValueError):
     """The admitted pair cannot safely be launched or scored."""
 
 
-def _verify_publisher_image_provenance(*, image_ref: str,
-                                       policy: Mapping[str, str] | None,
-                                       run: Callable[..., Any] | None = None) -> dict[str, Any]:
-    """Verify publisher provenance for an exact digest with pinned cosign identity.
+def _read_bound_image_layer_audit(runtime_descriptor_path: Path) -> dict[str, Any]:
+    """Read the complete operator content audit from the fixture bound to runtime.
 
-    The policy is deliberately supplied by trusted code, never by the image or
-    runtime descriptor.  The output is retained so the preflight is auditable.
+    This verifies scope and byte transport only; the audit is not publisher
+    authentication and the durable Full verifier remains the decision-maker.
     """
-    if not isinstance(policy, Mapping):
-        raise PairLaunchError("publisher image provenance trust policy is not configured")
-    digest_match = re.fullmatch(r"([^@\s]+)@(sha256:[0-9a-f]{64})", image_ref)
-    identity, issuer = policy.get("certificate_identity"), policy.get("oidc_issuer")
-    if (digest_match is None or not isinstance(identity, str) or not identity
-            or not isinstance(issuer, str) or not issuer):
-        raise PairLaunchError("publisher image provenance policy or exact digest is invalid")
-    command = ["cosign", "verify-attestation", "--type", "slsaprovenance",
-               "--certificate-identity", identity, "--certificate-oidc-issuer", issuer,
-               "--output", "json", image_ref]
-    if run is None:
-        run = __import__("subprocess").run
     try:
-        result = run(command, check=False, capture_output=True, text=True, timeout=60)
-    except (OSError, TimeoutError) as exc:
-        raise PairLaunchError("publisher image provenance verification unavailable") from exc
-    if getattr(result, "returncode", 1) != 0:
-        raise PairLaunchError("publisher image provenance verification failed")
-    output = getattr(result, "stdout", None)
-    if not isinstance(output, str) or not output.strip():
-        raise PairLaunchError("publisher image provenance verifier returned no evidence")
-    return {"status": "PUBLISHER_VERIFIED", "image_ref": image_ref,
-            "certificate_identity": identity, "oidc_issuer": issuer,
-            "verifier": "cosign verify-attestation", "verified_output": output}
+        runtime, _runtime_raw = _read(Path(runtime_descriptor_path))
+        fixture_path = Path(str(runtime.get("fixture_path", "")))
+        fixture_raw = _read(fixture_path)[1]
+        from bananloop.evaluator_fixture import EvaluatorFixtureV1
+        fixture = EvaluatorFixtureV1.model_validate_json(fixture_raw)
+        if fixture.content_digest() != runtime.get("fixture_sha256"):
+            raise ValueError
+        bundle = base64.b64decode(fixture.evaluator_bundle_base64, validate=True)
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            if archive.testzip() is not None:
+                raise ValueError
+            names = archive.namelist()
+            if len(names) != len(set(names)) or "public-image-layer-content-audit.json.gz" not in names:
+                raise ValueError
+            compressed = archive.read("public-image-layer-content-audit.json.gz")
+            if len(compressed) > 5_000_000:
+                raise ValueError
+            raw = gzip.decompress(compressed)
+            if len(raw) > 32_000_000:
+                raise ValueError
+            audit = json.loads(raw)
+            backend = json.loads(archive.read("are-public-carps-backend.json"))
+            comparison_raw = archive.read("public-image-comparison.json")
+            build_raw = archive.read("public-image-build-evidence.json")
+            comparison = json.loads(comparison_raw)
+            if (comparison.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
+                    or comparison.get("build_evidence_sha256") != hashlib.sha256(build_raw).hexdigest()
+                    or comparison.get("pinned_image", {}).get("id") != admission_contract.IMAGE_ID):
+                raise ValueError
+        from benchmarks.autoresearchexam.image_layer_audit import validate_audit
+        validate_audit(audit, expected_image_id=admission_contract.IMAGE_ID,
+                       expected_source_revision=comparison.get("source", {}).get("revision", ""))
+        summary = audit.get("summary", {})
+        if (backend.get("public_dev_image_id") != admission_contract.IMAGE_ID
+                or backend.get("public_image_layer_audit_sha256") != hashlib.sha256(raw).hexdigest()
+                or backend.get("public_image_layer_audit_status") != audit.get("status")
+                or backend.get("public_image_layer_audit_review_required_count")
+                != audit.get("summary", {}).get("review_required_content_difference_count")
+                or not isinstance(summary.get("unclassified_content_difference_count"), int)
+                or not isinstance(summary.get("review_required_content_difference_count"), int)):
+            raise ValueError
+    except Exception as exc:
+        raise PairLaunchError("CARPS local image layer audit is missing, incomplete, or bound to another pin") from exc
+    return {"status": "COMPLETE_WITH_REVIEWABLE_DIFFERENCES",
+            "authority": audit["authority"], "audit_sha256": audit["audit_sha256"],
+            "image_id": admission_contract.IMAGE_ID,
+            "layer_count": summary.get("pinned_layer_count"),
+            "hidden_entry_count": summary.get("hidden_entry_count"),
+            "whiteout_count": summary.get("whiteout_count"),
+            "unclassified_content_difference_count": summary.get("unclassified_content_difference_count"),
+            "review_required_content_difference_count": summary.get("review_required_content_difference_count"),
+            "reviewer_decision": "NOT_MADE_BY_PAIR_PREFLIGHT"}
 
 
 def _read(path: Path) -> tuple[dict[str, Any], bytes]:
@@ -439,7 +464,8 @@ def create_evaluator_descriptor(*, runtime_descriptor_path: Path,
 
 def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
                           candidate_checkout: Path, python_binary: str,
-                          output_path: Path, now: datetime | None = None) -> dict[str, Any]:
+                          output_path: Path, runtime_descriptor_path: Path,
+                          now: datetime | None = None) -> dict[str, Any]:
     """Bind fresh Full and pinned-Python preflights to the exact pair manifest."""
     manifest, manifest_raw = _read(Path(manifest_path))
     full_preflight, full_preflight_raw = _read(Path(full_preflight_path))
@@ -462,13 +488,18 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
     if (Path(candidate_checkout).is_symlink() or not Path(candidate_checkout).is_dir()
             or manifest.get("candidate_source_sha") != admission_contract.SOURCE_SHA):
         raise PairLaunchError("pair Python preflight requires the pinned candidate checkout")
-    # This gate runs before admission and therefore before Direct.  In
-    # particular, local image IDs, rebuild comparisons and JSON booleans are
-    # not substitutes for a signature verified against an independently
-    # pinned publisher identity and issuer.
-    image_provenance = _verify_publisher_image_provenance(
-        image_ref=f"{admission_contract.IMAGE}@{admission_contract.IMAGE_ID}",
-        policy=CARPS_IMAGE_PROVENANCE_POLICY)
+    # This gate checks a complete local content inventory and exact bundle
+    # binding, not publisher authentication. It stops while any content-level
+    # difference still needs review. The contract does not supply a publisher
+    # identity/trust policy or a registry manifest digest for cosign.
+    image_content_audit = _read_bound_image_layer_audit(Path(runtime_descriptor_path))
+    if image_content_audit["review_required_content_difference_count"]:
+        raise PairLaunchError(
+            "CARPS image composition not proven: "
+            f"{image_content_audit['review_required_content_difference_count']} layer content differences "
+            "remain review-required; Docker image ID is not a registry manifest digest")
+    if image_content_audit["unclassified_content_difference_count"]:
+        raise PairLaunchError("CARPS image composition not proven: unclassified layer content differences remain")
     from . import single_full
     try:
         python_evidence = single_full._preflight_exploration_python(
@@ -489,7 +520,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
         "runtime_descriptor_sha256": manifest["runtime_descriptor_sha256"],
         "evaluator_descriptor_sha256": manifest["evaluator_descriptor_sha256"],
         "full_preflight_sha256": hashlib.sha256(full_preflight_raw).hexdigest(),
-        "publisher_image_provenance": image_provenance,
+        "image_layer_content_audit": image_content_audit,
         "exploration_python_preflight": exploration_python,
         "generated_at": current.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
         "live_models_started": False, "evaluator_started": False}
@@ -911,6 +942,7 @@ def _parser():
     preflight = commands.add_parser("preflight", help="bind a fresh Full preflight to the exact pair manifest")
     preflight.add_argument("--manifest", type=Path, required=True)
     preflight.add_argument("--full-preflight", type=Path, required=True)
+    preflight.add_argument("--runtime-descriptor", type=Path, required=True)
     preflight.add_argument("--candidate-checkout", type=Path, required=True)
     preflight.add_argument("--python", dest="python_binary", required=True)
     preflight.add_argument("--output", type=Path, required=True)
@@ -974,7 +1006,7 @@ def main(argv: list[str] | None = None) -> int:
         pair_preflight = create_pair_preflight(manifest_path=args.pair_manifest_output,
             full_preflight_path=args.full_preflight_output,
             candidate_checkout=args.candidate_checkout, python_binary=args.python_binary,
-            output_path=args.pair_preflight_output)
+            output_path=args.pair_preflight_output, runtime_descriptor_path=args.runtime_descriptor)
         print(json.dumps({"status": pair_preflight["status"],
             "pair_manifest_sha256": manifest["manifest_sha256"],
             "evaluator_sha256": descriptor["evaluator_sha256"],
@@ -987,7 +1019,8 @@ def main(argv: list[str] | None = None) -> int:
                                       full_preflight_path=args.full_preflight,
                                       candidate_checkout=args.candidate_checkout,
                                       python_binary=args.python_binary,
-                                      output_path=args.output)
+                                      output_path=args.output,
+                                      runtime_descriptor_path=args.runtime_descriptor)
         print(json.dumps(value, sort_keys=True))
         return 0
     if args.offline_fake:

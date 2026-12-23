@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -60,6 +61,7 @@ _PUBLIC_TASK_FILES = {
 }
 _MAX_BUNDLE_BYTES = 25 * 1024 * 1024
 _MAX_FILE_BYTES = 8 * 1024 * 1024
+_IMAGE_LAYER_AUDIT_MAX_BYTES = 32_000_000
 _IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _IMAGE_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254}$")
 
@@ -137,11 +139,24 @@ def build_fixture(
         image_evidence_root / "carps-public-image-rebuild-evidence.json",
         root=repo, limit=128_000,
     )
+    image_layer_audit_raw = _read_public_file(
+        image_evidence_root / "carps-public-image-layer-content-audit.json",
+        root=repo, limit=_IMAGE_LAYER_AUDIT_MAX_BYTES,
+    )
     image_comparison_value = json.loads(image_comparison)
     if (image_comparison_value.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
             or image_comparison_value.get("build_evidence_sha256") != _digest(image_build_evidence)
             or image_comparison_value.get("pinned_image", {}).get("id") != public_dev_image_id):
         raise ValueError("CARPS public image evidence does not bind the selected image pin")
+    image_layer_audit = json.loads(image_layer_audit_raw)
+    from .image_layer_audit import validate_audit
+    validate_audit(image_layer_audit, expected_image_id=public_dev_image_id,
+                   expected_source_revision=image_comparison_value["source"]["revision"])
+    if image_layer_audit.get("summary", {}).get("unclassified_content_difference_count") != 0:
+        raise ValueError("CARPS image layer audit has unclassified content differences")
+    compressed_image_layer_audit = gzip.compress(image_layer_audit_raw, compresslevel=9, mtime=0)
+    if len(compressed_image_layer_audit) > 5_000_000:
+        raise ValueError("CARPS image layer audit exceeds the compressed evidence bound")
     task_toml = task_files["task.toml"]
     instruction = task_files["task-instruction.md"]
     readme = task_files["task-README.md"]
@@ -221,6 +236,10 @@ def build_fixture(
         "public_dev_image_id": public_dev_image_id,
         "public_image_comparison_sha256": _digest(image_comparison),
         "public_image_build_evidence_sha256": _digest(image_build_evidence),
+        "public_image_layer_audit_sha256": _digest(image_layer_audit_raw),
+        "public_image_layer_audit_status": image_layer_audit["status"],
+        "public_image_layer_audit_review_required_count": image_layer_audit["summary"][
+            "review_required_content_difference_count"],
         "public_dev_example_count": 8,
         "per_select_time_budget_seconds": 10,
         "per_select_process_wall_cap_seconds": 15,
@@ -243,6 +262,7 @@ def build_fixture(
         "public-mcp-contract.json": contract_raw,
         "public-image-comparison.json": image_comparison,
         "public-image-build-evidence.json": image_build_evidence,
+        "public-image-layer-content-audit.json.gz": compressed_image_layer_audit,
         "task.toml": task_toml,
         "task-instruction.md": instruction,
         "task-README.md": readme,

@@ -1,8 +1,12 @@
 import hashlib
+import base64
+import gzip
+import io
 import json
 import os
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -42,6 +46,44 @@ def test_direct_completion_with_host_evaluator_grade_can_continue():
                                  "failure_count": 0, "cleanup_status": "CLEAN"}}
 
     assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
+
+
+def test_image_layer_audit_is_bound_and_transferred_from_fixture_before_preflight(tmp_path):
+    from bananloop.evaluator_fixture import EvaluatorFixtureV1
+
+    root = Path(__file__).resolve().parents[1]
+    evidence_root = root / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    audit_raw = (evidence_root / "carps-public-image-layer-content-audit.json").read_bytes()
+    comparison_raw = (evidence_root / "carps-public-image-comparison.json").read_bytes()
+    build_raw = (evidence_root / "carps-public-image-rebuild-evidence.json").read_bytes()
+    comparison = json.loads(comparison_raw)
+    backend = {"public_dev_image_id": admission_contract.IMAGE_ID,
+               "public_image_layer_audit_sha256": hashlib.sha256(audit_raw).hexdigest(),
+               "public_image_layer_audit_status": "COMPLETE_WITH_REVIEWABLE_DIFFERENCES",
+               "public_image_layer_audit_review_required_count": 3}
+    bundle_stream = io.BytesIO()
+    with zipfile.ZipFile(bundle_stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("are-public-carps-backend.json", json.dumps(backend).encode())
+        archive.writestr("public-image-comparison.json", comparison_raw)
+        archive.writestr("public-image-build-evidence.json", build_raw)
+        archive.writestr("public-image-layer-content-audit.json.gz", gzip.compress(audit_raw, mtime=0))
+    fixture = EvaluatorFixtureV1.model_validate({
+        "evaluator_bundle_base64": base64.b64encode(bundle_stream.getvalue()).decode(),
+        "entrypoint": ["python3", "{evaluator}/carps_runner.py"],
+        "execution_backend_id": "are-carps-public-dev-v1",
+        "tiers": [{"tier": "dev", "cases": [{"case_id": "test", "repetition": 1,
+            "input_base64": base64.b64encode(b"{}").decode()}]}],
+    })
+    fixture_path = tmp_path / "fixture.json"
+    fixture_path.write_bytes(fixture.canonical_bytes())
+    runtime_path = tmp_path / "runtime.json"
+    runtime_path.write_text(json.dumps({"fixture_path": str(fixture_path),
+        "fixture_sha256": fixture.content_digest()}))
+
+    evidence = pair_diagnostic_runner._read_bound_image_layer_audit(runtime_path)
+    assert evidence["authority"] == "operator_generated_local_layer_inventory_not_publisher_authenticated"
+    assert evidence["review_required_content_difference_count"] == 3
+    assert evidence["audit_sha256"] == json.loads(audit_raw)["audit_sha256"]
 
 
 @pytest.mark.parametrize("status", [
@@ -88,12 +130,12 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
     from benchmarks.autonomous_v01 import single_full
 
     pair = prepared_pair
-    monkeypatch.setattr(pair_diagnostic_runner, "CARPS_IMAGE_PROVENANCE_POLICY",
-                        {"certificate_identity": "publisher@example.invalid",
-                         "oidc_issuer": "https://issuer.example.invalid"})
-    monkeypatch.setattr(pair_diagnostic_runner, "_verify_publisher_image_provenance",
-                        lambda **_kwargs: {"status": "PUBLISHER_VERIFIED",
-                                           "image_ref": f"{admission_contract.IMAGE}@{admission_contract.IMAGE_ID}"})
+    audit_evidence = {"status": "COMPLETE_WITH_REVIEWABLE_DIFFERENCES",
+                      "authority": "operator_generated_local_layer_inventory_not_publisher_authenticated",
+                      "review_required_content_difference_count": 0,
+                      "unclassified_content_difference_count": 0}
+    monkeypatch.setattr(pair_diagnostic_runner, "_read_bound_image_layer_audit",
+                        lambda _path: audit_evidence)
     manifest_path = pair["paths"]["manifest"]
     manifest = json.loads(manifest_path.read_text())
     manifest["full_single_manifest_sha256"] = "d" * 64
@@ -128,7 +170,8 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
     output = pair["tmp"] / "ready-pair-preflight.json"
     result = pair_diagnostic_runner.create_pair_preflight(
         manifest_path=manifest_path, full_preflight_path=full_preflight_path,
-        candidate_checkout=checkout, python_binary=binary, output_path=output)
+        candidate_checkout=checkout, python_binary=binary, output_path=output,
+        runtime_descriptor_path=pair["paths"]["runtime"])
 
     assert calls == [(binary, checkout)]
     assert result["exploration_python_preflight"] == {
@@ -136,8 +179,8 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
         "python_prefix": pinned_prefix, "pydantic_version": "test-version",
         "pinned_cli_path": pinned_cli,
     }
-    assert result["publisher_image_provenance"]["status"] == "PUBLISHER_VERIFIED"
-    assert json.loads(output.read_text())["publisher_image_provenance"] == result["publisher_image_provenance"]
+    assert result["image_layer_content_audit"] == audit_evidence
+    assert json.loads(output.read_text())["image_layer_content_audit"] == audit_evidence
     assert output.is_file()
 
     output = pair["tmp"] / "blocked-pair-preflight.json"
@@ -147,11 +190,12 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
     with pytest.raises(PairLaunchError, match="Python preflight blocked pair"):
         pair_diagnostic_runner.create_pair_preflight(
             manifest_path=manifest_path, full_preflight_path=full_preflight_path,
-            candidate_checkout=checkout, python_binary=binary, output_path=output)
+            candidate_checkout=checkout, python_binary=binary, output_path=output,
+            runtime_descriptor_path=pair["paths"]["runtime"])
     assert not output.exists()
 
 
-def test_pair_preflight_stops_before_direct_when_publisher_policy_is_missing(prepared_pair, monkeypatch):
+def test_pair_preflight_stops_before_python_when_content_composition_is_unproven(prepared_pair, monkeypatch):
     from datetime import datetime, timezone
     from benchmarks.autonomous_v01 import single_full
 
@@ -170,55 +214,18 @@ def test_pair_preflight_stops_before_direct_when_publisher_policy_is_missing(pre
         "generated_at": datetime.now(timezone.utc).isoformat()}))
     checkout = pair["tmp"] / "checkout"
     checkout.mkdir()
-    output = pair["tmp"] / "no-provenance.json"
-    monkeypatch.setattr(pair_diagnostic_runner, "CARPS_IMAGE_PROVENANCE_POLICY", None)
+    output = pair["tmp"] / "unproven-composition.json"
+    monkeypatch.setattr(pair_diagnostic_runner, "_read_bound_image_layer_audit",
+                        lambda _path: {"review_required_content_difference_count": 3,
+                                       "unclassified_content_difference_count": 0})
     monkeypatch.setattr(single_full, "_preflight_exploration_python",
-                        lambda *_args: pytest.fail("Python/Direct gate must not run after missing provenance"))
-    with pytest.raises(PairLaunchError, match="trust policy is not configured"):
+                        lambda *_args: pytest.fail("Python/Direct gate must not run before image composition is proven"))
+    with pytest.raises(PairLaunchError, match="3 layer content differences remain review-required"):
         pair_diagnostic_runner.create_pair_preflight(manifest_path=manifest_path,
             full_preflight_path=full_path, candidate_checkout=checkout,
-            python_binary="/unused/python", output_path=output)
+            python_binary="/unused/python", output_path=output,
+            runtime_descriptor_path=pair["paths"]["runtime"])
     assert not output.exists()
-
-
-def test_cosign_image_provenance_verification_is_digest_and_identity_bound():
-    calls = []
-
-    class Result:
-        returncode = 0
-        stdout = '[{"verified":true}]'
-
-    def run(command, **kwargs):
-        calls.append((command, kwargs))
-        return Result()
-
-    digest = f"{admission_contract.IMAGE}@{admission_contract.IMAGE_ID}"
-    evidence = pair_diagnostic_runner._verify_publisher_image_provenance(
-        image_ref=digest,
-        policy={"certificate_identity": "publisher@example.invalid",
-                "oidc_issuer": "https://issuer.example.invalid"}, run=run)
-    assert evidence["status"] == "PUBLISHER_VERIFIED"
-    assert evidence["image_ref"] == digest
-    assert calls[0][0][-1] == digest
-    assert "--certificate-identity" in calls[0][0]
-    assert "--certificate-oidc-issuer" in calls[0][0]
-    assert calls[0][1]["timeout"] == 60
-
-
-@pytest.mark.parametrize("image_ref,policy,returncode,stdout", [
-    ("mutable:latest", {"certificate_identity": "p", "oidc_issuer": "i"}, 0, "proof"),
-    (f"repo@{admission_contract.IMAGE_ID}", {"certificate_identity": "p", "oidc_issuer": "i"}, 1, ""),
-    (f"repo@{admission_contract.IMAGE_ID}", {"certificate_identity": "p", "oidc_issuer": "i"}, 0, ""),
-    (f"repo@{admission_contract.IMAGE_ID}", None, 0, "proof"),
-])
-def test_cosign_image_provenance_rejects_mutable_wrong_or_untrusted_evidence(image_ref, policy, returncode, stdout):
-    class Result:
-        pass
-    result = Result()
-    result.returncode, result.stdout = returncode, stdout
-    with pytest.raises(PairLaunchError):
-        pair_diagnostic_runner._verify_publisher_image_provenance(
-            image_ref=image_ref, policy=policy, run=lambda *_args, **_kwargs: result)
 
 
 @pytest.mark.parametrize("status", sorted(pair_diagnostic_runner.NONTERMINAL))

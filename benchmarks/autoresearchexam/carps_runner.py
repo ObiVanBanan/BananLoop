@@ -9,6 +9,7 @@ diagnostics because their numeric scales differ.
 from __future__ import annotations
 
 import hashlib
+import gzip
 import io
 import json
 import math
@@ -67,6 +68,7 @@ _BACKEND_FILES = (
     "examples-manifest.json",
     "public-image-comparison.json",
     "public-image-build-evidence.json",
+    "public-image-layer-content-audit.json.gz",
     *(f"examples/{name}" for name in EXAMPLE_CLOUD_SHA256),
 )
 _RUNTIME_SOURCES = {
@@ -221,7 +223,9 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                 names = archive.namelist()
                 if len(names) != len(set(names)) or set(names) != set(_BACKEND_FILES):
                     raise ValueError
-                if any(archive.getinfo(name).file_size > 2_000_000 for name in names):
+                if any(archive.getinfo(name).file_size > (
+                        5_000_000 if name == "public-image-layer-content-audit.json.gz" else 2_000_000
+                ) for name in names):
                     raise ValueError
                 manifest = json.loads(archive.read("are-public-carps-backend.json"))
                 task_toml = archive.read("task.toml")
@@ -230,11 +234,26 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                 examples_manifest = archive.read("examples-manifest.json")
                 image_comparison = archive.read("public-image-comparison.json")
                 image_build_evidence = archive.read("public-image-build-evidence.json")
+                image_layer_audit_bytes = archive.read("public-image-layer-content-audit.json.gz")
+                if len(image_layer_audit_bytes) > 5_000_000:
+                    raise ValueError
+                image_layer_audit_raw = gzip.decompress(image_layer_audit_bytes)
+                if len(image_layer_audit_raw) > 32_000_000:
+                    raise ValueError
+                image_layer_audit = json.loads(image_layer_audit_raw)
                 image_comparison_value = json.loads(image_comparison)
                 if (image_comparison_value.get("schema") != "bananloop-public-image-rebuild-comparison-v1"
                         or image_comparison_value.get("build_evidence_sha256")
                         != hashlib.sha256(image_build_evidence).hexdigest()
                         or image_comparison_value.get("pinned_image", {}).get("id") != self.dev_image_id):
+                    raise ValueError
+                from .image_layer_audit import validate_audit
+                validate_audit(image_layer_audit, expected_image_id=self.dev_image_id,
+                    expected_source_revision=image_comparison_value.get("source", {}).get("revision", ""))
+                if (manifest.get("public_image_layer_audit_sha256") != hashlib.sha256(image_layer_audit_raw).hexdigest()
+                        or manifest.get("public_image_layer_audit_status") != image_layer_audit.get("status")
+                        or manifest.get("public_image_layer_audit_review_required_count")
+                        != image_layer_audit.get("summary", {}).get("review_required_content_difference_count")):
                     raise ValueError
                 contract_bytes = archive.read("public-mcp-contract.json")
                 cloud_digests = {
