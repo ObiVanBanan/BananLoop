@@ -50,19 +50,8 @@ def _reviewed_aux_cache(audit: dict[str, Any]) -> bool:
     validate_audit recomputes the digest. Recompute here too so no detached
     digest or changed padding can inherit the review.
     """
-    reviewed = "2fe77b17763ea4776dce6fb79bc501290732ab564ebd0a5aabba85a908b3d173"
-    if audit.get("audit_sha256") != reviewed:
-        return False
-    from benchmarks.autoresearchexam.image_layer_audit import _canonical
-    content = {k: v for k, v in audit.items() if k != "audit_sha256"}
-    if hashlib.sha256(_canonical(content)).hexdigest() != reviewed:
-        return False
-    changes = audit["effective_rootfs_comparison"]["structured_field_differences"]
-    fields = [item["field_diff"] for item in changes if item["path"] == "var/cache/ldconfig/aux-cache"]
-    return (len(fields) == 1 and fields[0]["record_count"] == 108
-            and fields[0]["record_set_equal"] is True
-            and fields[0]["changed_record_field_counts"] == {
-                "ino": 24, "ctime": 24, "dev": 108, "struct_padding_hex": 89})
+    from benchmarks.autoresearchexam.image_layer_audit import build_aux_cache_review_material
+    return build_aux_cache_review_material(audit) is not None
 
 
 def _read_bound_image_layer_audit(runtime_descriptor_path: Path) -> dict[str, Any]:
@@ -123,10 +112,13 @@ def _read_bound_image_layer_audit(runtime_descriptor_path: Path) -> dict[str, An
             raise ValueError
     except Exception as exc:
         raise PairLaunchError("CARPS local image layer audit is missing, incomplete, or bound to another pin") from exc
+    from benchmarks.autoresearchexam.image_layer_audit import build_aux_cache_review_material
+    review_material = build_aux_cache_review_material(audit)
     return {"status": "COMPLETE_WITH_REVIEWABLE_DIFFERENCES",
             "authority": audit["authority"], "audit_sha256": audit["audit_sha256"],
             "local_aux_cache_review": ("REVIEWED_GLIBC_236_AMD64_PADDING"
                                        if _reviewed_aux_cache(audit) else "NOT_APPLICABLE"),
+            "aux_cache_review_material": review_material,
             "image_id": admission_contract.IMAGE_ID,
             "layer_count": summary.get("pinned_layer_count"),
             "hidden_entry_count": summary.get("hidden_entry_count"),
@@ -268,6 +260,29 @@ def _full_arm_result_from_dispatch_receipt(receipt: object) -> dict[str, Any]:
     if not isinstance(report.get("status"), str) and isinstance(report.get("result"), dict):
         return report["result"]
     return report
+
+
+def _pair_review_binding(preflight: dict[str, Any], preflight_raw: bytes) -> dict[str, Any]:
+    """Bind Full's verifier goal to the exact review projection in pair preflight."""
+    image_audit_review = preflight.get("image_layer_content_audit")
+    material = (image_audit_review.get("aux_cache_review_material")
+                if isinstance(image_audit_review, dict) else None)
+    if not isinstance(material, dict):
+        raise PairLaunchError("Full image review material is missing from pair preflight")
+    from benchmarks.autoresearchexam.image_layer_audit import _canonical
+    body = {key: value for key, value in material.items() if key != "review_material_sha256"}
+    material_digest = hashlib.sha256(_canonical(body)).hexdigest()
+    if (material.get("review_material_sha256") != material_digest
+            or material.get("audit_sha256") != image_audit_review.get("audit_sha256")
+            or material.get("authority") != "operator_generated_local_content_review_not_publisher_authenticated"):
+        raise PairLaunchError("Full image review material digest or authority is invalid")
+    return {
+        "schema": "bananloop-carps-pair-review-binding-v1",
+        "pair_preflight_sha256": hashlib.sha256(preflight_raw).hexdigest(),
+        "audit_sha256": material["audit_sha256"],
+        "review_material_sha256": material_digest,
+        "authority": material["authority"],
+    }
 
 
 def _require_graded_direct_evaluator_receipt(result: dict[str, Any]) -> dict[str, Any]:

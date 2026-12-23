@@ -704,6 +704,61 @@ def validate_comparison_evidence(comparison: Any, build_evidence_raw: bytes,
         raise ValueError("CARPS image comparison, build receipt, audit or pin bindings do not agree")
 
 
+def build_aux_cache_review_material(audit: dict[str, Any]) -> dict[str, Any] | None:
+    """Project the exact reviewed aux-cache bytes into bounded public evidence.
+
+    This is an operator review of local Docker-save exports. It is not a
+    publisher signature or an assertion about registry provenance. Returning
+    None means the narrowly reviewed case did not match exactly.
+    """
+    expected_audit = "2fe77b17763ea4776dce6fb79bc501290732ab564ebd0a5aabba85a908b3d173"
+    if not isinstance(audit, dict) or audit.get("audit_sha256") != expected_audit:
+        return None
+    try:
+        validate_audit(audit, expected_image_id=audit["pinned_image"]["docker_image_id"],
+                       expected_source_revision=audit["scope"]["source_revision"])
+        rows = [item["field_diff"] for item in
+                audit["effective_rootfs_comparison"]["structured_field_differences"]
+                if item.get("path") == "var/cache/ldconfig/aux-cache"]
+        if len(rows) != 1:
+            return None
+        field = rows[0]
+        records = field["implementation_padding_changed_records"]
+        expected_counts = {"ino": 24, "ctime": 24, "dev": 108, "struct_padding_hex": 89}
+        if (field.get("record_count") != 108 or field.get("record_set_equal") is not True
+                or field.get("changed_record_field_counts") != expected_counts
+                or len(records) != 89):
+            return None
+        normalized = []
+        for record in records:
+            soname, clean_hex, pinned_hex = (record.get("soname"), record.get("clean_hex"),
+                                              record.get("pinned_hex"))
+            if (not isinstance(soname, str) or not soname or len(soname) > 160
+                    or not isinstance(clean_hex, str) or len(clean_hex) != 8
+                    or not isinstance(pinned_hex, str) or len(pinned_hex) != 8):
+                return None
+            bytes.fromhex(clean_hex); bytes.fromhex(pinned_hex)
+            normalized.append({"soname": soname, "clean_hex": clean_hex,
+                               "pinned_hex": pinned_hex})
+        if normalized != sorted(normalized, key=lambda x: x["soname"]):
+            return None
+    except (KeyError, TypeError, ValueError):
+        return None
+    material = {
+        "schema": "bananloop-carps-aux-cache-local-review-v1",
+        "authority": "operator_generated_local_content_review_not_publisher_authenticated",
+        "audit_sha256": expected_audit,
+        "path": "var/cache/ldconfig/aux-cache",
+        "review": "Only the 4-byte struct_padding_hex field differs; record names and parsed fields are equal. Public glibc source explains that this alignment padding is not initialized as a field, but does not authenticate the bytes or image publisher.",
+        "record_count": 108,
+        "changed_record_field_counts": expected_counts,
+        "padding_changed_record_count": len(normalized),
+        "padding_records": normalized,
+    }
+    material["review_material_sha256"] = _sha(_canonical(material))
+    return material
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pinned-save", type=Path, required=True)

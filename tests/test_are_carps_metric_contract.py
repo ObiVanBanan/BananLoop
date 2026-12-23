@@ -6,6 +6,7 @@ from benchmarks.autoresearchexam import carps_runner
 from benchmarks.autoresearchexam.carps_runner import AREPublicCARPSEvaluatorRunner
 from benchmarks.autoresearchexam import public_carps_dev
 from benchmarks.autoresearchexam.public_carps_dev import (
+    PublicCARPSCandidateInvalid,
     PublicCARPSCandidateTimeout,
     PublicCARPSCleanupUnknown,
     PublicCARPSContainerStartTimeout,
@@ -33,6 +34,70 @@ def test_carps_protocol_negates_the_raw_public_discrepancy_once(monkeypatch):
 
     assert result == {"status": "GRADED", "dev_score": -0.25, "dev_cells": 8}
     assert carps_runner.METRIC_DIRECTION == "MAXIMIZE"
+
+
+def test_carps_candidate_failure_penalty_is_negative_and_never_zero(monkeypatch):
+    runner = object.__new__(AREPublicCARPSEvaluatorRunner)
+    runner._active_public_task_root = Path("/public/carps")
+    runner.total_dev_timeout_seconds = 180
+    runner.dev_image = "public-image"
+    runner.dev_image_id = "sha256:" + "a" * 64
+    monkeypatch.setattr(carps_runner, "evaluate_carps_public_dev", lambda *a, **k: {
+        "status": "GRADED", "panel_count": 8,
+        "mean_exact_linf_star_discrepancy": 1.0,
+        "candidate_failures": [{"case_id": "cloud_00.npy", "failure_code": "IMPORT",
+                                "classification": "PROVEN_CANDIDATE_INVALID"}],
+        "candidate_error_score_policy": "DEV_SENTINEL",
+    })
+
+    result = runner._evaluate_public_dev(b"bad candidate", timeout_seconds=60)
+
+    assert result["dev_score"] == -1.0
+    assert result["dev_score"] < -0.999
+    assert result["candidate_failure_count"] == 1
+    assert result["candidate_failures"][0]["classification"] == "PROVEN_CANDIDATE_INVALID"
+
+
+def test_direct_public_dev_cli_preserves_candidate_failure_receipt():
+    from benchmarks.autoresearchexam import public_dev_cli
+
+    response = public_dev_cli._public_response(public_carps_dev.TASK_ID, {
+        "dev_score": -1.0, "dev_cells": 8, "candidate_failure_count": 1,
+        "candidate_failures": [{"case_id": "cloud_00.npy", "failure_code": "IMPORT",
+                                "classification": "PROVEN_CANDIDATE_INVALID"}],
+        "candidate_error_score_policy": "DEV_SENTINEL",
+    })
+
+    assert response["dev_score"] == -1.0
+    assert response["candidate_failure_count"] == 1
+    assert response["candidate_failures"][0]["classification"] == "PROVEN_CANDIDATE_INVALID"
+
+
+def test_full_review_material_contains_exact_bound_aux_cache_records():
+    import gzip
+    from bananloop.evaluator_verification import _validate_carps_image_rebuild_v2
+
+    root = Path(__file__).resolve().parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    comparison = (root / "carps-public-image-comparison.json").read_bytes()
+    build = (root / "carps-public-image-rebuild-evidence.json").read_bytes()
+    audit = (root / "carps-public-image-layer-content-audit.json").read_bytes()
+    comparison_value = __import__("json").loads(comparison)
+    material = _validate_carps_image_rebuild_v2(
+        comparison=comparison_value, comparison_bytes=comparison,
+        comparison_sha256=__import__("hashlib").sha256(comparison).hexdigest(),
+        build_evidence_bytes=build,
+        build_evidence_sha256=__import__("hashlib").sha256(build).hexdigest(),
+        image_layer_audit_bytes=gzip.compress(audit, compresslevel=9, mtime=0),
+        public_attestation=None, expected_task_id=public_carps_dev.TASK_ID,
+        expected_task_version=public_carps_dev.TASK_VERSION,
+        expected_source_revision=comparison_value["source"]["revision"],
+        expected_pinned_image_id=comparison_value["pinned_image"]["docker_image_id"],
+    )
+
+    review = material["aux_cache_review_material"]
+    assert review["audit_sha256"] == __import__("json").loads(audit)["audit_sha256"]
+    assert len(review["padding_records"]) == 89
+    assert review["authority"] == "operator_generated_local_content_review_not_publisher_authenticated"
 
 
 def test_carps_candidate_timeout_failure_surfaces_as_fixed_cli_detail(monkeypatch):
@@ -81,7 +146,7 @@ def test_carps_invocation_wall_timeout_surfaces_as_fixed_cli_detail(monkeypatch)
 def test_public_dev_maps_only_candidate_wall_cap_to_typed_failure(monkeypatch):
     monkeypatch.setattr(
         public_carps_dev, "_load_public_panel",
-        lambda _root: (b"manifest", [("cloud_00.npy", 2436, 30, b"cloud", object())]),
+        lambda _root: (b"manifest", [(f"cloud_{i:02}.npy", 2436, 30, b"cloud", object()) for i in range(8)]),
     )
     monkeypatch.setattr(
         public_carps_dev.subprocess, "run",
@@ -99,7 +164,87 @@ def test_public_dev_maps_only_candidate_wall_cap_to_typed_failure(monkeypatch):
         expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=270,
     )
 
-    assert response == {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT"}
+    assert response["status"] == "GRADED"
+    assert response["mean_exact_linf_star_discrepancy"] == 1.0
+    assert response["candidate_failure_count"] == 8
+    assert response["candidate_failures"][0]["classification"] == "PROVEN_CANDIDATE_INVALID"
+
+
+def test_public_dev_scores_only_proven_candidate_invalid_as_worst_case(monkeypatch):
+    monkeypatch.setattr(
+        public_carps_dev, "_load_public_panel",
+        lambda _root: (b"manifest", [(f"cloud_{i:02}.npy", 2436, 30, b"cloud", object()) for i in range(8)]),
+    )
+    monkeypatch.setattr(
+        public_carps_dev.subprocess, "run",
+        lambda *args, **kwargs: type("Inspection", (), {
+            "returncode": 0, "stdout": "sha256:" + "a" * 64,
+        })(),
+    )
+    calls = iter([PublicCARPSCandidateInvalid("RAISED"), *([[0] * 30 for _ in range(7)])])
+    def run_one(**_kwargs):
+        value = next(calls)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    monkeypatch.setattr(public_carps_dev, "_run_one_cloud", run_one)
+    monkeypatch.setattr(public_carps_dev, "exact_star_discrepancy", lambda *_args: 0.25)
+
+    response = public_carps_dev.evaluate_carps_public_dev(
+        b"candidate", public_task_root=Path("/public/carps"), image="carps",
+        expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=270,
+    )
+
+    assert response["status"] == "GRADED"
+    assert response["mean_exact_linf_star_discrepancy"] == pytest.approx((1 + 7 * 0.25) / 8)
+    assert response["candidate_failure_count"] == 1
+    assert response["candidate_failures"][0]["failure_code"] == "RAISED"
+
+
+def test_public_dev_keeps_infrastructure_errors_unscored(monkeypatch):
+    monkeypatch.setattr(
+        public_carps_dev, "_load_public_panel",
+        lambda _root: (b"manifest", [(f"cloud_{i:02}.npy", 2436, 30, b"cloud", object()) for i in range(8)]),
+    )
+    monkeypatch.setattr(
+        public_carps_dev.subprocess, "run",
+        lambda *args, **kwargs: type("Inspection", (), {
+            "returncode": 0, "stdout": "sha256:" + "a" * 64,
+        })(),
+    )
+    monkeypatch.setattr(public_carps_dev, "_run_one_cloud",
+                        lambda **_kwargs: (_ for _ in ()).throw(
+                            public_carps_dev.PublicCARPSEvaluatorError("image unavailable")))
+
+    response = public_carps_dev.evaluate_carps_public_dev(
+        b"candidate", public_task_root=Path("/public/carps"), image="carps",
+        expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=270,
+    )
+
+    assert response == {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_OR_PANEL_ERROR"}
+
+
+@pytest.mark.parametrize(("source", "failure_code"), [
+    ("def select(points, k, seed, time_budget_s): raise RuntimeError('candidate')\n", "RAISED"),
+    ("this is not valid python !!!\n", "IMPORT"),
+])
+def test_real_public_candidate_wrapper_emits_typed_failure_receipt(tmp_path, source, failure_code):
+    import subprocess
+    import sys
+    import numpy as np
+
+    candidate = tmp_path / "select_subset.py"
+    candidate.write_text(source)
+    cloud = tmp_path / "cloud_00.npy"
+    np.save(cloud, np.zeros((2436, 3), dtype=np.float64), allow_pickle=False)
+    completed = subprocess.run(
+        [sys.executable, "-c", public_carps_dev._CONTAINER_RUNNER,
+         str(candidate), str(cloud), public_carps_dev.TASK_ID, public_carps_dev.TASK_VERSION],
+        capture_output=True, text=True, timeout=15, check=False,
+    )
+
+    assert completed.returncode == 70
+    assert f"CARPS_PUBLIC_CANDIDATE_INVALID={failure_code}" in completed.stdout
 
 
 def test_public_dev_distinguishes_docker_invocation_wall_timeout(monkeypatch):

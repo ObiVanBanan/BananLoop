@@ -381,6 +381,21 @@ def test_offline_pair_preflight_records_exact_aux_cache_review(prepared_pair, mo
     review = result["image_layer_content_audit"]
     assert review["review_required_content_difference_count"] == 1
     assert review["local_aux_cache_review"] == "REVIEWED_GLIBC_236_AMD64_PADDING"
+    material = review["aux_cache_review_material"]
+    assert material["authority"] == "operator_generated_local_content_review_not_publisher_authenticated"
+    assert material["audit_sha256"] == review["audit_sha256"]
+    assert material["path"] == "var/cache/ldconfig/aux-cache"
+    assert material["padding_changed_record_count"] == 89
+    assert len(material["padding_records"]) == 89
+    assert len(material["review_material_sha256"]) == 64
+    binding = pair_diagnostic_runner._pair_review_binding(result, output.read_bytes())
+    assert binding["review_material_sha256"] == material["review_material_sha256"]
+    assert binding["pair_preflight_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+    changed = json.loads(output.read_text())
+    changed["image_layer_content_audit"]["aux_cache_review_material"]["padding_records"][0]["clean_hex"] = "deadbeef"
+    with pytest.raises(PairLaunchError, match="digest or authority"):
+        pair_diagnostic_runner._pair_review_binding(
+            changed, json.dumps(changed, sort_keys=True, separators=(",", ":")).encode())
     assert review["reviewer_decision"] == "NOT_MADE_BY_PAIR_PREFLIGHT"
     changes = audit_value["effective_rootfs_comparison"]["structured_field_differences"]
     aux = next(x["field_diff"] for x in changes if x["path"] == "var/cache/ldconfig/aux-cache")

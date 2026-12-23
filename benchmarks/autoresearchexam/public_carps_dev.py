@@ -53,6 +53,10 @@ _MAX_PANEL_COUNT = 8
 _PER_CLOUD_WALL_CAP_SECONDS = 15
 _PER_CLOUD_STARTUP_CAP_SECONDS = 15
 _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS = 30
+# Star discrepancy is in [0, 1]. The task's "no subset" worst-credit rule
+# has no public numeric mapping to the negative DEV metric; use the conservative
+# mathematical upper bound and transform it once to DEV score -1.0.
+INVALID_CANDIDATE_WORST_DISCREPANCY = 1.0
 MIN_PANEL_TIMEOUT_SECONDS = (
     _MAX_PANEL_COUNT * (_PER_CLOUD_STARTUP_CAP_SECONDS + _PER_CLOUD_WALL_CAP_SECONDS)
     + _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS
@@ -78,6 +82,14 @@ class PublicCARPSCandidateTimeout(PublicCARPSEvaluatorError):
     """The candidate exceeded its budget or its post-start wall allowance."""
 
 
+class PublicCARPSCandidateInvalid(PublicCARPSEvaluatorError):
+    """A completed public case proves the candidate failed its task contract."""
+
+    def __init__(self, code: str):
+        self.code = code
+        super().__init__(code)
+
+
 class PublicCARPSInvocationTimeout(PublicCARPSEvaluatorError):
     """The Docker invocation exceeded its wall cap, including startup overhead."""
 
@@ -100,14 +112,6 @@ import numpy as np
 module_path, cloud_path, task_id, task_version = sys.argv[1:5]
 if task_id != "carps-star-discrepancy-subset-select" or task_version != "1.1.0":
     raise SystemExit(31)
-spec = importlib.util.spec_from_file_location("carps_candidate", module_path)
-if spec is None or spec.loader is None:
-    raise SystemExit(32)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-select = getattr(module, "select", None)
-if not callable(select):
-    raise SystemExit(33)
 points = np.load(cloud_path, allow_pickle=False)
 if not isinstance(points, np.ndarray) or points.ndim != 2 or points.shape[1] != 3:
     raise SystemExit(34)
@@ -126,37 +130,42 @@ if not np.isfinite(points).all() or np.any(points < 0.0) or np.any(points > 1.0)
     raise SystemExit(36)
 print("CARPS_PUBLIC_CANDIDATE_STARTED", flush=True)
 started = time.monotonic()
-result = select(points, k, 0, 10.0)
-if time.monotonic() - started > 10.0:
-    raise SystemExit(37)
-if isinstance(result, (str, bytes, bytearray)):
-    raise SystemExit(38)
+class CandidateInvalid(Exception):
+    def __init__(self, code): self.code = code
+def reject(code): raise CandidateInvalid(code)
 try:
-    iterator = iter(result)
-except TypeError:
-    raise SystemExit(39)
-indices = []
-for _ in range(k + 1):
-    try:
-        item = next(iterator)
-    except StopIteration:
-        break
-    if isinstance(item, (bool, np.bool_)):
-        raise SystemExit(40)
-    if isinstance(item, (int, np.integer)):
-        value = int(item)
-    elif isinstance(item, (float, np.floating)):
-        number = float(item)
-        if not math.isfinite(number) or not number.is_integer():
-            raise SystemExit(41)
-        value = int(number)
-    else:
-        raise SystemExit(42)
-    indices.append(value)
-if len(indices) != k or len(set(indices)) != k or any(i < 0 or i >= n for i in indices):
-    raise SystemExit(43)
+    spec = importlib.util.spec_from_file_location("carps_candidate", module_path)
+    if spec is None or spec.loader is None: reject("IMPORT")
+    module = importlib.util.module_from_spec(spec)
+    try: spec.loader.exec_module(module)
+    except BaseException: reject("IMPORT")
+    select = getattr(module, "select", None)
+    if not callable(select): reject("ENTRYPOINT")
+    result = select(points, k, 0, 10.0)
+    if isinstance(result, (str, bytes, bytearray)): reject("RETURN_TYPE")
+    try: iterator = iter(result)
+    except TypeError: reject("NOT_ITERABLE")
+    indices = []
+    for _ in range(k + 1):
+        try: item = next(iterator)
+        except StopIteration: break
+        if isinstance(item, (bool, np.bool_)): reject("NON_INTEGRAL_INDEX")
+        if isinstance(item, (int, np.integer)):
+            value = int(item)
+        elif isinstance(item, (float, np.floating)):
+            number = float(item)
+            if not math.isfinite(number) or not number.is_integer(): reject("NON_INTEGRAL_INDEX")
+            value = int(number)
+        else: reject("NON_INTEGRAL_INDEX")
+        indices.append(value)
+    if len(indices) != k or len(set(indices)) != k or any(i < 0 or i >= n for i in indices):
+        reject("INDEX_SET")
+except CandidateInvalid as exc:
+    print("CARPS_PUBLIC_CANDIDATE_INVALID=" + exc.code, flush=True); raise SystemExit(70)
+except BaseException:
+    print("CARPS_PUBLIC_CANDIDATE_INVALID=RAISED", flush=True); raise SystemExit(70)
 if time.monotonic() - started > 10.0:
-    raise SystemExit(44)
+    print("CARPS_PUBLIC_CANDIDATE_INVALID=TIME_BUDGET", flush=True); raise SystemExit(70)
 print("CARPS_PUBLIC_RESULT=" + json.dumps({"indices": indices}, separators=(",", ":")))
 '''
 
@@ -339,15 +348,18 @@ def _run_one_cloud(
             marker = "CARPS_PUBLIC_RESULT="
             results = [line[len(marker):] for line in stdout.splitlines() if line.startswith(marker)]
             if len(results) != 1:
-                raise PublicCARPSEvaluatorError("candidate execution returned no unique result record")
-            value = json.loads(results[0])
+                raise PublicCARPSCandidateInvalid("INVALID_RESULT_PROTOCOL")
+            try:
+                value = json.loads(results[0])
+            except json.JSONDecodeError:
+                raise PublicCARPSCandidateInvalid("INVALID_RESULT_JSON") from None
             indices = value.get("indices") if isinstance(value, dict) else None
             if not isinstance(indices, list) or len(indices) != k:
-                raise PublicCARPSEvaluatorError("candidate returned an invalid number of indices")
+                raise PublicCARPSCandidateInvalid("INVALID_RESULT_LENGTH")
             if any(type(index) is not int for index in indices):
-                raise PublicCARPSEvaluatorError("candidate returned a non-integer index")
+                raise PublicCARPSCandidateInvalid("INVALID_RESULT_INDEX_TYPE")
             if len(set(indices)) != k or any(index < 0 or index >= n for index in indices):
-                raise PublicCARPSEvaluatorError("candidate returned duplicate or out-of-range indices")
+                raise PublicCARPSCandidateInvalid("INVALID_INDEX_SET")
             return indices
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         raise PublicCARPSEvaluatorError("public candidate container could not be prepared") from None
@@ -402,6 +414,16 @@ def _run_bounded_docker(
             raise PublicCARPSCandidateTimeout(
                 "candidate exceeded its ten-second execution budget"
             )
+        if return_code == 70:
+            marker = "CARPS_PUBLIC_CANDIDATE_INVALID="
+            reasons = [line[len(marker):] for line in output.decode("utf-8", errors="replace").splitlines()
+                       if line.startswith(marker)]
+            if len(reasons) == 1 and reasons[0] in {
+                "IMPORT", "ENTRYPOINT", "RAISED", "RETURN_TYPE", "NOT_ITERABLE",
+                "NON_INTEGRAL_INDEX", "INDEX_SET", "TIME_BUDGET",
+            }:
+                raise PublicCARPSCandidateInvalid(reasons[0])
+            raise PublicCARPSEvaluatorError("candidate runner failure lacks a trusted typed result")
         if return_code != 0:
             return None
         try:
@@ -580,21 +602,39 @@ def evaluate_carps_public_dev(
         return {"status": "FAILED", "failure": "PUBLIC_DEV_IMAGE_PIN_MISMATCH"}
 
     metrics = []
+    candidate_failures = []
     try:
         for filename, _, _, cloud_bytes, points in panel:
             remaining = total_timeout_seconds - (time.monotonic() - started)
             if remaining <= 0.25:
                 return {"status": "FAILED", "failure": "PUBLIC_DEV_TOTAL_TIMEOUT"}
             call_cap = min(_PER_CLOUD_WALL_CAP_SECONDS, max(1, int(remaining)))
-            indices = _run_one_cloud(
-                candidate=candidate, cloud_bytes=cloud_bytes, filename=filename,
-                image=image,
-                expected_image_id=expected_image_id, docker_binary=docker_binary,
-                timeout_seconds=call_cap,
-            )
-            metric = exact_star_discrepancy(points, indices)
-            if not math.isfinite(metric):
-                return {"status": "FAILED", "failure": "PUBLIC_DEV_INVALID_METRIC"}
+            try:
+                indices = _run_one_cloud(
+                    candidate=candidate, cloud_bytes=cloud_bytes, filename=filename,
+                    image=image,
+                    expected_image_id=expected_image_id, docker_binary=docker_binary,
+                    timeout_seconds=call_cap,
+                )
+                metric = exact_star_discrepancy(points, indices)
+                if not math.isfinite(metric) or not 0.0 <= metric <= 1.0:
+                    return {"status": "FAILED", "failure": "PUBLIC_DEV_INVALID_METRIC"}
+            except PublicCARPSCandidateInvalid as exc:
+                metric = INVALID_CANDIDATE_WORST_DISCREPANCY
+                candidate_failures.append({"case_id": filename, "failure_code": exc.code,
+                                           "classification": "PROVEN_CANDIDATE_INVALID"})
+                if exc.code == "IMPORT":
+                    # The task says a module import failure scores zero overall.
+                    # The DEV scale is negative d* with MAXIMIZE; represent the
+                    # worst diagnostic value as -1 after the one sign transform.
+                    metrics.extend([INVALID_CANDIDATE_WORST_DISCREPANCY]
+                                   * (_MAX_PANEL_COUNT - len(metrics) - 1))
+                    break
+            except PublicCARPSCandidateTimeout:
+                metric = INVALID_CANDIDATE_WORST_DISCREPANCY
+                candidate_failures.append({"case_id": filename,
+                                           "failure_code": "TIME_BUDGET",
+                                           "classification": "PROVEN_CANDIDATE_INVALID"})
             metrics.append(metric)
     except PublicCARPSCleanupUnknown as exc:
         return {"status": "FAILED", "failure": f"PUBLIC_DEV_CLEANUP_UNKNOWN_{exc.cause_code}"}
@@ -625,4 +665,10 @@ def evaluate_carps_public_dev(
         # Keep this raw positive value distinct from the MAXIMIZE score emitted
         # by the protocol adapter, which negates it exactly once.
         "mean_exact_linf_star_discrepancy": aggregate,
+        "candidate_failure_count": len(candidate_failures),
+        "candidate_failures": candidate_failures,
+        "candidate_error_score_policy": (
+            "PROVEN_INVALID_CASES_USE_DSTAR_UPPER_BOUND_1_THEN_NEGATE_TO_DEV_SCORE_MINUS_1; "
+            "this is a conservative public DEV sentinel, not a claim about the official scorer numeric mapping"
+        ),
     }

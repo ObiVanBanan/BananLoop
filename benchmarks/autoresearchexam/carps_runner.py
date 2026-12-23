@@ -143,6 +143,10 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                 "metric_direction": METRIC_DIRECTION,
                 "metric_source": DEV_METRIC_SOURCE,
                 "metric_transform": "dev_score = -mean_exact_linf_star_discrepancy",
+                "candidate_error_policy": (
+                    "proven candidate-invalid cases use raw d-star upper-bound sentinel 1.0; "
+                    "infrastructure and untyped failures are unscored"
+                ),
                 "public_panel_sha256": PUBLIC_PANEL_DIGEST,
                 "public_examples_manifest_sha256": EXAMPLES_MANIFEST_SHA256,
                 "public_example_count": 8,
@@ -195,7 +199,15 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
         score = response.get("mean_exact_linf_star_discrepancy")
         if isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
             raise PublicCARPSEvaluatorError("CARPS public panel score is invalid")
-        return {"status": "GRADED", "dev_score": -float(score), "dev_cells": 8}
+        failures = response.get("candidate_failures", [])
+        if not isinstance(failures, list):
+            raise PublicCARPSEvaluatorError("CARPS candidate failure evidence is malformed")
+        result = {"status": "GRADED", "dev_score": -float(score), "dev_cells": 8}
+        if failures:
+            result.update({"candidate_failure_count": len(failures),
+                           "candidate_failures": failures,
+                           "candidate_error_score_policy": response.get("candidate_error_score_policy")})
+        return result
 
     @staticmethod
     def _public_score(public_result: Mapping[str, Any]) -> float:
@@ -300,6 +312,12 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                         "dev_score = -mean_exact_linf_star_discrepancy; the public DEV "
                         "runner returns the positive lower-is-better raw mean"
                     ),
+                    "public_dev_candidate_error_policy": (
+                        "Only a typed, post-start candidate-invalid result or candidate time-budget expiry is "
+                        "eligible for the conservative per-case d-star upper-bound sentinel 1.0 (DEV score -1.0). "
+                        "Infrastructure, image, cleanup, and untyped failures remain unscored. This DEV sentinel "
+                        "does not claim the remote official scorer uses the same numeric mapping."
+                    ),
                     "validation_metric_source": VALIDATION_METRIC_SOURCE,
                     "validation_result_field": "validation_score",
                     "validation_metric_semantics": VALIDATION_METRIC_SEMANTICS,
@@ -307,6 +325,10 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                     "public_dev_image_id": self.dev_image_id,
                     "public_image_comparison_sha256": hashlib.sha256(image_comparison).hexdigest(),
                     "public_image_build_evidence_sha256": hashlib.sha256(image_build_evidence).hexdigest(),
+                    "public_image_layer_audit_sha256": hashlib.sha256(image_layer_audit_raw).hexdigest(),
+                    "public_image_layer_audit_status": image_layer_audit.get("status"),
+                    "public_image_layer_audit_review_required_count": image_layer_audit.get(
+                        "summary", {}).get("review_required_content_difference_count"),
                     "public_dev_example_count": 8,
                     "per_select_time_budget_seconds": 10,
                     "per_select_process_wall_cap_seconds": 15,

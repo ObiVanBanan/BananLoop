@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -455,7 +456,8 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
                                 exploration_root: Path,
                                 model: str,
                                 python_binary: str,
-                                deadline: ArmDeadline) -> dict[str, Any]:
+                                deadline: ArmDeadline,
+                                pair_review_binding: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the official v2 Researcher/verifier/auto-child stage once.
 
     The caller starts this stage only after task-specific preflight. Its
@@ -578,6 +580,21 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
         "permissions": {"read": read_paths, "write": [candidate_path], "network_access": False},
         "deadline_seconds": remaining,
     }
+    if pair_review_binding is not None:
+        expected_review_fields = {
+            "schema", "pair_preflight_sha256", "audit_sha256",
+            "review_material_sha256", "authority",
+        }
+        if (not isinstance(pair_review_binding, dict)
+                or set(pair_review_binding) != expected_review_fields
+                or pair_review_binding.get("schema") != "bananloop-carps-pair-review-binding-v1"
+                or pair_review_binding.get("authority")
+                    != "operator_generated_local_content_review_not_publisher_authenticated"
+                or any(not isinstance(pair_review_binding.get(key), str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", pair_review_binding[key])
+                       for key in ("pair_preflight_sha256", "audit_sha256", "review_material_sha256"))):
+            raise SingleFullAdmissionError("pair image review binding is malformed or overclaims authority")
+        binding["pair_image_review"] = pair_review_binding
     goal = (
         "BANANLOOP_BENCHMARK_BINDING_V1:"
         + json.dumps(binding, sort_keys=True, separators=(",", ":"))
@@ -587,6 +604,14 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
         + f"{task['adapter']['metric_id']} ({task['adapter']['metric_field']}, "
           f"{task['adapter']['direction']}, {task['adapter']['aggregation']})."
     )
+    if pair_review_binding is not None:
+        goal += (
+            " Exact pair-preflight image review binding (operator-generated and not publisher-authenticated): "
+            + json.dumps(pair_review_binding, sort_keys=True, separators=(",", ":"))
+            + ". Independently inspect the corresponding complete `aux_cache_review_material` in "
+              "Core's public_image_evidence, whose audit and evaluator bytes are digest-bound. "
+              "Do not infer publisher identity from this local review."
+        )
     goal = _exploration_goal_guidance(goal, task_id)
     state_root, exploration_root = Path(state_root), Path(exploration_root)
     claim = exploration_root / "exploration-dispatch-claim.json"

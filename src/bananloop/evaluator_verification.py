@@ -1326,7 +1326,7 @@ def _validate_carps_image_rebuild_v2(
         raise EvaluatorVerificationError("CARPS v2 image comparison contradicts its pinned inventory")
     try:
         from benchmarks.autoresearchexam.image_layer_audit import (
-            validate_audit, validate_comparison_evidence,
+            build_aux_cache_review_material, validate_audit, validate_comparison_evidence,
         )
         validate_audit(audit, expected_image_id=expected_pinned_image_id,
                        expected_source_revision=expected_source_revision)
@@ -1385,6 +1385,7 @@ def _validate_carps_image_rebuild_v2(
             if any(item.get("sha256") != source.get(field) for item in named):
                 raise EvaluatorVerificationError("operator source SHA differs from image comparison claim")
     summary = audit["summary"]
+    aux_cache_review_material = build_aux_cache_review_material(audit)
     return {
         "claim_authority": "operator_asserted_consistency_checked_not_publisher_authenticated",
         "artifact_sha256": comparison_sha256,
@@ -1402,6 +1403,10 @@ def _validate_carps_image_rebuild_v2(
         "audit_sha256": audit["audit_sha256"],
         "review_required_content_difference_count": summary["review_required_content_difference_count"],
         "unclassified_content_difference_count": summary["unclassified_content_difference_count"],
+        # This complete, digest-bound projection lets the independent protocol
+        # reviewer inspect the exact 89 padding records. It remains explicitly
+        # operator-generated; no publisher identity is inferred.
+        "aux_cache_review_material": aux_cache_review_material,
         "reviewer_decision": "NOT_MADE_BY_INTEGRATION_CHECK",
         "public_app_file_count": None,
     }

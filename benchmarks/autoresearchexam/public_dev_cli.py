@@ -42,6 +42,23 @@ def _require_graded(raw: Any, *, task_id: str,
     return raw
 
 
+def _public_response(task_id: str, result: dict[str, Any]) -> dict[str, Any]:
+    metric, cells = result.get("dev_score"), result.get("dev_cells")
+    if (isinstance(metric, bool) or not isinstance(metric, (int, float))
+            or not math.isfinite(float(metric))
+            or isinstance(cells, bool) or not isinstance(cells, int) or cells < 1):
+        raise ValueError("public DEV adapter returned an invalid aggregate")
+    response = {"status": "GRADED", "task_id": task_id,
+                "dev_score": float(metric), "dev_cells": cells}
+    if task_id == "sketched-newton-cov-estimator" and "candidate_failure" in result:
+        response["candidate_failure"] = result["candidate_failure"]
+    if task_id == "carps-star-discrepancy-subset-select" and result.get("candidate_failure_count"):
+        response["candidate_failure_count"] = result["candidate_failure_count"]
+        response["candidate_failures"] = result["candidate_failures"]
+        response["candidate_error_score_policy"] = result["candidate_error_score_policy"]
+    return response
+
+
 def _require_carps_panel_budget(timeout_seconds: int) -> None:
     from .public_carps_dev import MIN_PANEL_TIMEOUT_SECONDS
 
@@ -109,6 +126,10 @@ def score(*, task_id: str, candidate_path: Path, source_task: Path,
             required_fields=("mean_exact_linf_star_discrepancy", "panel_count"))
         result = {"dev_score": -float(raw["mean_exact_linf_star_discrepancy"]),
                   "dev_cells": raw["panel_count"]}
+        if raw.get("candidate_failures"):
+            result["candidate_failure_count"] = len(raw["candidate_failures"])
+            result["candidate_failures"] = raw["candidate_failures"]
+            result["candidate_error_score_policy"] = raw.get("candidate_error_score_policy")
     elif task_id == "cpu-decoder-graph-executor":
         from .public_cpudecoder_dev import run_public_cpudecoder_dev
         raw = run_public_cpudecoder_dev(candidate, task_root=source_task, image=image,
@@ -179,17 +200,9 @@ def score(*, task_id: str, candidate_path: Path, source_task: Path,
     else:
         raise ValueError("task ID has no approved public DEV adapter")
 
-    metric, cells = result.get("dev_score"), result.get("dev_cells")
-    if (isinstance(metric, bool) or not isinstance(metric, (int, float))
-            or not math.isfinite(float(metric))
-            or isinstance(cells, bool) or not isinstance(cells, int) or cells < 1):
-        raise ValueError("public DEV adapter returned an invalid aggregate")
-    # The agent sees only the same task-level score and panel size BananLoop receives.
-    response = {"status": "GRADED", "task_id": task_id,
-                "dev_score": float(metric), "dev_cells": cells}
-    if task_id == "sketched-newton-cov-estimator" and "candidate_failure" in result:
-        response["candidate_failure"] = result["candidate_failure"]
-    return response
+    # The agent sees the task score, panel size, and any typed candidate-error
+    # evidence that explains a worst-bound public DEV grade.
+    return _public_response(task_id, result)
 
 
 def main() -> int:
