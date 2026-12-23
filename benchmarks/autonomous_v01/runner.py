@@ -2802,6 +2802,7 @@ def _prepare_series_manifest(*, catalogue: dict[str, Any], seed: int, model: str
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("preflight", "dry-run", "prepare", "execute",
+                                             "resume-scoring",
                                              "create-protocol-handoff"))
     parser.add_argument("--catalogue", type=Path, default=CATALOGUE)
     parser.add_argument("--codex-auth-status")
@@ -2876,6 +2877,33 @@ def main() -> int:
             parser.error(str(exc))
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
+    if args.command == "resume-scoring":
+        required = (args.out, args.result_root, args.archive_root,
+                    args.trusted_runner_checkout, args.trusted_runner_sha,
+                    args.trusted_runner_tree_sha256)
+        if any(value is None for value in required):
+            parser.error("resume-scoring requires --manifest, --result-root, --archive-root, "
+                         "and all --trusted-runner-* bindings")
+        try:
+            from .production_series import public_dev_scorer, resume_short_profile_scoring
+            from .series_authorization import validate_trusted_runner_context
+            validate_trusted_runner_context(
+                checkout=args.trusted_runner_checkout, source_sha=args.trusted_runner_sha,
+                tree_sha256=args.trusted_runner_tree_sha256,
+            )
+            manifest = read_json(args.out)
+            report = resume_short_profile_scoring(
+                manifest_path=args.out, result_root=args.result_root,
+                archive_root=args.archive_root,
+                scorer=public_dev_scorer(manifest=manifest, runtime_root=args.runtime_root),
+            )
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report.get("status") in {
+            "ARCHIVED_AND_SCORED", "ARCHIVED_WITH_SCORING_UNKNOWN", "SCORING_PAUSED_BUDGET",
+            "SCORING_UNKNOWN",
+        } else 2
     if args.command == "execute":
         required = (args.out, args.candidate_checkout, args.trusted_runner_checkout,
                     args.trusted_runner_sha, args.trusted_runner_tree_sha256,
@@ -2910,7 +2938,8 @@ def main() -> int:
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0 if report.get("status") in {
             "ARCHIVED_AND_SCORED", "BATCH_COMPLETE_PENDING_SERIES",
-            "PREDISPATCH_READY_NO_DISPATCH",
+            "PREDISPATCH_READY_NO_DISPATCH", "SCORING_PAUSED_BUDGET",
+            "SCORING_UNKNOWN", "ARCHIVED_WITH_SCORING_UNKNOWN",
         } else 2
     if args.command == "prepare":
         if args.resume:

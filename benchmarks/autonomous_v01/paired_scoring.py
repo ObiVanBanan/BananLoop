@@ -86,7 +86,10 @@ def _capture(root: Path, index: Mapping[str, dict], arm_id: str,
 
 
 def score_frozen_pair(archive_root: Path, task_id: str,
-                      scorer: Callable[[str, Mapping[str, bytes]], int | float]) -> dict[str, Any]:
+                      scorer: Callable[[str, Mapping[str, bytes]], int | float], *,
+                      cached_arm_scores: Mapping[str, dict[str, Any]] | None = None,
+                      on_arm_score: Callable[[str, dict[str, Any]], None] | None = None
+                      ) -> dict[str, Any]:
     """Check both terminal receipts and load both snapshots before scoring either."""
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,127}", task_id):
         raise ValueError("invalid paired task ID")
@@ -147,7 +150,15 @@ def score_frozen_pair(archive_root: Path, task_id: str,
                         and not result.get("usage_unknown") else "UNKNOWN"}
 
     for system, row in rows.items():
+        cached = (cached_arm_scores or {}).get(system)
+        if cached is not None:
+            if not isinstance(cached, dict) or cached.get("arm_status") != row.get("arm_status"):
+                raise ValueError("cached arm score differs from frozen arm status")
+            rows[system] = dict(cached)
+            continue
         if row["status"] != "READY":
+            if on_arm_score is not None:
+                on_arm_score(system, dict(row))
             continue
         try:
             score = scorer(task_id, MappingProxyType(snapshots[system]))
@@ -157,4 +168,6 @@ def score_frozen_pair(archive_root: Path, task_id: str,
             row.update(status="SCORER_FAILED", failure_type=type(exc).__name__)
         else:
             row.update(status="SCORED", raw_score=score)
+        if on_arm_score is not None:
+            on_arm_score(system, dict(row))
     return {"task_id": task_id, "manifest_sha256": digest, "arms": rows}

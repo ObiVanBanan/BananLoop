@@ -18,6 +18,8 @@ DAILY_LIMIT_SECONDS = 5400
 LOCAL_ZONE = ZoneInfo("Asia/Yekaterinburg")
 PAIR_ARM_SECONDS = 600
 DEFAULT_CLEANUP_RESERVE_SECONDS = 60
+DEFAULT_SCORE_OVERHEAD_RESERVE_SECONDS = 300
+SCORE_TIMEOUT_SECONDS = 3600
 LEDGER_PATH_ENV = "BANANLOOP_BL043_DAILY_LEDGER"
 
 
@@ -41,11 +43,11 @@ class DailyBudgetError(RuntimeError):
 class DailyBudgetLedger:
     """SQLite-backed idempotent reservations and elapsed-time charges.
 
-    A reservation for a complete pair charges 2 * the profile arm deadline at
-    once. The caller must additionally charge preparation, scoring, and cleanup
-    using ``charge``. Both methods return a snapshot and never permit a day to
-    exceed 5400 seconds. The supplied clock makes offline transition tests
-    deterministic.
+    A reservation for a complete pair charges both profile arm deadlines and
+    its declared overhead at once. Preparation is charged with ``charge``;
+    each final score call uses ``reserve_score`` before it starts. Reservations
+    are permanent and idempotent. The supplied clock makes offline transition
+    tests deterministic.
     """
 
     def __init__(self, path: Path, *, clock: Callable[[], float] = time.time,
@@ -217,3 +219,63 @@ class DailyBudgetLedger:
         if row != (seconds, category):
             raise DailyBudgetError("daily stage charge is missing or mismatched")
         return True
+
+    def reserve_score(self, *, manifest_sha256: str, task_id: str, system: str,
+                      profile_id: str, timeout_seconds: int = SCORE_TIMEOUT_SECONDS,
+                      cleanup_reserve_seconds: int = DEFAULT_SCORE_OVERHEAD_RESERVE_SECONDS
+                      ) -> dict[str, int | str | bool]:
+        """Prepay one bounded scorer call before it starts; exactly-once by arm.
+
+        A duplicate reservation returns ``created=False`` and never authorizes
+        a retry. The full scorer deadline and cleanup margin must fit before
+        the current local midnight and inside today's remaining budget.
+        """
+        if profile_id != "BL-043-12x2-600s-v1":
+            raise DailyBudgetError("scoring reservation requires the pinned BL-043 short profile")
+        if (not isinstance(manifest_sha256, str) or len(manifest_sha256) != 64
+                or any(char not in "0123456789abcdef" for char in manifest_sha256)
+                or not isinstance(task_id, str) or not task_id
+                or system not in {"codex_direct", "bananloop_full"}):
+            raise ValueError("score reservation identity is malformed")
+        if type(timeout_seconds) is not int or timeout_seconds != SCORE_TIMEOUT_SECONDS:
+            raise ValueError("score timeout is pinned to 3600 seconds")
+        if type(cleanup_reserve_seconds) is not int or cleanup_reserve_seconds <= 0:
+            raise ValueError("a positive score cleanup reserve is required")
+        charge_id = f"score:{manifest_sha256}:{task_id}:{system}"
+        seconds = timeout_seconds + cleanup_reserve_seconds
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            now, day = self._now()
+            existing = self._db.execute(
+                "SELECT day, seconds, category FROM charges WHERE charge_id=?", (charge_id,)
+            ).fetchone()
+            category = "score_arm_reservation"
+            if existing:
+                if existing[1:] != (seconds, category):
+                    raise DailyBudgetError("score reservation ID was already used with different parameters")
+                used = int(self._db.execute(
+                    "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
+                ).fetchone()[0])
+                self._db.execute("COMMIT")
+                return {"day": day, "used_seconds": used,
+                        "remaining_seconds": DAILY_LIMIT_SECONDS-used,
+                        "limit_seconds": DAILY_LIMIT_SECONDS, "created": False}
+            local = datetime.fromtimestamp(now, timezone.utc).astimezone(LOCAL_ZONE)
+            day_end = datetime.combine(local.date(), datetime.min.time(), LOCAL_ZONE).timestamp() + 86400
+            if now + seconds > day_end:
+                raise DailyBudgetError("scorer deadline and cleanup cannot fit before midnight; defer scoring")
+            used = int(self._db.execute(
+                "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
+            ).fetchone()[0])
+            if used + seconds > DAILY_LIMIT_SECONDS:
+                raise DailyBudgetError("insufficient daily budget for scorer deadline and cleanup; defer scoring")
+            self._db.execute("INSERT INTO charges VALUES (?, ?, ?, ?, ?)",
+                             (charge_id, day, seconds, category, now))
+            used += seconds
+            self._db.execute("COMMIT")
+            return {"day": day, "used_seconds": used,
+                    "remaining_seconds": DAILY_LIMIT_SECONDS-used,
+                    "limit_seconds": DAILY_LIMIT_SECONDS, "created": True}
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise

@@ -423,6 +423,289 @@ def public_dev_scorer(*, manifest: dict[str, Any], runtime_root: Path,
     return score_files
 
 
+def _resume_short_profile_scoring_locked(*, manifest_path: Path, result_root: Path,
+                                         archive_root: Path,
+                                         scorer: Callable[[str, Mapping[str, bytes]], int | float],
+                                         clock: Callable[[], float] = time.time,
+                                         ledger_path: Path | None = None) -> dict[str, Any]:
+    """Resume post-freeze short-profile scoring without replaying arm work.
+
+    Each public DEV scorer call is prepaid for its existing 3600-second
+    timeout plus 60 seconds of cleanup before invoking the unchanged scoring
+    protocol. Per-arm results are durable. A restarted STARTED call becomes
+    UNKNOWN and is never retried; later unstarted scorer arms may continue.
+    """
+    from .daily_budget import (
+        DEFAULT_SCORE_OVERHEAD_RESERVE_SECONDS, SCORE_TIMEOUT_SECONDS,
+        DailyBudgetError, DailyBudgetLedger, resolve_daily_ledger_path,
+    )
+
+    manifest_path = Path(manifest_path)
+    result_root, archive_root = Path(result_root), Path(archive_root)
+    manifest = _read_manifest(manifest_path)
+    profile_id, _ = manifest_profile(manifest)
+    if profile_id != BL043_SHORT_PROFILE_ID:
+        raise SeriesAdmissionError("scoring resume requires the pinned BL-043 short profile")
+    freeze_path = archive_root / "global-freeze.json"
+    if freeze_path.is_symlink() or not freeze_path.is_file() or not verify_archive_index(archive_root):
+        raise SeriesAdmissionError("short scoring resume requires an indexed global freeze")
+    freeze = _read_object(freeze_path, "global freeze")
+    result_freeze_path = result_root / "global-freeze.json"
+    if result_freeze_path.is_symlink() or not result_freeze_path.is_file():
+        raise SeriesAdmissionError("result root is missing the durable global freeze")
+    result_freeze = _read_object(result_freeze_path, "result global freeze")
+    archived_manifest = _read_object(archive_root / "experiment-manifest.json", "archived manifest")
+    result_manifest = _read_object(result_root / "experiment-manifest.json", "result manifest")
+    if (freeze.get("schema") != "bananloop-autonomous-v01-global-freeze-v1"
+            or freeze.get("manifest_sha256") != manifest["manifest_sha256"]
+            or archived_manifest != manifest or result_manifest != manifest
+            or result_freeze != freeze
+            or freeze.get("arm_count") != EXPECTED_TASK_COUNT * 2
+            or not isinstance(freeze.get("frozen_arm_files"), dict)
+            or not _archive_matches_freeze(archive_root, freeze["frozen_arm_files"])):
+        raise SeriesAdmissionError("global freeze does not match the short manifest/archive")
+    frozen_files = freeze["frozen_arm_files"]
+    freeze_sha = sha256_file(freeze_path)
+    state_path = result_root / "scoring-state.json"
+    archive_state_path = archive_root / "scoring-state.json"
+    if state_path.exists() or archive_state_path.exists():
+        state = _read_object(state_path if state_path.exists() else archive_state_path,
+                             "scoring state")
+        if (state.get("schema") != "bananloop-autonomous-v01-short-scoring-state-v1"
+                or state.get("execution_profile_id") != BL043_SHORT_PROFILE_ID
+                or state.get("manifest_sha256") != manifest["manifest_sha256"]
+                or state.get("global_freeze_sha256") != freeze_sha
+                or not isinstance(state.get("arms"), dict)
+                or set(state.get("arms", {})) != {
+                    f"{task_id}--{system}" for task_id in TASK_IDS
+                    for system in ("codex_direct", "bananloop_full")
+                }):
+            raise SeriesAdmissionError("scoring state is bound to another manifest/freeze")
+    else:
+        state = {"schema": "bananloop-autonomous-v01-short-scoring-state-v1",
+                 "execution_profile_id": BL043_SHORT_PROFILE_ID,
+                 "manifest_sha256": manifest["manifest_sha256"],
+                 "global_freeze_sha256": freeze_sha,
+                 "arms": {f"{task_id}--{system}": {"status": "PENDING"}
+                          for task_id in TASK_IDS
+                          for system in ("codex_direct", "bananloop_full")}}
+
+    def persist() -> None:
+        _atomic_json(state_path, state)
+        _atomic_json(archive_state_path, state)
+        _index_archive(archive_root, manifest["manifest_sha256"])
+
+    def unknown_score_row(task_id: str, system: str) -> dict[str, Any]:
+        arm_id = f"{task_id}--{system}"
+        record = _read_object(archive_root / arm_id / "result.json", "frozen arm result")
+        result = record.get("result")
+        if not isinstance(result, dict):
+            raise SeriesAdmissionError("frozen arm result is malformed during scoring recovery")
+        usage = result.get("usage")
+        return {"status": "SCORER_UNKNOWN", "raw_score": None,
+                "arm_status": result.get("status"),
+                "usage": usage if isinstance(usage, dict) and usage else "UNKNOWN",
+                "failure_type": "PROCESS_INTERRUPTED_AFTER_SCORE_PREPAY"}
+
+    # A previous process may have died after prepayment/STARTED. That arm is
+    # consumed and uncertain, so turn it into UNKNOWN without calling scorer.
+    recovered = False
+    for arm_id, item in state["arms"].items():
+        if isinstance(item, dict) and item.get("status") == "STARTED":
+            task_id, system = arm_id.rsplit("--", 1)
+            item["status"] = "SCORER_UNKNOWN"
+            item["score_row"] = unknown_score_row(task_id, system)
+            item["reason"] = "PROCESS_INTERRUPTED_AFTER_SCORE_PREPAY"
+            recovered = True
+    if recovered:
+        persist()
+
+    ledger = DailyBudgetLedger(ledger_path or resolve_daily_ledger_path(), clock=clock)
+    try:
+        for task_id in TASK_IDS:
+            cached: dict[str, dict[str, Any]] = {}
+            for system in ("codex_direct", "bananloop_full"):
+                arm_id = f"{task_id}--{system}"
+                arm_state = state["arms"].get(arm_id)
+                if not isinstance(arm_state, dict):
+                    raise SeriesAdmissionError("short scoring state lacks an arm entry")
+                status = arm_state.get("status")
+                if status in {"SCORED", "SCORER_FAILED", "MISSING_OUTPUT", "UNKNOWN_OUTPUT",
+                              "INVALID_OUTPUT", "CORRUPT_OUTPUT", "UNKNOWN", "SCORER_UNKNOWN"}:
+                    row = arm_state.get("score_row")
+                    if isinstance(row, dict):
+                        cached[system] = row
+                    continue
+                if status != "PENDING":
+                    raise SeriesAdmissionError(f"unsupported short score arm state: {status}")
+                try:
+                    reserved = ledger.reserve_score(
+                        manifest_sha256=manifest["manifest_sha256"], task_id=task_id,
+                        system=system, profile_id=profile_id,
+                    )
+                except DailyBudgetError as exc:
+                    persist()
+                    summary_path = archive_root / "summary.json"
+                    summary = (_read_object(summary_path, "series summary")
+                               if summary_path.is_file() else {})
+                    summary.update(status="SCORING_PAUSED_BUDGET",
+                                   execution_profile_id=BL043_SHORT_PROFILE_ID,
+                                   next_score_task=task_id,
+                                   next_score_system=system,
+                                   scoring_state="scoring-state.json")
+                    _atomic_json(summary_path, summary)
+                    _index_archive(archive_root, manifest["manifest_sha256"])
+                    return {"status": "SCORING_PAUSED_BUDGET", "task_id": task_id,
+                            "system": system, "reason": str(exc),
+                            "completed_score_arms": sum(
+                                item.get("status") not in {"PENDING", "STARTED"}
+                                for item in state["arms"].values()
+                            ), "scores": None}
+                if reserved.get("created") is not True:
+                    arm_state.update(status="SCORER_UNKNOWN",
+                                     score_row=unknown_score_row(task_id, system),
+                                     reason="PREPAID_SCORE_HAS_NO_TERMINAL_RECEIPT")
+                    persist()
+                    summary_path = archive_root / "summary.json"
+                    summary = (_read_object(summary_path, "series summary")
+                               if summary_path.is_file() else {})
+                    summary.update(status="SCORING_UNKNOWN",
+                                   execution_profile_id=BL043_SHORT_PROFILE_ID,
+                                   scoring_state="scoring-state.json")
+                    _atomic_json(summary_path, summary)
+                    _index_archive(archive_root, manifest["manifest_sha256"])
+                    return {"status": "SCORING_UNKNOWN", "task_id": task_id,
+                            "system": system, "scores": None}
+                arm_state.update(status="STARTED", score_day=reserved["day"],
+                                 prepaid_seconds=SCORE_TIMEOUT_SECONDS +
+                                 DEFAULT_SCORE_OVERHEAD_RESERVE_SECONDS)
+                persist()
+                # score_frozen_pair visits Direct then Full. Skip the other
+                # pending arm; it receives its own reservation on this or a
+                # later day. Existing terminal rows are supplied from state.
+                call_number = int("codex_direct" in cached)
+                target_result: dict[str, Any] | None = None
+
+                class _SkipUnreservedArm(RuntimeError):
+                    pass
+
+                def one_arm_score(current_task: str, files: Mapping[str, bytes]) -> float:
+                    nonlocal call_number
+                    current_system = ("codex_direct", "bananloop_full")[call_number]
+                    call_number += 1
+                    if current_system != system:
+                        raise _SkipUnreservedArm(current_system)
+                    if not _archive_matches_freeze(archive_root, frozen_files):
+                        raise SeriesAdmissionError("archive changed before prepaid scorer invocation")
+                    return scorer(current_task, files)
+
+                def save_one(current_system: str, row: dict[str, Any]) -> None:
+                    nonlocal target_result
+                    if current_system != system or (
+                            row.get("status") == "SCORER_FAILED"
+                            and row.get("failure_type") == "_SkipUnreservedArm"):
+                        return
+                    target_result = dict(row)
+                    arm_state.update(status=row["status"], score_row=dict(row))
+                    persist()
+
+                score_frozen_pair(
+                    archive_root, task_id, one_arm_score,
+                    cached_arm_scores=cached, on_arm_score=save_one,
+                )
+                if target_result is None:
+                    arm_state.update(status="UNKNOWN", reason="SCORER_RETURNED_WITHOUT_ARM_RECEIPT")
+                    persist()
+                    return {"status": "SCORING_UNKNOWN", "task_id": task_id,
+                            "system": system, "scores": None}
+                cached[system] = target_result
+                if not _archive_matches_freeze(archive_root, frozen_files):
+                    raise SeriesAdmissionError("scorer mutated globally frozen arm artifacts")
+            if all(system in cached for system in ("codex_direct", "bananloop_full")):
+                pair_score = {"task_id": task_id, "manifest_sha256": manifest["manifest_sha256"],
+                              "arms": {system: cached[system]
+                                       for system in ("codex_direct", "bananloop_full")}}
+                score_path = archive_root / "scores" / f"{task_id}.json"
+                if score_path.exists():
+                    if _read_object(score_path, "existing pair score") != pair_score:
+                        raise SeriesAdmissionError("existing pair score differs from durable arm score state")
+                else:
+                    _atomic_json(score_path, pair_score, replace=False)
+                persist()
+        partial_unknown = any(item.get("status") == "SCORER_UNKNOWN"
+                              for item in state["arms"].values())
+        completed_scores = [_read_object(archive_root / "scores" / f"{task_id}.json", "pair score")
+                            for task_id in TASK_IDS
+                            if (archive_root / "scores" / f"{task_id}.json").is_file()]
+        summary = {"status": "ARCHIVED_WITH_SCORING_UNKNOWN" if partial_unknown
+                   else "ARCHIVED_AND_SCORED", "arm_count": EXPECTED_TASK_COUNT * 2,
+                   "execution_profile_id": BL043_SHORT_PROFILE_ID,
+                   "task_count": EXPECTED_TASK_COUNT, "scores": completed_scores,
+                   "unknown_score_arms": [arm_id for arm_id, item in state["arms"].items()
+                                           if item.get("status") == "SCORER_UNKNOWN"]}
+        _atomic_json(archive_root / "summary.json", summary)
+        _index_archive(archive_root, manifest["manifest_sha256"])
+        if not verify_archive_index(archive_root):
+            raise SeriesAdmissionError("short scoring archive index failed final verification")
+        return {"status": summary["status"], "terminal_arms": EXPECTED_TASK_COUNT * 2,
+                "unlaunched_arms": 0, "archive": str(archive_root),
+                "scores": completed_scores,
+                "archive_index_sha256": hashlib.sha256(
+                    (archive_root / "SHA256SUMS.json").read_bytes()).hexdigest()}
+    finally:
+        ledger.close()
+
+
+def resume_short_profile_scoring(*, manifest_path: Path, result_root: Path,
+                                 archive_root: Path,
+                                 scorer: Callable[[str, Mapping[str, bytes]], int | float],
+                                 clock: Callable[[], float] = time.time,
+                                 ledger_path: Path | None = None) -> dict[str, Any]:
+    """Serialize concurrent resume processes for one archive scoring queue."""
+    archive_root = Path(archive_root)
+    lock_path = archive_root.parent / f".{archive_root.name}.scoring.lock"
+    if lock_path.is_symlink():
+        raise SeriesAdmissionError("scoring lock path must not be a symlink")
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        with os.fdopen(fd, "a+b") as lock_file:
+            if os.name == "nt":
+                import msvcrt
+                lock_file.seek(0, os.SEEK_END)
+                if lock_file.tell() == 0:
+                    lock_file.write(b"\0")
+                    lock_file.flush()
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                try:
+                    return _resume_short_profile_scoring_locked(
+                        manifest_path=manifest_path, result_root=result_root,
+                        archive_root=archive_root, scorer=scorer, clock=clock,
+                        ledger_path=ledger_path,
+                    )
+                finally:
+                    lock_file.seek(0)
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                try:
+                    return _resume_short_profile_scoring_locked(
+                        manifest_path=manifest_path, result_root=result_root,
+                        archive_root=archive_root, scorer=scorer, clock=clock,
+                        ledger_path=ledger_path,
+                    )
+                finally:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    finally:
+        # fd ownership transfers to fdopen after entering the context.
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def execute_production_cli(*, manifest_path: Path, preflight_path: Path,
                            candidate_checkout: Path, runtime_root: Path,
                            authorization_path: Path, trust_policy_path: Path | None,
@@ -1223,6 +1506,11 @@ def run_authorized_batch(*, manifest_path: Path, preflight_path: Path,
                     "unlaunched_arms": 0, "archive": str(archive_root), "scores": None,
                     "archive_index_sha256": hashlib.sha256(
                         (archive_root / "SHA256SUMS.json").read_bytes()).hexdigest()}
+        if profile_id == BL043_SHORT_PROFILE_ID:
+            return resume_short_profile_scoring(
+                manifest_path=manifest_path, result_root=result_root,
+                archive_root=archive_root, scorer=scorer, clock=clock,
+            )
         scores = []
         for task_id in TASK_IDS:
             if not _archive_matches_freeze(archive_root, frozen_files):

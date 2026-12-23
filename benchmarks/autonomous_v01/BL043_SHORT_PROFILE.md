@@ -25,7 +25,7 @@ try:
     if not reservation["created"]:
         raise RuntimeError("pair was already reserved; do not start it again")
     # Dispatch both arms as a pair, each with a fresh 600-second deadline.
-    # Charge scoring and cleanup with unique stable IDs when they complete.
+    # Production scoring pre-pays each 3600-second evaluator arm via reserve_score.
     print(ledger.snapshot())
 finally:
     ledger.close()
@@ -33,13 +33,16 @@ finally:
 
 The reservation charges 1200 arm seconds plus the requested per-pair overhead
 reserve atomically before either arm launches. Production integration charges
-measured pre-dispatch preparation and reserves another 360 seconds for scoring
-and cleanup. It refuses to start if that reserve
-does not fit before local midnight or within the daily 5400-second limit.
+measured pre-dispatch preparation and reserves 360 seconds for pair setup and
+cleanup. Each public DEV scoring arm separately reserves its existing 3600
+second evaluator deadline plus 300 seconds for score setup, archive updates,
+and cleanup before invoking the
+scorer. If the full reserve cannot fit in today's remaining time or before
+midnight, that operation stays pending and waits for another day.
 Preparation, scoring and other completed work are charged using stable unique
 IDs. Repeating an operation ID is idempotent. Do not retry a consumed/UNKNOWN
-pair on a later day: the original durable reservation remains in the ledger,
-and the repeated call returns `created=False`.
+pair or score arm on a later day: the original durable reservation remains in
+the ledger, and the repeated call returns `created=False`.
 New work on a later Yekaterinburg calendar day uses that day's remaining budget.
 Clock rollback fails closed. The production batch path uses this ledger before
 consuming the one-use handoff/authorization and before either arm starts.
@@ -58,6 +61,42 @@ python -m benchmarks.autonomous_v01.runner preflight --execution-profile BL-043-
 
 Omitting `--execution-profile` preserves the legacy 3600-second behavior.
 Short-profile manifests carry a separate profile ID and digest.
+
+## Resume post-freeze scoring
+
+After the final batch writes `global-freeze.json`, scoring runs only when each
+individual arm score can first reserve 3900 seconds. A budget shortfall returns
+`SCORING_PAUSED_BUDGET`; the archive contains durable per-arm score state and
+the global freeze, so run this command on the next day without running an arm
+batch again:
+
+```sh
+python -c 'from benchmarks.autonomous_v01.series_authorization import trusted_runner_binding; print(trusted_runner_binding())'
+python -m benchmarks.autonomous_v01.runner resume-scoring \
+  --manifest manifest.json --runtime-root "$RUNTIME_ROOT" \
+  --result-root "$RESULT_ROOT" --archive-root "$ARCHIVE_ROOT" \
+  --trusted-runner-checkout "$RUNNER_CHECKOUT" --trusted-runner-sha "$RUNNER_SHA" \
+  --trusted-runner-tree-sha256 "$RUNNER_TREE_SHA256"
+```
+
+Set the three `RUNNER_*` values from the binding output. A scorer arm is
+reserved once per manifest/task/system and its existing 3600-second public DEV
+timeout remains in force. If the process dies after reservation but before a
+terminal per-arm score receipt, the arm is recorded `SCORER_UNKNOWN` and is
+never retried; resume continues with later unstarted scorer arms. Completed
+arm scores and pair reports are reused. The pause granularity is one scored
+arm (not one whole pair); the evaluator/scoring protocol and Full/Direct arm
+budgets remain unchanged.
+
+Offline full 12×2 frozen-scoring route, fake time, budget pause, later-day
+resume, final re-entry, and UNKNOWN no-replay verification:
+
+```sh
+uv run --with pytest python -m pytest -q \
+  tests/test_autonomous_v01_short_scoring_resume.py \
+  tests/test_autonomous_v01_daily_budget.py \
+  tests/test_autonomous_v01_paired_scoring.py
+```
 
 Offline API verification:
 

@@ -66,6 +66,50 @@ def test_pair_that_cannot_finish_before_midnight_is_not_started(tmp_path: Path):
     ledger.close()
 
 
+def test_score_is_prepaid_once_with_timeout_and_cleanup_margin(tmp_path: Path):
+    now = [epoch("2026-12-23T09:00:00")]
+    ledger = DailyBudgetLedger(tmp_path / "day.sqlite3", clock=lambda: now[0])
+    reservation = ledger.reserve_score(
+        manifest_sha256="a" * 64, task_id="task-one", system="codex_direct",
+        profile_id="BL-043-12x2-600s-v1",
+    )
+    assert reservation["created"] is True
+    assert reservation["used_seconds"] == 3900
+    now[0] += 3600
+    repeated = ledger.reserve_score(
+        manifest_sha256="a" * 64, task_id="task-one", system="codex_direct",
+        profile_id="BL-043-12x2-600s-v1",
+    )
+    assert repeated["created"] is False
+    assert repeated["used_seconds"] == 3900
+    ledger.close()
+
+
+def test_score_refuses_to_start_if_its_full_deadline_cannot_fit_today(tmp_path: Path):
+    now = epoch("2026-12-23T23:10:00")
+    ledger = DailyBudgetLedger(tmp_path / "day.sqlite3", clock=lambda: now)
+    with pytest.raises(DailyBudgetError, match="before midnight"):
+        ledger.reserve_score(
+            manifest_sha256="b" * 64, task_id="task-one", system="bananloop_full",
+            profile_id="BL-043-12x2-600s-v1",
+        )
+    assert ledger.snapshot()["used_seconds"] == 0
+    ledger.close()
+
+
+def test_score_requires_full_timeout_when_exactly_1200_seconds_remain(tmp_path: Path):
+    now = epoch("2026-12-23T09:00:00")
+    ledger = DailyBudgetLedger(tmp_path / "day.sqlite3", clock=lambda: now)
+    ledger.charge("prior-work", 4200, category="preparation")
+    assert ledger.snapshot()["remaining_seconds"] == 1200
+    with pytest.raises(DailyBudgetError, match="insufficient daily budget"):
+        ledger.reserve_score(
+            manifest_sha256="c" * 64, task_id="task-one", system="codex_direct",
+            profile_id="BL-043-12x2-600s-v1",
+        )
+    ledger.close()
+
+
 def test_exact_pair_budget_is_refused_when_cleanup_must_be_reserved(tmp_path: Path):
     now = epoch("2026-12-23T10:00:00")
     ledger = DailyBudgetLedger(tmp_path / "day.sqlite3", clock=lambda: now)
