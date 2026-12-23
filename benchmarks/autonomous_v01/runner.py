@@ -1376,13 +1376,24 @@ class CodexDirectBackend:
                 "including interpreter startup and imports; do not rely on that kill "
                 "allowance as extra optimization time.\n"
             )
+        adapter = task.get("adapter", {})
+        candidate = adapter.get("candidate_path") if isinstance(adapter, dict) else None
+        output_mapping = ""
+        if candidate:
+            public_path = adapter.get("public_output_path", "/app/output")
+            output_mapping = (
+                f"\n\nWorkspace output mapping: {public_path} is the evaluator-side path. "
+                f"In this repository edit `{candidate}` and keep any required helper files beside it. "
+                "Do not create or write /app/output on this host. The harness captures the "
+                "repository candidate directory. Run the pinned DEV command on your implementation "
+                "before finishing, even if the evaluator-side directory is absent.\n"
+            )
         prompt = (
             "You are the Codex Direct arm in a preregistered AutoResearchExam study. "
             "Work only in this repository. Iteratively inspect the task, implement and improve "
             "the required candidate, run the pinned public DEV evaluator, read its numeric feedback, "
-            "and continue improving while useful until the absolute task deadline. Keep your "
-            "final deliverable in the task's declared output directory; the harness captures those "
-            "bytes as-is when time expires. Never access private grader or hidden data, and do not "
+            "and continue improving while useful until the absolute task deadline. "
+            "Never access private grader or hidden data, and do not "
             "use arbitrary external services. Use required Orca ChatGPT consultation only as "
             "permitted by project instructions, without private or hidden benchmark material. Use "
             "only the pinned public DEV command through the host evaluator proxy for scoring; do "
@@ -1390,11 +1401,11 @@ class CodexDirectBackend:
             "absolute interpreter path or invoke public_dev_cli through another executable: PATH "
             "routes the printed command through the trusted proxy, while alternate invocations "
             "run outside it and cannot produce evaluator receipts. "
-            "not compare against another arm. If project instructions require an Orca ChatGPT consultation but its "
+            "Do not compare against another arm. If project instructions require an Orca ChatGPT consultation but its "
             "browser is unavailable, report the exact error and continue the benchmark work when "
             "the task and pinned DEV command remain available; consultation failure alone does not "
             "block this arm. Never send hidden benchmark material to chat. Do not claim a DEV score "
-            "unless the host evaluator produced a feedback receipt. Task:\n\n" + instruction + "\n\nPinned DEV command: "
+            "unless the host evaluator produced a feedback receipt. Task:\n\n" + instruction + output_mapping + "\n\nPinned DEV command: "
             + shlex.join(dev_command) + task_advisory
             + f"\nReasoning setting: {self.reasoning}."
         )

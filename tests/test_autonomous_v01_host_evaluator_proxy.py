@@ -660,6 +660,8 @@ def test_codex_direct_uses_narrow_host_evaluator_add_dir_and_no_docker_override(
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "candidate"], check=True)
     base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
     source_instruction = source / "instruction.md"
+    task["adapter"]["public_output_path"] = "/app/output/estimator.py"
+    source_instruction.write_text("Write /app/output/estimator.py", encoding="utf-8")
     instruction_sha = hashlib.sha256(source_instruction.read_bytes()).hexdigest()
     task["instruction_sha256"] = instruction_sha
     runtime["dev_command"] = ["python", *runtime["dev_command"][1:]]
@@ -685,7 +687,11 @@ def test_codex_direct_uses_narrow_host_evaluator_add_dir_and_no_docker_override(
         "assert args.count('--add-dir')==1 and spool.name=='requests'\n"
         "assert '/var/run/docker.sock' not in str(args)\n"
         "assert not any(k in os.environ for k in ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_CERT_PATH','DOCKER_TLS_VERIFY'))\n"
-        "candidate=repo/" + repr(CANDIDATE_PATH) + "; candidate.write_text('host-scored-bytes')\n"
+        "assert (repo/'TASK-INSTRUCTION.md').read_text() == 'Write /app/output/estimator.py'\n"
+        "mapping=prompt.split('Write /app/output/estimator.py')[1].split('Pinned DEV command:')[0]\n"
+        "assert 'Do not create or write /app/output' in mapping\n"
+        "candidate=repo/mapping.split('In this repository edit `')[1].split('`')[0]\n"
+        "candidate.write_text('host-scored-bytes')\n"
         "evaluated=subprocess.run([\"python\", " + repr("-m") + ", "
         + repr("benchmarks.autoresearchexam.public_dev_cli") + ", " + repr("score") + ", "
         + repr("--task-id") + ", " + repr(TASK_ID) + ", "
@@ -848,10 +854,11 @@ def test_codex_direct_prompt_explicitly_states_carps_candidate_deadline(tmp_path
     subprocess.run(["git", "-C", str(repo), "commit", "-qm", "carps candidate"], check=True)
     base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
     instruction = source / "instruction.md"
-    instruction.write_text("Select points within time_budget_s.\n", encoding="utf-8")
+    instruction.write_text("Write /app/output/select_subset.py. Select points within time_budget_s.\n", encoding="utf-8")
     instruction_sha = hashlib.sha256(instruction.read_bytes()).hexdigest()
     task.update(task_id=task_id, instruction_sha256=instruction_sha,
-                adapter={"adapter_id": "carps-public-v1", "candidate_path": candidate_path})
+                adapter={"adapter_id": "carps-public-v1", "candidate_path": candidate_path,
+                         "public_output_path": "/app/output/select_subset.py"})
     runtime["dev_command"] = ["python", "-m", "benchmarks.autoresearchexam.public_dev_cli", "score",
                               "--task-id", task_id, "--candidate", candidate_path,
                               "--source-task", str(source.resolve()), "--image", IMAGE,
@@ -885,6 +892,9 @@ def test_codex_direct_prompt_explicitly_states_carps_candidate_deadline(tmp_path
 
     assert result["status"] == "COMPLETED"
     prompt = prompt_capture.read_text(encoding="utf-8")
+    assert "Workspace output mapping: /app/output/select_subset.py is the evaluator-side path" in prompt
+    assert f"In this repository edit `{candidate_path}`" in prompt
+    assert f"--candidate {candidate_path}" in prompt
     assert "time_budget_s=10.0" in prompt
     assert "must return a valid k-index subset within that budget on every cloud" in prompt
     assert "do not rely on that kill allowance as extra optimization time" in prompt
