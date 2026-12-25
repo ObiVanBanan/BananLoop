@@ -1,0 +1,965 @@
+{
+  "artifacts": {
+    "clean_build_receipt": {
+      "path": "pair-work/carps-star-discrepancy-subset-select--codex_direct/benchmarks/autoresearchexam/public-evaluator-attestations/carps-public-image-rebuild-evidence.json",
+      "sha256": "e1903fac12bf04808d074ac07a9735edfd95a3329d9b14154e302d6fcd12e2d3"
+    },
+    "full_preflight": {
+      "path": "runtime/full-preflight.json",
+      "sha256": "00a4fcfc9da41cb278367fd400b9bad911dd58a0cc5c27d5b793e014d65c648e"
+    },
+    "full_single_manifest": {
+      "path": "runtime/full-single-manifest.json",
+      "sha256": "b4e6cca2b2a93b79095be66b6555f8653fd5e83572960d12fd56d7e0e63bd7c6"
+    },
+    "image_comparison": {
+      "path": "pair-work/carps-star-discrepancy-subset-select--codex_direct/benchmarks/autoresearchexam/public-evaluator-attestations/carps-public-image-comparison.json",
+      "sha256": "46170154d7b6db0922b52fe5d97a5fab8f47cb601a54378c2d3707d50b6756d1"
+    },
+    "image_layer_content_audit": {
+      "path": "pair-work/carps-star-discrepancy-subset-select--codex_direct/benchmarks/autoresearchexam/public-evaluator-attestations/carps-public-image-layer-content-audit.json",
+      "sha256": "6854b760684e1d783f02f44e5b02331b471418b4f4176720d1ca3e25080ba773"
+    },
+    "pair_assessment": {
+      "path": "pair-assessment.json",
+      "sha256": "2c286e1ec3d9ad160bdefa2102e2e51b60aba2fa325f774d09a9ab65d7d83d1e"
+    },
+    "pair_preflight": {
+      "path": "runtime/pair-preflight.json",
+      "sha256": "b07ee3ddaf8d1294a9b9fc43962402665a393d78a87bea50b38276dd5334399f"
+    },
+    "runtime_descriptor": {
+      "path": "runtime/carps-star-discrepancy-subset-select.json",
+      "sha256": "17a335f996b18e93b47ae24eeaa85e1c33f33fe592eaf6b02fba48e50a21d2a9"
+    }
+  },
+  "audit_authority": "operator_generated_local_layer_inventory_not_publisher_authenticated",
+  "audit_file_sha256": "6854b760684e1d783f02f44e5b02331b471418b4f4176720d1ca3e25080ba773",
+  "audit_sha256": "2fe77b17763ea4776dce6fb79bc501290732ab564ebd0a5aabba85a908b3d173",
+  "audit_summary": {
+    "changed_entry_count": 5930,
+    "clean_hidden_entry_count": 13,
+    "clean_layer_count": 12,
+    "clean_whiteout_count": 1,
+    "hidden_entry_count": 13,
+    "identical_layer_count": 5,
+    "pinned_layer_count": 12,
+    "review_required_content_difference_count": 1,
+    "unclassified_content_difference_count": 0,
+    "whiteout_count": 1
+  },
+  "aux_cache": {
+    "audit_classification": "LDCONFIG_AUX_CACHE_SEMANTIC_OR_PADDING_DIFFERENCE_REQUIRES_REVIEW",
+    "changed_record_field_counts": {
+      "ctime": 24,
+      "dev": 108,
+      "ino": 24,
+      "struct_padding_hex": 89
+    },
+    "clean_image_raw_bytes": 6869,
+    "clean_image_raw_sha256": "99c16bb475a377a964831097b136f27209840c7557989becb2083c429f4ad9e8",
+    "clean_raw_bytes_observed": 6869,
+    "clean_raw_sha256_observed": "99c16bb475a377a964831097b136f27209840c7557989becb2083c429f4ad9e8",
+    "layer_index_zero_based": 4,
+    "matches_audit": true,
+    "padding_changed_record_count": 89,
+    "padding_records": [
+      {
+        "clean_hex": "7838365f",
+        "pinned_hex": "36342d6c",
+        "soname": "ld-linux-x86-64.so.2"
+      },
+      {
+        "clean_hex": "6962632e",
+        "pinned_hex": "7073782e",
+        "soname": "libacl.so.1"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "736f2e36",
+        "soname": "libanl.so.1"
+      },
+      {
+        "clean_hex": "626e7373",
+        "pinned_hex": "2e32002f",
+        "soname": "libapt-pkg.so.6.0"
+      },
+      {
+        "clean_hex": "2d676e75",
+        "pinned_hex": "6e75782d",
+        "soname": "libapt-private.so.0.0"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "342d6c69",
+        "soname": "libaudit.so.1"
+      },
+      {
+        "clean_hex": "75782d67",
+        "pinned_hex": "32002f6c",
+        "soname": "libblkid.so.1"
+      },
+      {
+        "clean_hex": "622f7838",
+        "pinned_hex": "75782d67",
+        "soname": "libbrotlicommon.so.1"
+      },
+      {
+        "clean_hex": "7073782e",
+        "pinned_hex": "6c69622f",
+        "soname": "libbrotlidec.so.1"
+      },
+      {
+        "clean_hex": "622f7838",
+        "pinned_hex": "342d6c69",
+        "soname": "libbrotlienc.so.1"
+      },
+      {
+        "clean_hex": "6c69622f",
+        "pinned_hex": "70742d70",
+        "soname": "libbz2.so.1.0"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "5f36342d",
+        "soname": "libc.so.6"
+      },
+      {
+        "clean_hex": "6c69626b",
+        "pinned_hex": "2f6c6962",
+        "soname": "libc_malloc_debug.so.0"
+      },
+      {
+        "clean_hex": "676e752f",
+        "pinned_hex": "72656164",
+        "soname": "libcap-ng.so.0"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "75782d67",
+        "soname": "libcap.so.2"
+      },
+      {
+        "clean_hex": "6c69626e",
+        "pinned_hex": "612e736f",
+        "soname": "libcom_err.so.2"
+      },
+      {
+        "clean_hex": "2f6c6962",
+        "pinned_hex": "00000000",
+        "soname": "libcurl-gnutls.so.4"
+      },
+      {
+        "clean_hex": "002f6c69",
+        "pinned_hex": "746c6965",
+        "soname": "libdrop_ambient.so.0"
+      },
+      {
+        "clean_hex": "6c696267",
+        "pinned_hex": "736c2e73",
+        "soname": "libe2p.so.2"
+      },
+      {
+        "clean_hex": "2f6c6962",
+        "pinned_hex": "6f2e3100",
+        "soname": "libevent_core-2.1.so.7"
+      },
+      {
+        "clean_hex": "342d6c69",
+        "pinned_hex": "00000000",
+        "soname": "libexpat.so.1"
+      },
+      {
+        "clean_hex": "72656164",
+        "pinned_hex": "38365f36",
+        "soname": "libexpatw.so.1"
+      },
+      {
+        "clean_hex": "36342d6c",
+        "pinned_hex": "782d676e",
+        "soname": "libext2fs.so.2"
+      },
+      {
+        "clean_hex": "69622f78",
+        "pinned_hex": "6962632e",
+        "soname": "libffi.so.8"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "782d676e",
+        "soname": "libformw.so.6"
+      },
+      {
+        "clean_hex": "736f2e36",
+        "pinned_hex": "6e75782d",
+        "soname": "libgcc_s.so.1"
+      },
+      {
+        "clean_hex": "782d676e",
+        "pinned_hex": "622f7838",
+        "soname": "libgcrypt.so.20"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "7573722f",
+        "soname": "libgdbm.so.6"
+      },
+      {
+        "clean_hex": "5f36342d",
+        "pinned_hex": "00000000",
+        "soname": "libgdbm_compat.so.4"
+      },
+      {
+        "clean_hex": "2f6c6962",
+        "pinned_hex": "74686f6e",
+        "soname": "libgmp.so.10"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "626d642e",
+        "soname": "libgnutls.so.30"
+      },
+      {
+        "clean_hex": "6361702e",
+        "pinned_hex": "002f6c69",
+        "soname": "libgpg-error.so.0"
+      },
+      {
+        "clean_hex": "74686f6e",
+        "pinned_hex": "2f6c6962",
+        "soname": "libgssapi_krb5.so.2"
+      },
+      {
+        "clean_hex": "736c2e73",
+        "pinned_hex": "38365f36",
+        "soname": "libhistory.so.8"
+      },
+      {
+        "clean_hex": "736f2e31",
+        "pinned_hex": "2f6c6962",
+        "soname": "libk5crypto.so.3"
+      },
+      {
+        "clean_hex": "6f756e74",
+        "pinned_hex": "00000000",
+        "soname": "libkeyutils.so.1"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "342d6c69",
+        "soname": "libkrb5.so.3"
+      },
+      {
+        "clean_hex": "342d6c69",
+        "pinned_hex": "00000000",
+        "soname": "libkrb5support.so.0"
+      },
+      {
+        "clean_hex": "36342d6c",
+        "pinned_hex": "6c69626e",
+        "soname": "liblber-2.5.so.0"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "6c69626b",
+        "soname": "libldap-2.5.so.0"
+      },
+      {
+        "clean_hex": "656e742e",
+        "pinned_hex": "69627061",
+        "soname": "libmd.so.0"
+      },
+      {
+        "clean_hex": "6c69622f",
+        "pinned_hex": "38365f36",
+        "soname": "libmemusage.so"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "6f756e74",
+        "soname": "libmenuw.so.6"
+      },
+      {
+        "clean_hex": "69626578",
+        "pinned_hex": "6e75782d",
+        "soname": "libmount.so.1"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "6c69622f",
+        "soname": "libmvec.so.1"
+      },
+      {
+        "clean_hex": "626d642e",
+        "pinned_hex": "622f7838",
+        "soname": "libncursesw.so.6"
+      },
+      {
+        "clean_hex": "69627061",
+        "pinned_hex": "6c696267",
+        "soname": "libnghttp2.so.14"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "2e736f2e",
+        "soname": "libnsl.so.1"
+      },
+      {
+        "clean_hex": "69622f78",
+        "pinned_hex": "5f36342d",
+        "soname": "libnsl.so.2"
+      },
+      {
+        "clean_hex": "5f36342d",
+        "pinned_hex": "626e7373",
+        "soname": "libnss_compat.so.2"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "30002f6c",
+        "soname": "libnss_dns.so.2"
+      },
+      {
+        "clean_hex": "2e38002f",
+        "pinned_hex": "36342d6c",
+        "soname": "libnss_files.so.2"
+      },
+      {
+        "clean_hex": "6f2e3100",
+        "pinned_hex": "6f2e3000",
+        "soname": "libnss_hesiod.so.2"
+      },
+      {
+        "clean_hex": "6f2e3000",
+        "pinned_hex": "38365f36",
+        "soname": "libp11-kit.so.0"
+      },
+      {
+        "clean_hex": "63616c65",
+        "pinned_hex": "656e742e",
+        "soname": "libpam.so.0"
+      },
+      {
+        "clean_hex": "73757070",
+        "pinned_hex": "6c69622f",
+        "soname": "libpam_misc.so.0"
+      },
+      {
+        "clean_hex": "342d6c69",
+        "pinned_hex": "676e752f",
+        "soname": "libpamc.so.0"
+      },
+      {
+        "clean_hex": "622f7838",
+        "pinned_hex": "2d676e75",
+        "soname": "libpanelw.so.6"
+      },
+      {
+        "clean_hex": "622f7838",
+        "pinned_hex": "69622f78",
+        "soname": "libpcprofile.so"
+      },
+      {
+        "clean_hex": "32002f6c",
+        "pinned_hex": "69622f78",
+        "soname": "libpcre2-8.so.0"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "696e7578",
+        "soname": "libperl.so.5.36"
+      },
+      {
+        "clean_hex": "6e752f6c",
+        "pinned_hex": "6361702e",
+        "soname": "libpsl.so.5"
+      },
+      {
+        "clean_hex": "2f6c6962",
+        "pinned_hex": "73757070",
+        "soname": "libpsx.so.2"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "36342d6c",
+        "soname": "libpthread.so.0"
+      },
+      {
+        "clean_hex": "30002f6c",
+        "pinned_hex": "00000000",
+        "soname": "libpython3.so"
+      },
+      {
+        "clean_hex": "612e736f",
+        "pinned_hex": "7838365f",
+        "soname": "libreadline.so.8"
+      },
+      {
+        "clean_hex": "2e736f2e",
+        "pinned_hex": "00000000",
+        "soname": "libresolv.so.2"
+      },
+      {
+        "clean_hex": "782d676e",
+        "pinned_hex": "38365f36",
+        "soname": "librtmp.so.1"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "736f2e31",
+        "soname": "libsasl2.so.2"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "2d6c696e",
+        "soname": "libselinux.so.1"
+      },
+      {
+        "clean_hex": "70742d70",
+        "pinned_hex": "00000000",
+        "soname": "libsemanage.so.2"
+      },
+      {
+        "clean_hex": "6c696e75",
+        "pinned_hex": "6b356372",
+        "soname": "libsmartcols.so.1"
+      },
+      {
+        "clean_hex": "36342d6c",
+        "pinned_hex": "6c696e75",
+        "soname": "libsqlite3.so.0"
+      },
+      {
+        "clean_hex": "2d6c696e",
+        "pinned_hex": "002f6c69",
+        "soname": "libss.so.2"
+      },
+      {
+        "clean_hex": "75782d67",
+        "pinned_hex": "622f7838",
+        "soname": "libssh2.so.1"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "69627063",
+        "soname": "libssl.so.3"
+      },
+      {
+        "clean_hex": "696e7578",
+        "pinned_hex": "622f7838",
+        "soname": "libstdc++.so.6"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "2e38002f",
+        "soname": "libsystemd.so.0"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "69622f78",
+        "soname": "libthread_db.so.1"
+      },
+      {
+        "clean_hex": "746c6965",
+        "pinned_hex": "63616c65",
+        "soname": "libtic.so.6"
+      },
+      {
+        "clean_hex": "7573722f",
+        "pinned_hex": "00000000",
+        "soname": "libtinfo.so.6"
+      },
+      {
+        "clean_hex": "002f6c69",
+        "pinned_hex": "00000000",
+        "soname": "libtirpc.so.3"
+      },
+      {
+        "clean_hex": "696e7578",
+        "pinned_hex": "6e752f6c",
+        "soname": "libudev.so.1"
+      },
+      {
+        "clean_hex": "2e32002f",
+        "pinned_hex": "6e75782d",
+        "soname": "libunistring.so.2"
+      },
+      {
+        "clean_hex": "6c69622f",
+        "pinned_hex": "69626578",
+        "soname": "libutempter.so.0"
+      },
+      {
+        "clean_hex": "69627063",
+        "pinned_hex": "6e75782d",
+        "soname": "libutil.so.1"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "2f6c6962",
+        "soname": "libuuid.so.1"
+      },
+      {
+        "clean_hex": "6b356372",
+        "pinned_hex": "6e75782d",
+        "soname": "libz.so.1"
+      },
+      {
+        "clean_hex": "69622f78",
+        "pinned_hex": "696e7578",
+        "soname": "libzstd.so.1"
+      }
+    ],
+    "path": "var/cache/ldconfig/aux-cache",
+    "pinned_raw_bytes_observed": 6869,
+    "pinned_raw_sha256_observed": "6067b836e62aab1b234d0aabfb7bb2b94950a4a8d3400704c6efd1c215306ddd",
+    "raw_bytes_from_pinned_docker_save": 6869,
+    "raw_sha256_audit": "6067b836e62aab1b234d0aabfb7bb2b94950a4a8d3400704c6efd1c215306ddd",
+    "raw_sha256_observed": "6067b836e62aab1b234d0aabfb7bb2b94950a4a8d3400704c6efd1c215306ddd",
+    "record_count": 108,
+    "record_set_equal": true
+  },
+  "candidate_source_sha": "63831889b5dd67e9da867fdfabcbda36c4f4bf36",
+  "full_attempt": {
+    "evaluator_bundle_review_established": false,
+    "manifest_sha256": "5742f04fb91cc235c33feda0c478e31c58e9e2638141e62323fa7ac674044468",
+    "reason": "evaluator_bundle_review not established; one image content difference remains review-required, image_contents_verified=false; aux-cache evidence is operator-generated and has no reviewer decision.",
+    "scoring_started": false,
+    "verifier": "REJECT",
+    "verifier_job": "verify-fc07d35de71adcdfd11523d599f5ce4443ed17ce"
+  },
+  "image": {
+    "all_12_layers_and_diffids_verified": true,
+    "config_sha256": "sha256:1c894a7d5ae504610537c691f3b9c2bf2da1dcc593b7b9c52a4c8a523ec1dbbd",
+    "docker_image_id": "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2",
+    "docker_save_manifest_media_type": "Docker save v1; media types not carried",
+    "layer_count": 12,
+    "local_save_layer_checks": [
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+        "compressed_sha256_observed": "6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+        "config_rootfs_diff_id": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+        "decompressed_diff_id_audit": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+        "decompressed_diff_id_observed": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+        "docker_save_layer_path": "blobs/sha256/6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+        "index_zero_based": 0
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+        "compressed_sha256_observed": "792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+        "config_rootfs_diff_id": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+        "decompressed_diff_id_audit": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+        "decompressed_diff_id_observed": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+        "docker_save_layer_path": "blobs/sha256/792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+        "index_zero_based": 1
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+        "compressed_sha256_observed": "63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+        "config_rootfs_diff_id": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+        "decompressed_diff_id_audit": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+        "decompressed_diff_id_observed": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+        "docker_save_layer_path": "blobs/sha256/63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+        "index_zero_based": 2
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+        "compressed_sha256_observed": "219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+        "config_rootfs_diff_id": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+        "decompressed_diff_id_audit": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+        "decompressed_diff_id_observed": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+        "docker_save_layer_path": "blobs/sha256/219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+        "index_zero_based": 3
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "bbb8e7c2fd5f82d6656cf09b37eb44288e2921f0ce080d719b53c5d2ee59d99b",
+        "compressed_sha256_observed": "bbb8e7c2fd5f82d6656cf09b37eb44288e2921f0ce080d719b53c5d2ee59d99b",
+        "config_rootfs_diff_id": "sha256:8acc8d01e834809156470336c0305a178916cad73b2628e3ae2567e08ba47914",
+        "decompressed_diff_id_audit": "sha256:8acc8d01e834809156470336c0305a178916cad73b2628e3ae2567e08ba47914",
+        "decompressed_diff_id_observed": "sha256:8acc8d01e834809156470336c0305a178916cad73b2628e3ae2567e08ba47914",
+        "docker_save_layer_path": "blobs/sha256/bbb8e7c2fd5f82d6656cf09b37eb44288e2921f0ce080d719b53c5d2ee59d99b",
+        "index_zero_based": 4
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "e3fb2316801746417e36bac93b60111924cb79490aef160d60a1a067a9a999d7",
+        "compressed_sha256_observed": "e3fb2316801746417e36bac93b60111924cb79490aef160d60a1a067a9a999d7",
+        "config_rootfs_diff_id": "sha256:45eedfeb995ae307df76a04281510eaeba48a46cb2ad9e314f728cd4982f98ac",
+        "decompressed_diff_id_audit": "sha256:45eedfeb995ae307df76a04281510eaeba48a46cb2ad9e314f728cd4982f98ac",
+        "decompressed_diff_id_observed": "sha256:45eedfeb995ae307df76a04281510eaeba48a46cb2ad9e314f728cd4982f98ac",
+        "docker_save_layer_path": "blobs/sha256/e3fb2316801746417e36bac93b60111924cb79490aef160d60a1a067a9a999d7",
+        "index_zero_based": 5
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "e5e79c78d798ee9eb5a06aaabce106ba1265112aafc309f94f64e98722a240f3",
+        "compressed_sha256_observed": "e5e79c78d798ee9eb5a06aaabce106ba1265112aafc309f94f64e98722a240f3",
+        "config_rootfs_diff_id": "sha256:df54d24bd4256bc52f231f21279522559804b91c0b566d7f17b56135416bf056",
+        "decompressed_diff_id_audit": "sha256:df54d24bd4256bc52f231f21279522559804b91c0b566d7f17b56135416bf056",
+        "decompressed_diff_id_observed": "sha256:df54d24bd4256bc52f231f21279522559804b91c0b566d7f17b56135416bf056",
+        "docker_save_layer_path": "blobs/sha256/e5e79c78d798ee9eb5a06aaabce106ba1265112aafc309f94f64e98722a240f3",
+        "index_zero_based": 6
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "bcd3d62a5c11839d972ceadd6bc6bbc8e1b2cff5e92c2f2346383fc12b27c314",
+        "compressed_sha256_observed": "bcd3d62a5c11839d972ceadd6bc6bbc8e1b2cff5e92c2f2346383fc12b27c314",
+        "config_rootfs_diff_id": "sha256:d728b9dc0ddb953be455cc2bed1657b89f701c6c8dcd1a6b19806ff1fbc50792",
+        "decompressed_diff_id_audit": "sha256:d728b9dc0ddb953be455cc2bed1657b89f701c6c8dcd1a6b19806ff1fbc50792",
+        "decompressed_diff_id_observed": "sha256:d728b9dc0ddb953be455cc2bed1657b89f701c6c8dcd1a6b19806ff1fbc50792",
+        "docker_save_layer_path": "blobs/sha256/bcd3d62a5c11839d972ceadd6bc6bbc8e1b2cff5e92c2f2346383fc12b27c314",
+        "index_zero_based": 7
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "d0909ab7d5e6a335594608102033c4b4ef543a8f5feeb240a819ef22c8b1422e",
+        "compressed_sha256_observed": "d0909ab7d5e6a335594608102033c4b4ef543a8f5feeb240a819ef22c8b1422e",
+        "config_rootfs_diff_id": "sha256:745abf70ee81b21c6f1d7ddd53906146ebccb05ecc954dea35cf809f957a96ae",
+        "decompressed_diff_id_audit": "sha256:745abf70ee81b21c6f1d7ddd53906146ebccb05ecc954dea35cf809f957a96ae",
+        "decompressed_diff_id_observed": "sha256:745abf70ee81b21c6f1d7ddd53906146ebccb05ecc954dea35cf809f957a96ae",
+        "docker_save_layer_path": "blobs/sha256/d0909ab7d5e6a335594608102033c4b4ef543a8f5feeb240a819ef22c8b1422e",
+        "index_zero_based": 8
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "6ff151e29cbd5d294faa514ad47036d11fb422fac72f6f899de22f0f416c1724",
+        "compressed_sha256_observed": "6ff151e29cbd5d294faa514ad47036d11fb422fac72f6f899de22f0f416c1724",
+        "config_rootfs_diff_id": "sha256:9bf2b00f3ac8ed7a66b604bfdad67477bcdc883a5db456fbd99d4f9e16e67e4d",
+        "decompressed_diff_id_audit": "sha256:9bf2b00f3ac8ed7a66b604bfdad67477bcdc883a5db456fbd99d4f9e16e67e4d",
+        "decompressed_diff_id_observed": "sha256:9bf2b00f3ac8ed7a66b604bfdad67477bcdc883a5db456fbd99d4f9e16e67e4d",
+        "docker_save_layer_path": "blobs/sha256/6ff151e29cbd5d294faa514ad47036d11fb422fac72f6f899de22f0f416c1724",
+        "index_zero_based": 9
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "cd877a862ad14a326c92f3ca8edc5508014f98e9e8e47bdb2ce60ea471e4f4f4",
+        "compressed_sha256_observed": "cd877a862ad14a326c92f3ca8edc5508014f98e9e8e47bdb2ce60ea471e4f4f4",
+        "config_rootfs_diff_id": "sha256:94f8d29f6d012f03d507362b7a912d6ecd8cbe83f313d9e5186105fd91e6b06e",
+        "decompressed_diff_id_audit": "sha256:94f8d29f6d012f03d507362b7a912d6ecd8cbe83f313d9e5186105fd91e6b06e",
+        "decompressed_diff_id_observed": "sha256:94f8d29f6d012f03d507362b7a912d6ecd8cbe83f313d9e5186105fd91e6b06e",
+        "docker_save_layer_path": "blobs/sha256/cd877a862ad14a326c92f3ca8edc5508014f98e9e8e47bdb2ce60ea471e4f4f4",
+        "index_zero_based": 10
+      },
+      {
+        "all_diff_ids_match": true,
+        "compressed_digest_match": true,
+        "compressed_sha256_audit": "6c11a46b91d06b328037c4cf49461df1f8c6448b1869ad74053b128aa8e37ace",
+        "compressed_sha256_observed": "6c11a46b91d06b328037c4cf49461df1f8c6448b1869ad74053b128aa8e37ace",
+        "config_rootfs_diff_id": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+        "decompressed_diff_id_audit": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+        "decompressed_diff_id_observed": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+        "docker_save_layer_path": "blobs/sha256/6c11a46b91d06b328037c4cf49461df1f8c6448b1869ad74053b128aa8e37ace",
+        "index_zero_based": 11
+      }
+    ],
+    "oci_projection_origin": "locally_generated_from_docker_save_not_source_registry_manifest",
+    "platform": "linux/amd64",
+    "reference": "bananloop-are-carps-public-dev:1.1.0",
+    "registry_manifest_digest": null
+  },
+  "independent_review_decision": {
+    "classification": "ACCEPT_SEMANTICALLY_INERT_FOR_THE_EXACT_REVIEWED_BYTES_ONLY",
+    "formal_project_image_contents_verified": false,
+    "full_gate_cleared": false,
+    "publisher_authenticated": false,
+    "rationale": "Pinned bytes and all layer chains were independently verified; sole review-required difference is 4-byte alignment padding in 89 records and parsed records/fields are equal. Contract requires formal verifier to decide; no manual flag or claim change."
+  },
+  "limitations": [
+    "The complete protocol review digest and nested auxiliary-cache digest cover different objects. Both were reproduced offline on 2026-12-26.",
+    "Docker save and locally projected OCI descriptors do not establish original registry manifest or publisher signature.",
+    "Layer evidence and glibc behavior do not establish provenance of the padding bytes.",
+    "Independent report was not part of already frozen Full goal; no later injection or new Full dispatch occurred."
+  ],
+  "local_docker_save_checks": {
+    "clean": {
+      "all_layers_and_diffids_verified": true,
+      "archive_sha256": "80b368f5b15067d2d11cb416d5a29d3ef5a6a3727324cdb68a56e77e1faa7da0",
+      "config_sha256_observed": "176333e61f85c924921d39e8e6e1a977ca8623b88cdc697468a4146d034c4247",
+      "layers": [
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+          "compressed_sha256_observed": "6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+          "config_rootfs_diff_id": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+          "decompressed_diff_id_audit": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+          "decompressed_diff_id_observed": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+          "index_zero_based": 0
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+          "compressed_sha256_observed": "792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+          "config_rootfs_diff_id": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+          "decompressed_diff_id_audit": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+          "decompressed_diff_id_observed": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+          "index_zero_based": 1
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+          "compressed_sha256_observed": "63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+          "config_rootfs_diff_id": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+          "decompressed_diff_id_audit": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+          "decompressed_diff_id_observed": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+          "index_zero_based": 2
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+          "compressed_sha256_observed": "219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+          "config_rootfs_diff_id": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+          "decompressed_diff_id_audit": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+          "decompressed_diff_id_observed": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+          "index_zero_based": 3
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "4184dcdb83159be68fb2ba2cf5ddaa32015c320dfff229b62d36a6c729ad14bf",
+          "compressed_sha256_observed": "4184dcdb83159be68fb2ba2cf5ddaa32015c320dfff229b62d36a6c729ad14bf",
+          "config_rootfs_diff_id": "sha256:4f507f4beea80f8712e807da7e7c5b479a5edc646e0f9c72c75a7f966ceb81b9",
+          "decompressed_diff_id_audit": "sha256:4f507f4beea80f8712e807da7e7c5b479a5edc646e0f9c72c75a7f966ceb81b9",
+          "decompressed_diff_id_observed": "sha256:4f507f4beea80f8712e807da7e7c5b479a5edc646e0f9c72c75a7f966ceb81b9",
+          "index_zero_based": 4
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "895a73c45f44ce6c7862a8964e570180114df87b8689b97bd60711b8fa718512",
+          "compressed_sha256_observed": "895a73c45f44ce6c7862a8964e570180114df87b8689b97bd60711b8fa718512",
+          "config_rootfs_diff_id": "sha256:92845e94bb843e1008f8ea9843672b2985ab6cbd38cbdf578a04770f1bd7c375",
+          "decompressed_diff_id_audit": "sha256:92845e94bb843e1008f8ea9843672b2985ab6cbd38cbdf578a04770f1bd7c375",
+          "decompressed_diff_id_observed": "sha256:92845e94bb843e1008f8ea9843672b2985ab6cbd38cbdf578a04770f1bd7c375",
+          "index_zero_based": 5
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "d4cb0eca6f19aa3bd32d6693901b41ae109255f5bd452042bfac88d44aa6a465",
+          "compressed_sha256_observed": "d4cb0eca6f19aa3bd32d6693901b41ae109255f5bd452042bfac88d44aa6a465",
+          "config_rootfs_diff_id": "sha256:017aae0bab7134aa421c6f7f7124dfd525cb0c7ed252008d2c448485046b240e",
+          "decompressed_diff_id_audit": "sha256:017aae0bab7134aa421c6f7f7124dfd525cb0c7ed252008d2c448485046b240e",
+          "decompressed_diff_id_observed": "sha256:017aae0bab7134aa421c6f7f7124dfd525cb0c7ed252008d2c448485046b240e",
+          "index_zero_based": 6
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "c4a8a07f1239c6351d42d047d124df5f19290f14a90147b23261040005d25d6f",
+          "compressed_sha256_observed": "c4a8a07f1239c6351d42d047d124df5f19290f14a90147b23261040005d25d6f",
+          "config_rootfs_diff_id": "sha256:aa3123c19609cbeb705ef34e4a02a30de38b3cfd9b8bf4e28c7621500786b3fd",
+          "decompressed_diff_id_audit": "sha256:aa3123c19609cbeb705ef34e4a02a30de38b3cfd9b8bf4e28c7621500786b3fd",
+          "decompressed_diff_id_observed": "sha256:aa3123c19609cbeb705ef34e4a02a30de38b3cfd9b8bf4e28c7621500786b3fd",
+          "index_zero_based": 7
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "b300228eb7ca90c09a032c332b93355d90810bab3e56f9b5934145e799a7a383",
+          "compressed_sha256_observed": "b300228eb7ca90c09a032c332b93355d90810bab3e56f9b5934145e799a7a383",
+          "config_rootfs_diff_id": "sha256:e2915ba001c0a1aa44bc8311fdf639401262f7fdda59db1fbb3ceeeeea038e1c",
+          "decompressed_diff_id_audit": "sha256:e2915ba001c0a1aa44bc8311fdf639401262f7fdda59db1fbb3ceeeeea038e1c",
+          "decompressed_diff_id_observed": "sha256:e2915ba001c0a1aa44bc8311fdf639401262f7fdda59db1fbb3ceeeeea038e1c",
+          "index_zero_based": 8
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "e97c2343ad1250eb2c0688d1ae2268736b81bfe01ec3efd5e19eec0eaded30a1",
+          "compressed_sha256_observed": "e97c2343ad1250eb2c0688d1ae2268736b81bfe01ec3efd5e19eec0eaded30a1",
+          "config_rootfs_diff_id": "sha256:a92126ae834a2cb08f91b5e867ab851cea13be958efdb068202d1f5a5e4e2b77",
+          "decompressed_diff_id_audit": "sha256:a92126ae834a2cb08f91b5e867ab851cea13be958efdb068202d1f5a5e4e2b77",
+          "decompressed_diff_id_observed": "sha256:a92126ae834a2cb08f91b5e867ab851cea13be958efdb068202d1f5a5e4e2b77",
+          "index_zero_based": 9
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "8511bf4adb23395983651ca6124c588f700af3b0da93ee37c6b4df743ee1e1a7",
+          "compressed_sha256_observed": "8511bf4adb23395983651ca6124c588f700af3b0da93ee37c6b4df743ee1e1a7",
+          "config_rootfs_diff_id": "sha256:765b33606d0b7b5dc4cd90877948ca9e749f1b7f692e0755f48caafef1dafb22",
+          "decompressed_diff_id_audit": "sha256:765b33606d0b7b5dc4cd90877948ca9e749f1b7f692e0755f48caafef1dafb22",
+          "decompressed_diff_id_observed": "sha256:765b33606d0b7b5dc4cd90877948ca9e749f1b7f692e0755f48caafef1dafb22",
+          "index_zero_based": 10
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "6c11a46b91d06b328037c4cf49461df1f8c6448b1869ad74053b128aa8e37ace",
+          "compressed_sha256_observed": "6c11a46b91d06b328037c4cf49461df1f8c6448b1869ad74053b128aa8e37ace",
+          "config_rootfs_diff_id": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+          "decompressed_diff_id_audit": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+          "decompressed_diff_id_observed": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+          "index_zero_based": 11
+        }
+      ]
+    },
+    "pinned": {
+      "all_layers_and_diffids_verified": true,
+      "archive_sha256": "5124548dcc10e327eaed33589b1520c28fc5bc2cfa120b31ba6649e8cd274a80",
+      "config_sha256_observed": "1c894a7d5ae504610537c691f3b9c2bf2da1dcc593b7b9c52a4c8a523ec1dbbd",
+      "layers": [
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+          "compressed_sha256_observed": "6db0909c4473287ed4d1f950d26b8bc5b7b4206d365a0e7740cb89e46979153e",
+          "config_rootfs_diff_id": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+          "decompressed_diff_id_audit": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+          "decompressed_diff_id_observed": "sha256:6143ee9e3de07e6ca35edaf392cf93dea566a5bcd0d3696607ae6c324193d099",
+          "index_zero_based": 0
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+          "compressed_sha256_observed": "792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+          "config_rootfs_diff_id": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+          "decompressed_diff_id_audit": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+          "decompressed_diff_id_observed": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+          "index_zero_based": 1
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+          "compressed_sha256_observed": "63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+          "config_rootfs_diff_id": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+          "decompressed_diff_id_audit": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+          "decompressed_diff_id_observed": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+          "index_zero_based": 2
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+          "compressed_sha256_observed": "219a2e93422d5675008663767e8569ce06c02be2a80fdaee6615573751c0cdd8",
+          "config_rootfs_diff_id": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+          "decompressed_diff_id_audit": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+          "decompressed_diff_id_observed": "sha256:7ee20433ac93391e8d93cf192a4b5552f84308a7c4ca4b53dcf8a79ba9aa3738",
+          "index_zero_based": 3
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "bbb8e7c2fd5f82d6656cf09b37eb44288e2921f0ce080d719b53c5d2ee59d99b",
+          "compressed_sha256_observed": "bbb8e7c2fd5f82d6656cf09b37eb44288e2921f0ce080d719b53c5d2ee59d99b",
+          "config_rootfs_diff_id": "sha256:8acc8d01e834809156470336c0305a178916cad73b2628e3ae2567e08ba47914",
+          "decompressed_diff_id_audit": "sha256:8acc8d01e834809156470336c0305a178916cad73b2628e3ae2567e08ba47914",
+          "decompressed_diff_id_observed": "sha256:8acc8d01e834809156470336c0305a178916cad73b2628e3ae2567e08ba47914",
+          "index_zero_based": 4
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "e3fb2316801746417e36bac93b60111924cb79490aef160d60a1a067a9a999d7",
+          "compressed_sha256_observed": "e3fb2316801746417e36bac93b60111924cb79490aef160d60a1a067a9a999d7",
+          "config_rootfs_diff_id": "sha256:45eedfeb995ae307df76a04281510eaeba48a46cb2ad9e314f728cd4982f98ac",
+          "decompressed_diff_id_audit": "sha256:45eedfeb995ae307df76a04281510eaeba48a46cb2ad9e314f728cd4982f98ac",
+          "decompressed_diff_id_observed": "sha256:45eedfeb995ae307df76a04281510eaeba48a46cb2ad9e314f728cd4982f98ac",
+          "index_zero_based": 5
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "e5e79c78d798ee9eb5a06aaabce106ba1265112aafc309f94f64e98722a240f3",
+          "compressed_sha256_observed": "e5e79c78d798ee9eb5a06aaabce106ba1265112aafc309f94f64e98722a240f3",
+          "config_rootfs_diff_id": "sha256:df54d24bd4256bc52f231f21279522559804b91c0b566d7f17b56135416bf056",
+          "decompressed_diff_id_audit": "sha256:df54d24bd4256bc52f231f21279522559804b91c0b566d7f17b56135416bf056",
+          "decompressed_diff_id_observed": "sha256:df54d24bd4256bc52f231f21279522559804b91c0b566d7f17b56135416bf056",
+          "index_zero_based": 6
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "bcd3d62a5c11839d972ceadd6bc6bbc8e1b2cff5e92c2f2346383fc12b27c314",
+          "compressed_sha256_observed": "bcd3d62a5c11839d972ceadd6bc6bbc8e1b2cff5e92c2f2346383fc12b27c314",
+          "config_rootfs_diff_id": "sha256:d728b9dc0ddb953be455cc2bed1657b89f701c6c8dcd1a6b19806ff1fbc50792",
+          "decompressed_diff_id_audit": "sha256:d728b9dc0ddb953be455cc2bed1657b89f701c6c8dcd1a6b19806ff1fbc50792",
+          "decompressed_diff_id_observed": "sha256:d728b9dc0ddb953be455cc2bed1657b89f701c6c8dcd1a6b19806ff1fbc50792",
+          "index_zero_based": 7
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "d0909ab7d5e6a335594608102033c4b4ef543a8f5feeb240a819ef22c8b1422e",
+          "compressed_sha256_observed": "d0909ab7d5e6a335594608102033c4b4ef543a8f5feeb240a819ef22c8b1422e",
+          "config_rootfs_diff_id": "sha256:745abf70ee81b21c6f1d7ddd53906146ebccb05ecc954dea35cf809f957a96ae",
+          "decompressed_diff_id_audit": "sha256:745abf70ee81b21c6f1d7ddd53906146ebccb05ecc954dea35cf809f957a96ae",
+          "decompressed_diff_id_observed": "sha256:745abf70ee81b21c6f1d7ddd53906146ebccb05ecc954dea35cf809f957a96ae",
+          "index_zero_based": 8
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "6ff151e29cbd5d294faa514ad47036d11fb422fac72f6f899de22f0f416c1724",
+          "compressed_sha256_observed": "6ff151e29cbd5d294faa514ad47036d11fb422fac72f6f899de22f0f416c1724",
+          "config_rootfs_diff_id": "sha256:9bf2b00f3ac8ed7a66b604bfdad67477bcdc883a5db456fbd99d4f9e16e67e4d",
+          "decompressed_diff_id_audit": "sha256:9bf2b00f3ac8ed7a66b604bfdad67477bcdc883a5db456fbd99d4f9e16e67e4d",
+          "decompressed_diff_id_observed": "sha256:9bf2b00f3ac8ed7a66b604bfdad67477bcdc883a5db456fbd99d4f9e16e67e4d",
+          "index_zero_based": 9
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "cd877a862ad14a326c92f3ca8edc5508014f98e9e8e47bdb2ce60ea471e4f4f4",
+          "compressed_sha256_observed": "cd877a862ad14a326c92f3ca8edc5508014f98e9e8e47bdb2ce60ea471e4f4f4",
+          "config_rootfs_diff_id": "sha256:94f8d29f6d012f03d507362b7a912d6ecd8cbe83f313d9e5186105fd91e6b06e",
+          "decompressed_diff_id_audit": "sha256:94f8d29f6d012f03d507362b7a912d6ecd8cbe83f313d9e5186105fd91e6b06e",
+          "decompressed_diff_id_observed": "sha256:94f8d29f6d012f03d507362b7a912d6ecd8cbe83f313d9e5186105fd91e6b06e",
+          "index_zero_based": 10
+        },
+        {
+          "all_diff_ids_match": true,
+          "compressed_digest_match": true,
+          "compressed_sha256_audit": "6c11a46b91d06b328037c4cf49461df1f8c6448b1869ad74053b128aa8e37ace",
+          "compressed_sha256_observed": "6c11a46b91d06b328037c4cf49461df1f8c6448b1869ad74053b128aa8e37ace",
+          "config_rootfs_diff_id": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+          "decompressed_diff_id_audit": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+          "decompressed_diff_id_observed": "sha256:c439217f3d9a6acf0a015240b7c4c2d95d524b9efcb6c499ccf5ae65bdb62aa3",
+          "index_zero_based": 11
+        }
+      ]
+    }
+  },
+  "pair_review_binding": {
+    "audit_sha256": "2fe77b17763ea4776dce6fb79bc501290732ab564ebd0a5aabba85a908b3d173",
+    "authority": "operator_generated_local_content_review_not_publisher_authenticated",
+    "canonical_review_material_sha256": "5e70c6f33e6e0ebebc44d41dbc6a00c6b681903995435b64e8ed561284f6bb0e",
+    "pair_preflight_file_sha256": "b07ee3ddaf8d1294a9b9fc43962402665a393d78a87bea50b38276dd5334399f",
+    "reviewer_decision_in_pair_preflight": "NOT_MADE_BY_PAIR_PREFLIGHT",
+    "schema": "bananloop-carps-pair-review-binding-v1"
+  },
+  "review_date": "2026-12-25",
+  "schema": "bl043-aux-cache-independent-review-evidence-v1",
+  "source_run": "/home/sonik/bananloop-benchmark-env/runs/bl043-short-integration-20261225-task_0f6b3ab2d369",
+  "supplied_review_material_digest": "10013d537b04a0cb9d201a8004b2988c73677e84e5dbb950f305ceaf18d396d5",
+  "supplied_review_material_digest_check": {
+    "canonical_pair_preflight_review_material_sha256": "5e70c6f33e6e0ebebc44d41dbc6a00c6b681903995435b64e8ed561284f6bb0e",
+    "interpretation": "SHA-256 of Core _canonical(_build_protocol_review_material(...)) encoded in UTF-8, reproduced from frozen SQLite proposal and published artifacts",
+    "literal_found_in_accessible_run_files": false,
+    "matches_canonical_pair_preflight_review_material": false,
+    "offline_context_with_local_finding_sha256": "a7a7d5e0d1a10b6b91b7102b3fc8ebd7179942d4b5d0d0be758313ff0eb1dd63",
+    "reproduced": true
+  }
+}
