@@ -62,6 +62,39 @@ def _materialize_protocol_review_attestation(repo: Path, runtime_descriptor: dic
     return target, identity.st_dev, identity.st_ino
 
 
+def _materialize_local_content_review_evidence(
+        repo: Path, runtime_descriptor: dict[str, Any]) -> tuple[Path, int, int] | None:
+    """Materialize the separately typed local finding after its exact SHA check."""
+    evidence = runner._read_local_content_review_evidence(runtime_descriptor)
+    if evidence is None:
+        return None
+    target = repo / ".benchmark-local-content-review-evidence.json"
+    if target.is_symlink():
+        raise ValueError("Full local content review evidence path is unsafe")
+    if target.exists():
+        if not target.is_file() or target.read_bytes() != evidence:
+            raise ValueError("Full local content review evidence path collides with different content")
+        return None
+    try:
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY
+                     | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except FileExistsError as exc:
+        raise ValueError("Full local content review evidence changed during materialization") from exc
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(evidence)
+            stream.flush()
+            os.fsync(stream.fileno())
+            identity = os.fstat(stream.fileno())
+    except BaseException:
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        raise
+    return target, identity.st_dev, identity.st_ino
+
+
 def _remove_materialized_protocol_review_attestation(
         materialized: tuple[Path, int, int] | None) -> None:
     if materialized is None:
@@ -239,7 +272,13 @@ def run_full_arm(*, manifest: dict[str, Any], task: dict[str, Any],
         Path(backend_kwargs["initial_repo"]).expanduser(), runtime_descriptor,
     )
     try:
-        result = backend.run(arm_id, task, root, float(deadline_epoch), ledger)
+        materialized_local_review = _materialize_local_content_review_evidence(
+            Path(backend_kwargs["initial_repo"]).expanduser(), runtime_descriptor,
+        )
+        try:
+            result = backend.run(arm_id, task, root, float(deadline_epoch), ledger)
+        finally:
+            _remove_materialized_protocol_review_attestation(materialized_local_review)
     finally:
         _remove_materialized_protocol_review_attestation(materialized_attestation)
     if not isinstance(result, dict) or not isinstance(result.get("status"), str):

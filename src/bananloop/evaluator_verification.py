@@ -1667,6 +1667,7 @@ def _build_protocol_review_material(
     published_artifact_root: str | Path | None,
     allowed_artifact_digests: set[str],
     trusted_public_evidence_digests: tuple[str, ...] = (),
+    trusted_local_content_review_digests: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Build a complete bounded source view without exposing tier case identities or bytes."""
     from .contracts import ProtocolManifest
@@ -1873,12 +1874,18 @@ def _build_protocol_review_material(
     safe_evidence_refs = tuple(dict.fromkeys(
         item for item in (
             *(f"artifact://sha256/{digest}" for digest in trusted_public_evidence_digests),
+            *(f"artifact://sha256/{digest}" for digest in trusted_local_content_review_digests),
             *proposal.evidence_refs,
         )
         if item.removeprefix("artifact://sha256/") not in private_input_digests
     ))
     if any(digest not in allowed_artifact_digests for digest in trusted_public_evidence_digests):
         raise EvaluatorVerificationError("trusted protocol-review evidence is not pinned by campaign setup")
+    if (any(not _SHA256.fullmatch(digest) for digest in trusted_local_content_review_digests)
+            or len(set(trusted_local_content_review_digests)) != len(trusted_local_content_review_digests)
+            or any(digest not in allowed_artifact_digests
+                   for digest in trusted_local_content_review_digests)):
+        raise EvaluatorVerificationError("local content review evidence is not uniquely pinned by campaign setup")
     protocol_asset_digests = {
         protocol.evaluator_bundle_sha256,
         *(tier.manifest_sha256 for tier in protocol.tiers),
@@ -2136,6 +2143,58 @@ def _build_protocol_review_material(
                     "reviewer_decision", "NOT_REQUIRED_BY_V1_COMPARISON")
                 public_image_pin_check["image_contents_verified"] = (
                     review_count == 0 and image_evidence.get("rootfs_diff_ids_equal", True))
+    local_content_review_evidence: list[dict[str, Any]] = []
+    if trusted_local_content_review_digests:
+        if (protocol.execution_backend_id != "autoresearchexam-carps-public-v1"
+                or public_image_scope is None or len(public_image_evidence) != 1):
+            raise EvaluatorVerificationError(
+                "local image-content review evidence requires one validated CARPS image binding"
+            )
+        from .local_content_review import (
+            LocalContentReviewError, parse_local_content_review,
+            validate_local_content_review_binding,
+        )
+        image_evidence = public_image_evidence[0]
+        aux_material = image_evidence.get("aux_cache_review_material")
+        if not isinstance(aux_material, dict):
+            raise EvaluatorVerificationError(
+                "local image-content review evidence has no digest-bound aux-cache review material"
+            )
+        for digest in trusted_local_content_review_digests:
+            raw = _read_published_blob(
+                published_artifact_root, digest, allowed_artifact_digests,
+            )
+            try:
+                local_review = parse_local_content_review(raw)
+                validate_local_content_review_binding(
+                    local_review,
+                    expected_task_id=public_image_evidence[0]["task_id"],
+                    expected_image_id=public_image_evidence[0]["pinned_image_id"],
+                    expected_audit_sha256=public_image_evidence[0]["audit_sha256"],
+                    expected_aux_cache_review_sha256=aux_material["review_material_sha256"],
+                )
+            except (LocalContentReviewError, KeyError) as exc:
+                raise EvaluatorVerificationError(
+                    "local image-content review evidence binding is invalid"
+                ) from exc
+            if (local_review["finding"]["record_count"]
+                    != aux_material.get("record_count")
+                    or local_review["finding"]["padding_changed_record_count"]
+                    != aux_material.get("padding_changed_record_count")
+                    or local_review["finding"]["changed_record_field_counts"]
+                    != aux_material.get("changed_record_field_counts")):
+                raise EvaluatorVerificationError(
+                    "local image-content review finding differs from the bound aux-cache projection"
+                )
+            local_content_review_evidence.append({
+                "artifact_sha256": digest,
+                "authority": local_review["authority"],
+                "decision": local_review["decision"],
+                "source": local_review["source"],
+                "binding": local_review["binding"],
+                "finding": local_review["finding"],
+                "role": "additional_local_evidence_only_verifier_decision_required",
+            })
     inventory_paths = {item["path"] for item in bundle_inventory}
     newton_inventory = None
     if protocol.execution_backend_id == "autoresearchexam-sketched-newton-public-v1":
@@ -2216,6 +2275,7 @@ def _build_protocol_review_material(
         "public_source_checks": public_source_checks,
         "public_image_pin_checks": public_image_pin_checks,
         "public_image_evidence": public_image_evidence,
+        **({"local_content_review_evidence": local_content_review_evidence} if local_content_review_evidence else {}),
         "evaluator_bundle_sha256": protocol.evaluator_bundle_sha256,
         "evaluator_bundle_review": {
             **({
@@ -2277,7 +2337,8 @@ class EvaluatorVerificationAdapter:
 
     def __init__(self, *, graph: Any, queue: Any, campaign_id: str,
                  published_artifact_root: str | Path | None = None,
-                 trusted_public_evidence_digests: tuple[str, ...] = ()):
+                 trusted_public_evidence_digests: tuple[str, ...] = (),
+                 trusted_local_content_review_digests: tuple[str, ...] = ()):
         self.graph, self.queue, self.campaign_id = graph, queue, campaign_id
         self.graph.bind_campaign_id(campaign_id)
         self.authority = EvaluatorProtocolAuthority(graph.conn)
@@ -2286,6 +2347,11 @@ class EvaluatorVerificationAdapter:
                 or len(set(trusted_public_evidence_digests)) != len(trusted_public_evidence_digests)):
             raise EvaluatorVerificationError("trusted protocol-review evidence digests are invalid")
         self.trusted_public_evidence_digests = tuple(trusted_public_evidence_digests)
+        if (any(not _SHA256.fullmatch(item) for item in trusted_local_content_review_digests)
+                or len(set(trusted_local_content_review_digests))
+                != len(trusted_local_content_review_digests)):
+            raise EvaluatorVerificationError("local content review evidence digests are invalid")
+        self.trusted_local_content_review_digests = tuple(trusted_local_content_review_digests)
 
     def enqueue_verifier(self, proposal_digest: str) -> dict[str, Any]:
         proposal = self.authority.proposal(proposal_digest)
@@ -2341,10 +2407,12 @@ class EvaluatorVerificationAdapter:
             raise EvaluatorVerificationError("proposal source event changed before verifier preparation")
         allowed_artifacts = set(event_payload.get("artifact_digests", ()))
         allowed_artifacts.update(self.trusted_public_evidence_digests)
+        allowed_artifacts.update(self.trusted_local_content_review_digests)
         review_material = _build_protocol_review_material(
             proposal, published_artifact_root=self.published_artifact_root,
             allowed_artifact_digests=allowed_artifacts,
             trusted_public_evidence_digests=self.trusted_public_evidence_digests,
+            trusted_local_content_review_digests=self.trusted_local_content_review_digests,
         )
         public_context = _canonical(review_material)
         if len(public_context) > _MAX_VERIFIER_CONTEXT_CHARS:

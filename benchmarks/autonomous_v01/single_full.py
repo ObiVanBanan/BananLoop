@@ -179,6 +179,27 @@ def _exploration_stage_seconds(deadline_budget: int, remaining_seconds: float) -
     return seconds
 
 
+def _carps_review_args(checkout: Path, task_id: str, image_id: str,
+                       audit_digest: str, projection_digest: str) -> list[str]:
+    """Check the same tracked packet before Direct and before the Full claim."""
+    from bananloop.local_content_review import (
+        CARPS_REVIEW_PATH, parse_local_content_review, validate_local_content_review_binding,
+    )
+
+    path = checkout / CARPS_REVIEW_PATH
+    try:
+        if path.is_symlink() or not path.resolve().is_relative_to(checkout.resolve()):
+            raise ValueError("unsafe review path")
+        review = parse_local_content_review(path.read_bytes())
+        validate_local_content_review_binding(
+            review, expected_task_id=task_id, expected_image_id=image_id,
+            expected_audit_sha256=audit_digest, expected_aux_cache_review_sha256=projection_digest,
+        )
+    except (OSError, ValueError) as exc:
+        raise SingleFullAdmissionError("CARPS local review missing or mismatched") from exc
+    return ["--local-content-review-evidence", CARPS_REVIEW_PATH]
+
+
 def _preflight_exploration_python(python_binary: str, candidate_checkout: Path) -> dict[str, str]:
     """Prove the selected interpreter can import the pinned checkout before claiming dispatch.
 
@@ -595,6 +616,10 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
                        for key in ("pair_preflight_sha256", "audit_sha256", "review_material_sha256"))):
             raise SingleFullAdmissionError("pair image review binding is malformed or overclaims authority")
         binding["pair_image_review"] = pair_review_binding
+        review_args = _carps_review_args(
+            checkout, task_id, task["public_dev_image_id"], pair_review_binding["audit_sha256"],
+            pair_review_binding["review_material_sha256"],
+        )
     goal = (
         "BANANLOOP_BENCHMARK_BINDING_V1:"
         + json.dumps(binding, sort_keys=True, separators=(",", ":"))
@@ -657,6 +682,8 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
         "--deadline-seconds", str(remaining), "--task-deadline-epoch", str(deadline.epoch),
         "--timeout-seconds", "3600", "--approve-up-to-calls", "1",
     ]
+    if pair_review_binding is not None:
+        command.extend(review_args)
     _write_json(exploration_root / "exploration-command.json", {
         "command": command, "manifest_sha256": digest,
         "candidate_source_sha": candidate_source_sha, "task_id": task_id,

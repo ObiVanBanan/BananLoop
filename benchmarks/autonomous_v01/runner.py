@@ -287,6 +287,25 @@ def _read_protocol_review_attestation(descriptor: dict[str, Any]) -> bytes | Non
     return raw
 
 
+def _read_local_content_review_evidence(descriptor: dict[str, Any]) -> bytes | None:
+    """Read exact local-review bytes without treating them as public attestation."""
+    path_key = "local_content_review_evidence_path"
+    digest_key = "local_content_review_evidence_sha256"
+    if path_key not in descriptor and digest_key not in descriptor:
+        return None
+    if path_key not in descriptor or digest_key not in descriptor:
+        raise ValueError("local content review evidence path and SHA must be pinned together")
+    from bananloop.local_content_review import local_content_review_sha256
+
+    path = Path(descriptor[path_key]).expanduser()
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("local content review evidence is missing or unsafe")
+    raw = path.read_bytes()
+    if local_content_review_sha256(raw) != descriptor[digest_key]:
+        raise ValueError("local content review evidence SHA differs from descriptor")
+    return raw
+
+
 def _validate_fixture_runtime_sources(adapter_id: str, fixture: dict[str, Any],
                                      *, expected_task: dict[str, Any] | None = None) -> None:
     """Reject pinned fixtures whose bundled runtime code is stale for this checkout."""
@@ -390,6 +409,14 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
             _validate_fixture_runtime_sources(
                 adapter.get("adapter_id", ""), read_json(fixture), expected_task=task,
             )
+            local_review = _read_local_content_review_evidence(descriptor)
+            if local_review is not None:
+                from bananloop.local_content_review import parse_local_content_review
+
+                local_binding = parse_local_content_review(local_review)["binding"]
+                if (local_binding.get("task_id") != task_id
+                        or local_binding.get("pinned_image_id") != task.get("public_dev_image_id")):
+                    raise ValueError("local content review evidence task/image pin differs from catalogue")
             if (not overlay.is_dir() or not overlay_task.is_file() or overlay_task.is_symlink()
                     or hashlib.sha256(overlay_task.read_bytes()).hexdigest()
                     != descriptor.get("overlay_task_sha256")):
@@ -2156,13 +2183,20 @@ class BananLoopFullBackend:
         overlay_path = scoped_overlay
         local_instruction = ".benchmark-task-instruction.md"
         local_attestation = ".benchmark-protocol-review-attestation.json"
+        local_content_review = ".benchmark-local-content-review-evidence.json"
         overlay_files = [local_instruction]
         try:
             attestation = _read_protocol_review_attestation(runtime)
         except (OSError, KeyError, TypeError, ValueError):
             return terminal("FAILED_PROTOCOL_REVIEW_ATTESTATION_PIN")
+        try:
+            local_review = _read_local_content_review_evidence(runtime)
+        except (OSError, KeyError, TypeError, ValueError):
+            return terminal("FAILED_LOCAL_CONTENT_REVIEW_EVIDENCE_PIN")
         if attestation is not None:
             overlay_files.append(local_attestation)
+        if local_review is not None:
+            overlay_files.append(local_content_review)
         if continuation:
             approved_binding = continuation.get("benchmark_binding")
             approved_instruction = (approved_binding.get("instruction_path")
@@ -2194,7 +2228,8 @@ class BananLoopFullBackend:
                         or instruction_in_repo.read_bytes() != instruction_bytes):
                     return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
             for name in overlay_files:
-                expected = instruction_bytes if name == local_instruction else attestation
+                expected = (instruction_bytes if name == local_instruction else
+                            attestation if name == local_attestation else local_review)
                 if expected is None:
                     return terminal("FAILED_CONTINUATION_INSTRUCTION_PIN")
                 path = repo / name
@@ -2225,6 +2260,8 @@ class BananLoopFullBackend:
             }
             if attestation is not None:
                 source_overlay["protocol_review_attestation_sha256"] = hashlib.sha256(attestation).hexdigest()
+            if local_review is not None:
+                source_overlay["local_content_review_evidence_sha256"] = hashlib.sha256(local_review).hexdigest()
             (arm_root / "source-overlay.json").write_text(
                 json.dumps(source_overlay, sort_keys=True, indent=2) + "\n", encoding="utf-8",
             )
@@ -2234,6 +2271,9 @@ class BananLoopFullBackend:
             if attestation is not None:
                 (repo / local_attestation).write_bytes(attestation)
                 (repo / local_attestation).chmod(0o444)
+            if local_review is not None:
+                (repo / local_content_review).write_bytes(local_review)
+                (repo / local_content_review).chmod(0o444)
             try:
                 subprocess.run(["git", "-C", str(repo), "add", "--", *overlay_files],
                                check=True, capture_output=True, timeout=stage_timeout(15))
@@ -2259,6 +2299,8 @@ class BananLoopFullBackend:
                 }
                 if attestation is not None:
                     source_overlay["protocol_review_attestation_sha256"] = hashlib.sha256(attestation).hexdigest()
+                if local_review is not None:
+                    source_overlay["local_content_review_evidence_sha256"] = hashlib.sha256(local_review).hexdigest()
                 if source_overlay["candidate_sha256"] != candidate_before_overlay:
                     return terminal("FAILED_CANDIDATE_CHANGED_BY_INSTRUCTION_OVERLAY")
                 (arm_root / "source-overlay.json").write_text(
@@ -2383,6 +2425,8 @@ class BananLoopFullBackend:
         ]
         if attestation is not None:
             explore_command.extend(["--protocol-review-attestation", local_attestation])
+        if local_review is not None:
+            explore_command.extend(["--local-content-review-evidence", local_content_review])
         if continuation:
             pivot = {
                 "status": "BENCHMARK_AUTO_CHILD_CREATED",

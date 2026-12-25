@@ -2376,3 +2376,98 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
 
     with pytest.raises(EvaluatorVerificationError, match="differs from the Core-registered backend pin"):
         review("sha256:" + "0" * 64)
+
+
+def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verified(tmp_path):
+    artifact_dir = Path(__file__).parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
+    attestation_bytes = (artifact_dir / "carps-star-discrepancy-subset-select.json").read_bytes()
+    comparison_bytes = (artifact_dir / "carps-public-image-comparison.json").read_bytes()
+    build_bytes = (artifact_dir / "carps-public-image-rebuild-evidence.json").read_bytes()
+    audit_bytes = __import__("gzip").compress(
+        (artifact_dir / "carps-public-image-layer-content-audit.json").read_bytes(),
+        compresslevel=9, mtime=0,
+    )
+    local_path = (Path(__file__).parents[1] / "docs/reviews/evidence/"
+                  "bl043-aux-cache-local-content-review-20261225.json")
+    local_raw = local_path.read_bytes()
+    local = json.loads(local_raw)
+    local_digest = hashlib.sha256(local_raw).hexdigest()
+    pinned_image = local["binding"]["pinned_image_id"]
+    bundle_path = tmp_path / "carps-local-review-bundle.zip"
+    with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("evaluate.py", "# public CARPS evaluator\n")
+        bundle.writestr("public-image-layer-content-audit.json.gz", audit_bytes)
+        bundle.writestr("public-image-comparison.json", comparison_bytes)
+        bundle.writestr("public-image-build-evidence.json", build_bytes)
+    bundle_bytes = bundle_path.read_bytes()
+    bundle_digest = hashlib.sha256(bundle_bytes).hexdigest()
+    input_bytes = json.dumps({
+        "schema": "autoresearchexam-public-carps-aggregate-v1",
+        "task_id": "carps-star-discrepancy-subset-select", "task_version": "1.1.0",
+        "tier": "dev", "public_dev_image_id": pinned_image,
+    }, sort_keys=True, separators=(",", ":")).encode()
+    input_digest = hashlib.sha256(input_bytes).hexdigest()
+    protocol = _protocol().model_copy(update={
+        "source_snapshot_id": local["source"]["candidate_source_sha"],
+        "protocol_id": "carps-public-dev", "evaluator_bundle_sha256": bundle_digest,
+        "entrypoint": ("python", "evaluate.py"),
+        "execution_backend_id": "autoresearchexam-carps-public-v1",
+        "tiers": (EvaluatorTierManifestV1(tier="dev", manifest_sha256="0" * 64, case_count=1),),
+        "repeatability_runs": 1,
+    })
+    manifest_bytes = json.dumps(ProtocolManifest(
+        protocol_sha256=_case_protocol_digest(protocol),
+        cases=(ProtocolCase(case_id="public-carps-dev", repetition=1,
+                            input_sha256=input_digest),),
+    ).model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
+    manifest_digest = hashlib.sha256(manifest_bytes).hexdigest()
+    protocol = protocol.model_copy(update={
+        "tiers": (EvaluatorTierManifestV1(
+            tier="dev", manifest_sha256=manifest_digest, case_count=1,
+        ),),
+    })
+    evidence_digests = [
+        bundle_digest, manifest_digest, input_digest,
+        hashlib.sha256(attestation_bytes).hexdigest(),
+        hashlib.sha256(comparison_bytes).hexdigest(), hashlib.sha256(build_bytes).hexdigest(),
+    ]
+    proposal = _proposal().model_copy(update={
+        "protocol": protocol,
+        "evidence_refs": tuple(f"artifact://sha256/{digest}" for digest in evidence_digests),
+    })
+    for digest, raw in [
+        (bundle_digest, bundle_bytes), (manifest_digest, manifest_bytes),
+        (input_digest, input_bytes),
+        (hashlib.sha256(attestation_bytes).hexdigest(), attestation_bytes),
+        (hashlib.sha256(comparison_bytes).hexdigest(), comparison_bytes),
+        (hashlib.sha256(build_bytes).hexdigest(), build_bytes),
+    ]:
+        (tmp_path / digest).write_bytes(raw)
+    (tmp_path / local_digest).write_bytes(local_raw)
+    material = _build_protocol_review_material(
+        proposal, published_artifact_root=tmp_path,
+        allowed_artifact_digests={*evidence_digests, local_digest},
+        trusted_local_content_review_digests=(local_digest,),
+    )
+
+    assert material["local_content_review_evidence"][0]["artifact_sha256"] == local_digest
+    assert material["local_content_review_evidence"][0]["authority"] == (
+        "operator_generated_local_content_review_not_publisher_authenticated"
+    )
+    assert material["local_content_review_evidence"][0]["decision"] == (
+        "LOCAL_NON_SEMANTIC_FINDING_FOR_EXACT_BYTES"
+    )
+    assert material["public_image_pin_checks"][0]["image_contents_verified"] is False
+    assert material["public_image_pin_checks"][0]["reviewer_decision"] == "NOT_MADE_BY_INTEGRATION_CHECK"
+
+    tampered = json.loads(local_raw)
+    tampered["binding"]["audit_sha256"] = "0" * 64
+    tampered_raw = json.dumps(tampered, sort_keys=True, indent=2).encode() + b"\n"
+    tampered_digest = hashlib.sha256(tampered_raw).hexdigest()
+    (tmp_path / tampered_digest).write_bytes(tampered_raw)
+    with pytest.raises(EvaluatorVerificationError, match="local image-content review evidence binding is invalid"):
+        _build_protocol_review_material(
+            proposal, published_artifact_root=tmp_path,
+            allowed_artifact_digests={*evidence_digests, tampered_digest},
+            trusted_local_content_review_digests=(tampered_digest,),
+        )

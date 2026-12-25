@@ -368,7 +368,10 @@ def test_offline_pair_preflight_records_exact_aux_cache_review(prepared_pair, mo
         "candidate_source_sha": admission_contract.SOURCE_SHA,
         "generated_at": datetime.now(timezone.utc).isoformat()}))
     checkout = pair["tmp"] / "checkout-real-audit"
-    checkout.mkdir()
+    from bananloop.local_content_review import CARPS_REVIEW_PATH
+    review_path = checkout / CARPS_REVIEW_PATH
+    review_path.parent.mkdir(parents=True)
+    review_path.write_bytes((Path(__file__).parents[1] / CARPS_REVIEW_PATH).read_bytes())
     monkeypatch.setattr(single_full, "_preflight_exploration_python",
         lambda python, _checkout: {"executable": python, "pydantic": "offline-test",
                                    "cli": str(checkout / "src/bananloop/cli.py"),

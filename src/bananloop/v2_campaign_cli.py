@@ -636,6 +636,92 @@ def _stage_protocol_review_attestation(
     return digests
 
 
+def _stage_local_content_review_evidence(
+    *, repo: Path, state_root: Path, spec_hash: str, requested_path: str | None,
+) -> tuple[str, ...]:
+    """Pin a separately typed local finding; never merge it into public attestations."""
+    from .local_content_review import local_content_review_sha256
+
+    evidence_root = state_root / "rpdi05"
+    published_root = evidence_root / "published"
+    record_path = evidence_root / "trusted-local-content-review-evidence.json"
+    if record_path.is_symlink() or evidence_root.is_symlink() or published_root.is_symlink():
+        raise V2CampaignCLIError("unsafe local review evidence path")
+    if not requested_path:
+        if not record_path.exists():
+            return ()
+        if not record_path.is_file():
+            raise V2CampaignCLIError("persisted local content review evidence record is unsafe")
+        try:
+            existing = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise V2CampaignCLIError("persisted local content review evidence record is invalid") from exc
+        digests = existing.get("digests") if isinstance(existing, dict) else None
+        if (not isinstance(existing, dict)
+                or existing.get("schema") != "trusted-local-content-review-evidence-v1"
+                or existing.get("spec_hash") != spec_hash
+                or not isinstance(digests, list) or len(digests) != 1
+                or not isinstance(digests[0], str)):
+            raise V2CampaignCLIError("persisted local content review evidence differs from frozen campaign")
+        if not re.fullmatch(r"[0-9a-f]{64}", digests[0]):
+            raise V2CampaignCLIError("invalid local review digest")
+        target = published_root / digests[0]
+        if target.is_symlink() or not target.is_file():
+            raise V2CampaignCLIError("trusted local content review evidence is missing or unsafe")
+        try:
+            if local_content_review_sha256(target.read_bytes()) != digests[0]:
+                raise V2CampaignCLIError("trusted local content review evidence is missing or changed")
+        except ValueError as exc:
+            raise V2CampaignCLIError(str(exc)) from exc
+        return (digests[0],)
+
+    supplied = Path(requested_path).expanduser()
+    supplied = supplied if supplied.is_absolute() else repo / supplied
+    source = supplied.resolve()
+    if supplied.is_symlink() or not source.is_relative_to(repo.resolve()) or not source.is_file():
+        raise V2CampaignCLIError("local content review evidence must be a regular file inside --repo")
+    raw = source.read_bytes()
+    try:
+        requested_digest = local_content_review_sha256(raw)
+    except ValueError as exc:
+        raise V2CampaignCLIError(str(exc)) from exc
+
+    evidence_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    published_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = published_root / requested_digest
+    if target.is_symlink():
+        raise V2CampaignCLIError("persisted local content review evidence is unsafe")
+    if target.exists():
+        if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != requested_digest:
+            raise V2CampaignCLIError("persisted local content review evidence failed integrity check")
+    else:
+        target.write_bytes(raw)
+        target.chmod(0o400)
+
+    existing = None
+    if record_path.exists():
+        if record_path.is_symlink() or not record_path.is_file():
+            raise V2CampaignCLIError("persisted local content review evidence record is unsafe")
+        try:
+            existing = json.loads(record_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise V2CampaignCLIError("persisted local content review evidence record is invalid") from exc
+        if (not isinstance(existing, dict)
+                or existing.get("schema") != "trusted-local-content-review-evidence-v1"
+                or existing.get("spec_hash") != spec_hash
+                or existing.get("digests") != [requested_digest]):
+            raise V2CampaignCLIError("local content review evidence changed after campaign freeze")
+    else:
+        encoded = json.dumps({
+            "schema": "trusted-local-content-review-evidence-v1",
+            "spec_hash": spec_hash,
+            "digests": [requested_digest],
+        }, sort_keys=True, separators=(",", ":")) + "\n"
+        record_path.write_text(encoded, encoding="utf-8")
+        record_path.chmod(0o400)
+    return (requested_digest,)
+
+
 def _selected_optimization_task(*, proposal: Any, graph: GraphRepository,
                                 state_root: Path,
                                 queue: DurableWorkerQueue,
@@ -1195,7 +1281,8 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
                                        dispatch_guard: Any = None,
                                        http_invocation_observer: Any = None,
                                        deadline_epoch: float | None = None,
-                                       trusted_public_evidence_digests: tuple[str, ...] = ()) -> dict[str, Any]:
+                                       trusted_public_evidence_digests: tuple[str, ...] = (),
+                                       trusted_local_content_review_digests: tuple[str, ...] = ()) -> dict[str, Any]:
     """Recover proposal records and spend only the explicitly available verifier calls."""
     from .evaluator_verification import EvaluatorProtocolAuthority, EvaluatorVerificationAdapter
 
@@ -1217,6 +1304,7 @@ def _complete_pending_protocol_reviews(*, graph: GraphRepository, queue: Durable
         graph=graph, queue=queue, campaign_id=campaign_id,
         published_artifact_root=published_root,
         trusted_public_evidence_digests=trusted_public_evidence_digests,
+        trusted_local_content_review_digests=trusted_local_content_review_digests,
     )
     verifier = ChatGPTPlanProtocolVerifier(
         auth, approved_model=model, timeout_seconds=timeout_seconds,
@@ -1601,6 +1689,10 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
         repo=repo, state_root=state_root, spec_hash=spec.approved_hash(),
         requested_path=getattr(args, "protocol_review_attestation", None),
     )
+    trusted_local_content_review_digests = _stage_local_content_review_evidence(
+        repo=repo, state_root=state_root, spec_hash=spec.approved_hash(),
+        requested_path=getattr(args, "local_content_review_evidence", None),
+    )
     if fixture is not None:
         fixture_bytes = fixture.canonical_bytes()
         fixture_digest = fixture.content_digest()
@@ -1659,7 +1751,9 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
         runtime = V2ResearchRuntime(
             graph=graph, queue=queue, campaign_id=entry.campaign_id,
             state_root=state_root, role_registry=roles,
-            trusted_artifact_digests=((fixture.content_digest(),) if fixture else ()),
+            trusted_artifact_digests=(
+                *((fixture.content_digest(),) if fixture else ()),
+            ),
         )
         if args.approve_up_to_calls == 0 and not approve_time_only_unlimited_calls:
             return {
@@ -1669,6 +1763,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 "read_paths": list(paths), "state_dir": str(state_root),
                 "role_registry_path": str(roles_path),
                 "protocol_review_evidence_digests": list(trusted_public_evidence_digests),
+                "local_content_review_evidence_digests": list(trusted_local_content_review_digests),
                 "live_model_called": False,
             }
 
@@ -1761,6 +1856,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 graph=graph, queue=queue, campaign_id=entry.campaign_id,
                 published_root=state_root / "rpdi05" / "published", auth=auth,
                 trusted_public_evidence_digests=trusted_public_evidence_digests,
+                trusted_local_content_review_digests=trusted_local_content_review_digests,
                 model=args.model, timeout_seconds=args.timeout_seconds,
                 remaining_calls=None if benchmark_time_only else args.approve_up_to_calls,
                 call_observer=lambda receipt: observe_call("independent_verifier", receipt),
@@ -1822,6 +1918,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
                 graph=graph, queue=queue, campaign_id=entry.campaign_id,
                 published_root=state_root / "rpdi05" / "published", auth=auth,
                 trusted_public_evidence_digests=trusted_public_evidence_digests,
+                trusted_local_content_review_digests=trusted_local_content_review_digests,
                 model=args.model, timeout_seconds=args.timeout_seconds,
                 remaining_calls=(None if benchmark_time_only else
                     max(0, args.approve_up_to_calls - verifier_calls - researcher_calls)),
@@ -1922,6 +2019,7 @@ def run_v2_explore(args: Any) -> dict[str, Any]:
             "read_paths": list(paths), "optimization_write_paths": list(write_paths),
             "role_registry_path": str(roles_path), "state_dir": str(state_root),
             "protocol_review_evidence_digests": list(trusted_public_evidence_digests),
+            "local_content_review_evidence_digests": list(trusted_local_content_review_digests),
             "provider": "chatgpt_plan", "model": args.model,
             "live_model_called": any(item.get("dispatched") for item in call_history),
             "usage": _aggregate_reported_usage(call_history),

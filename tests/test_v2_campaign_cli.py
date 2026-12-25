@@ -26,6 +26,7 @@ from bananloop.v2_campaign_cli import (
     _optimization_hypothesis_is_executable,
     _protocol_review_terminal_status,
     _researcher_input_fields, _stage_protocol_review_attestation,
+    _stage_local_content_review_evidence,
     _required_optimization_evaluator_calls,
     _minimum_fixture_optimization_evaluator_calls,
     _safe_failure_diagnostics,
@@ -1695,3 +1696,47 @@ def test_chatgpt_failure_diagnostics_exclude_provider_content():
     assert _safe_failure_diagnostics(ChatGPTPlanResponseError('ChatGPT Responses admission failed (HTTP 429)'))[0]['message'] == 'admission HTTP 429'
     assert _safe_failure_diagnostics(ChatGPTPlanResponseError('model did not produce strict JSON'))[0]['message'] == 'model did not produce strict JSON'
     assert 'private-payload' not in str(_safe_failure_diagnostics(ChatGPTPlanResponseError('ChatGPT model request did not complete: private-payload')))
+
+
+def test_carps_review_survives_resume_without_public_authority(tmp_path):
+    from bananloop.local_content_review import CARPS_REVIEW_PATH, CARPS_REVIEW_SHA256
+    from benchmarks.autonomous_v01 import full_arm_worker, single_full
+
+    repo = _repo(tmp_path)
+    source = Path(__file__).parents[1] / CARPS_REVIEW_PATH
+    path = repo / CARPS_REVIEW_PATH
+    path.parent.mkdir(parents=True)
+    path.write_bytes(source.read_bytes())
+    binding = json.loads(path.read_bytes())["binding"]
+    values = (repo, binding["task_id"], binding["pinned_image_id"], binding["audit_sha256"])
+    with pytest.raises(single_full.SingleFullAdmissionError, match="mismatched"):
+        single_full._carps_review_args(*values, "0" * 64)
+    flag, relative = single_full._carps_review_args(*values, binding["aux_cache_review_material_sha256"])
+    assert flag == "--local-content-review-evidence"
+    args = _args(repo, tmp_path / "campaign-state", local_content_review_evidence=relative)
+    first = run_v2_explore(args)
+    assert first["protocol_review_evidence_digests"] == []
+    assert first["local_content_review_evidence_digests"] == [CARPS_REVIEW_SHA256]
+    args.local_content_review_evidence = None
+    resumed = run_v2_explore(args)
+    assert resumed["campaign_id"] == first["campaign_id"]
+    assert resumed["local_content_review_evidence_digests"] == [CARPS_REVIEW_SHA256]
+    root = Path(first["state_dir"])
+    stored = root / "rpdi05" / "published" / CARPS_REVIEW_SHA256
+    stored.chmod(0o600)
+    stored.write_bytes(b"{}")
+    with pytest.raises(V2CampaignCLIError):
+        _stage_local_content_review_evidence(
+            repo=repo, state_root=root, spec_hash=first["spec_hash"], requested_path=None,
+        )
+    descriptor = {"local_content_review_evidence_path": str(path),
+                  "local_content_review_evidence_sha256": CARPS_REVIEW_SHA256}
+    materialized = full_arm_worker._materialize_local_content_review_evidence(repo, descriptor)
+    assert materialized[0].read_bytes() == source.read_bytes()
+    full_arm_worker._remove_materialized_protocol_review_attestation(materialized)
+    assert not materialized[0].exists()
+    path.write_bytes(source.read_bytes() + b" ")
+    with pytest.raises(ValueError):
+        full_arm_worker._materialize_local_content_review_evidence(repo, descriptor)
+    with pytest.raises(single_full.SingleFullAdmissionError):
+        single_full._carps_review_args(*values, binding["aux_cache_review_material_sha256"])

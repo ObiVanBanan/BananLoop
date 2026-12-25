@@ -1162,6 +1162,8 @@ def parser() -> argparse.ArgumentParser:
                             help="execute one preregistered public Board Games analysis after each selected hypothesis")
     v2_explore.add_argument("--protocol-review-attestation",
                             help="pin a small owner-selected official public evaluator attestation into verifier context")
+    v2_explore.add_argument("--local-content-review-evidence",
+                            help="pin bounded local image-content findings separately from official public attestations")
     v2_explore.add_argument("--model", default="gpt-6-luna")
     v2_explore.add_argument("--max-agent-calls", type=int, default=8,
                             help="total model calls budgeted across Exploration, verification, and a child run")

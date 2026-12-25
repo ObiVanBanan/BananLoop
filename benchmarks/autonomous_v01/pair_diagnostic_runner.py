@@ -588,6 +588,12 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
         raise PairLaunchError("CARPS image composition not proven: unclassified layer content differences remain")
     from . import single_full
     try:
+        if image_content_audit.get("aux_cache_review_material") is not None:
+            single_full._carps_review_args(
+                Path(candidate_checkout), manifest["task_id"], image_content_audit["image_id"],
+                image_content_audit["audit_sha256"],
+                image_content_audit["aux_cache_review_material"]["review_material_sha256"],
+            )
         python_evidence = single_full._preflight_exploration_python(
             python_binary, Path(candidate_checkout))
     except single_full.SingleFullAdmissionError as exc:
@@ -1044,13 +1050,20 @@ def build_real_carps_dispatcher(*, pair_manifest_path: Path, pair_preflight_path
             if explore_state.exists() or explore_state.is_symlink():
                 return {"status": PRE_DISPATCH_REJECTED,
                         "failure_reason": "FULL_EXPLORE_STATE_ROOT_NOT_FRESH"}
+            pair_preflight, pair_preflight_raw = _read(Path(pair_preflight_path))
+            try:
+                pair_review_binding = _pair_review_binding(pair_preflight, pair_preflight_raw)
+            except PairLaunchError:
+                return {"status": PRE_DISPATCH_REJECTED,
+                        "failure_reason": "FULL_IMAGE_REVIEW_MATERIAL_BINDING_INVALID"}
             report = single_full.run_single_full_exploration(
                 manifest_path=full_manifest_path, preflight_path=full_preflight_path,
                 expected_manifest_sha256=full_digest, candidate_checkout=checkout,
                 runtime_root=runtime, task_id=pair_manifest["task_id"],
                 candidate_source_sha=pair_manifest["candidate_source_sha"],
                 state_root=explore_state, exploration_root=explore_root,
-                model=model, python_binary=python_binary, deadline=deadline)
+                model=model, python_binary=python_binary, deadline=deadline,
+                pair_review_binding=pair_review_binding)
             explore_usage = _exploration_usage(report)
             usage.record(admission_contract.ARM_IDS[1], "full-exploration",
                          {"model_calls": len(report.get("request_history", [])),
