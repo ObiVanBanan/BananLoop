@@ -277,6 +277,7 @@ def fresh_case(case, tmp_path, monkeypatch):
     from benchmarks.autonomous_v01 import no_dispatch_reconciliation as active_check
     monkeypatch.setattr(active_check, "_active_processes", lambda: [])
     monkeypatch.setattr(active_check, "_active_containers", lambda: [])
+    monkeypatch.setattr(admission, "_source_exact", lambda *_args: None)
     return kwargs
 
 

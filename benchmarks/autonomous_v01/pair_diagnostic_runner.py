@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 import zipfile
@@ -464,7 +465,11 @@ def create_pair_manifest(*, full_manifest_path: Path, runtime_descriptor_path: P
         raise PairLaunchError("unsupported CARPS pair time profile")
     matches = [item for item in full.get("tasks", [])
                if isinstance(item, dict) and item.get("task", {}).get("task_id") == admission_contract.TASK_ID]
-    if (full.get("kind") != "SINGLE_FULL_DEV" or full.get("candidate_source_sha") != admission_contract.SOURCE_SHA
+    full_source_sha = full.get("candidate_source_sha")
+    if (full.get("kind") != "SINGLE_FULL_DEV"
+            or not re.fullmatch(r"[0-9a-f]{40}", str(full_source_sha))
+            or full.get("manifest_sha256") != canonical_sha(
+                {key: value for key, value in full.items() if key != "manifest_sha256"})
             or full.get("model") != "gpt-6-luna" or full.get("reasoning") != "medium"
             or len(matches) != 1 or matches[0].get("task", {}).get("task_sha256") != admission_contract.TASK_SHA256
             or matches[0].get("arms") != [{"system": "bananloop_full", "deadline_seconds": seconds_per_arm,
@@ -480,7 +485,7 @@ def create_pair_manifest(*, full_manifest_path: Path, runtime_descriptor_path: P
             or not re.fullmatch(r"[0-9a-f]{64}", str(evaluator.get("evaluator_sha256")))):
         raise PairLaunchError("task fixture or evaluator content pin is malformed")
     body = {"schema": admission_contract.MANIFEST_SCHEMA,
-        "task_id": admission_contract.TASK_ID, "candidate_source_sha": admission_contract.SOURCE_SHA,
+        "task_id": admission_contract.TASK_ID, "candidate_source_sha": full_source_sha,
         "model": "gpt-6-luna", "reasoning": "medium", "profile_id": profile_id,
         "seconds_per_arm": seconds_per_arm,
         "capacity": 1, "stop_on_unknown": True,
@@ -565,11 +570,11 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
             or full_preflight.get("blockers") != []
             or full_preflight.get("manifest_sha256") != manifest.get("full_single_manifest_sha256")
             or full_preflight.get("task_id") != admission_contract.TASK_ID
-            or full_preflight.get("candidate_source_sha") != admission_contract.SOURCE_SHA
+            or full_preflight.get("candidate_source_sha") != manifest.get("candidate_source_sha")
             or generated.tzinfo is None or age.total_seconds() < 0 or age.total_seconds() > 3600):
         raise PairLaunchError("Full task-specific preflight is blocked, stale, or mismatched")
     if (Path(candidate_checkout).is_symlink() or not Path(candidate_checkout).is_dir()
-            or manifest.get("candidate_source_sha") != admission_contract.SOURCE_SHA):
+            or not re.fullmatch(r"[0-9a-f]{40}", str(manifest.get("candidate_source_sha", "")))):
         raise PairLaunchError("pair Python preflight requires the pinned candidate checkout")
     # This gate checks a complete local content inventory and exact bundle
     # binding, not publisher authentication. It stops while any content-level
@@ -586,6 +591,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
             "remain review-required; Docker image ID is not a registry manifest digest")
     if image_content_audit["unclassified_content_difference_count"]:
         raise PairLaunchError("CARPS image composition not proven: unclassified layer content differences remain")
+    _require_clean_candidate_checkout(Path(candidate_checkout), manifest["candidate_source_sha"])
     from . import single_full
     try:
         if image_content_audit.get("aux_cache_review_material") is not None:
@@ -608,7 +614,7 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
     value = {"schema": admission_contract.PREFLIGHT_SCHEMA, "status": "READY", "blockers": [],
         "arm_ids": admission_contract.ARM_IDS,
         "manifest_sha256": hashlib.sha256(manifest_raw).hexdigest(),
-        "candidate_source_sha": admission_contract.SOURCE_SHA,
+        "candidate_source_sha": manifest["candidate_source_sha"],
         "profile_id": selected_profile, "seconds_per_arm": seconds_per_arm,
         "runtime_descriptor_sha256": manifest["runtime_descriptor_sha256"],
         "evaluator_descriptor_sha256": manifest["evaluator_descriptor_sha256"],
@@ -647,6 +653,21 @@ def create_pair_preflight(*, manifest_path: Path, full_preflight_path: Path,
     output.parent.mkdir(parents=True, exist_ok=True)
     _write_once(output, value, mode=0o400)
     return value
+
+
+def _require_clean_candidate_checkout(candidate_checkout: Path, source_sha: str) -> None:
+    """Require the manifest's exact clean Git pin before pair preflight."""
+    if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+        raise PairLaunchError("candidate source pin is malformed")
+    try:
+        source_head = subprocess.run(["git", "-C", str(candidate_checkout), "rev-parse", "--verify", "HEAD"],
+                                     capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+        source_dirty = subprocess.run(["git", "-C", str(candidate_checkout), "status", "--porcelain", "--untracked-files=all"],
+                                      capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PairLaunchError("candidate source checkout could not be verified") from exc
+    if source_head != source_sha or source_dirty:
+        raise PairLaunchError("candidate checkout is not clean at the manifest source pin")
 
 
 def _run_admitted_pair_impl(*, admission: dict[str, Any], claim_path: Path,

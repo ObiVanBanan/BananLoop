@@ -245,6 +245,7 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
                 "cli": pinned_cli, "python_prefix": pinned_prefix}
 
     monkeypatch.setattr(single_full, "_preflight_exploration_python", good_python)
+    monkeypatch.setattr(pair_diagnostic_runner, "_require_clean_candidate_checkout", lambda *_args: None)
     output = pair["tmp"] / "ready-pair-preflight.json"
     result = pair_diagnostic_runner.create_pair_preflight(
         manifest_path=manifest_path, full_preflight_path=full_preflight_path,
@@ -265,6 +266,7 @@ def test_pair_preflight_binds_full_exploration_python_check(prepared_pair, monke
     monkeypatch.setattr(single_full, "_preflight_exploration_python",
                         lambda *_args: (_ for _ in ()).throw(
                             single_full.SingleFullAdmissionError("foreign checkout")))
+    monkeypatch.setattr(pair_diagnostic_runner, "_require_clean_candidate_checkout", lambda *_args: None)
     with pytest.raises(PairLaunchError, match="Python preflight blocked pair"):
         pair_diagnostic_runner.create_pair_preflight(
             manifest_path=manifest_path, full_preflight_path=full_preflight_path,
@@ -376,6 +378,7 @@ def test_offline_pair_preflight_records_exact_aux_cache_review(prepared_pair, mo
         lambda python, _checkout: {"executable": python, "pydantic": "offline-test",
                                    "cli": str(checkout / "src/bananloop/cli.py"),
                                    "python_prefix": str(checkout / ".venv")})
+    monkeypatch.setattr(pair_diagnostic_runner, "_require_clean_candidate_checkout", lambda *_args: None)
     output = pair["tmp"] / "reviewed-image-preflight.json"
     result = pair_diagnostic_runner.create_pair_preflight(
         manifest_path=manifest_path, full_preflight_path=full_path, candidate_checkout=checkout,
@@ -775,3 +778,24 @@ def test_offline_cli_unknown_consumes_pair_and_stops_before_full(prepared_pair):
     second = json.loads((pair["run_root"] / admission_contract.ARM_IDS[1] / "result.json").read_text())
     assert second["result"]["status"] == "NOT_DISPATCHED_AFTER_UNKNOWN"
     assert not any((pair["run_root"] / "codex_direct").glob("**/*"))
+
+
+def test_carps_review_checkout_requires_exact_clean_manifest_pin(tmp_path):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init", "-q")
+    git("-c", "user.name=Tester", "-c", "user.email=test@example.invalid",
+        "commit", "-q", "--allow-empty", "-m", "reviewed checkout")
+    head = git("rev-parse", "HEAD")
+    pair_diagnostic_runner._require_clean_candidate_checkout(tmp_path, head)
+    admission_contract._source_exact(tmp_path, head)
+    for pin in ("0" * 40, head):
+        if pin == head:
+            (tmp_path / "untracked").write_text("unexpected")
+        with pytest.raises(PairLaunchError):
+            pair_diagnostic_runner._require_clean_candidate_checkout(tmp_path, pin)
+        with pytest.raises(admission_contract.PairAdmissionError):
+            admission_contract._source_exact(tmp_path, pin)

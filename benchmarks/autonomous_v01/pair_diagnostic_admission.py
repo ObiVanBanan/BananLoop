@@ -126,7 +126,7 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
             or grant.get("pair_id") != expected_pair_id):
         raise PairAdmissionError("fresh grant and manifest must bind the same 600-second profile and stable pair ID")
     if (manifest.get("schema") != MANIFEST_SCHEMA or manifest.get("task_id") != TASK_ID
-            or manifest.get("candidate_source_sha") != SOURCE_SHA
+            or not re.fullmatch(r"[0-9a-f]{40}", str(manifest.get("candidate_source_sha", "")))
             or manifest.get("model") != "gpt-6-luna" or manifest.get("reasoning") != "medium"
             or manifest.get("seconds_per_arm") != PROFILE_SECONDS[profile_id] or manifest.get("capacity") != 1
             or manifest.get("stop_on_unknown") is not True
@@ -162,7 +162,7 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
             or preflight.get("profile_id") != profile_id
             or preflight.get("seconds_per_arm") != PROFILE_SECONDS[profile_id]
             or preflight.get("manifest_sha256") != manifest_sha
-            or preflight.get("candidate_source_sha") != SOURCE_SHA
+            or preflight.get("candidate_source_sha") != manifest.get("candidate_source_sha")
             or preflight.get("runtime_descriptor_sha256") != runtime_sha
             or preflight.get("evaluator_descriptor_sha256") != evaluator_sha
             or not _exploration_python_preflight_matches(preflight, candidate_checkout)
@@ -211,7 +211,7 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
                       "old_supplemental": [str(path) for path in protected[1:-1]]}
     if grant.get("roots") != approved_roots:
         raise PairAdmissionError("fresh approved root bindings differ")
-    _source(Path(candidate_checkout))
+    _source_exact(Path(candidate_checkout), manifest["candidate_source_sha"])
     from . import no_dispatch_reconciliation as active_check
     if active_check._active_processes() or active_check._active_containers():
         raise PairAdmissionError("active benchmark work blocks fresh pair admission")
@@ -358,6 +358,24 @@ def _source(checkout: Path) -> None:
         raise PairAdmissionError("candidate checkout cannot be verified") from exc
     if head != SOURCE_SHA or dirty:
         raise PairAdmissionError("candidate checkout differs from exact clean source pin")
+
+
+def _source_exact(checkout: Path, expected_sha: str) -> None:
+    """Verify a fresh v2 pair's candidate against its manifest-bound source pin."""
+    checkout = _path(checkout)
+    if not re.fullmatch(r"[0-9a-f]{40}", expected_sha):
+        raise PairAdmissionError("candidate source pin is malformed")
+    if not checkout.is_dir():
+        raise PairAdmissionError("candidate checkout is unavailable")
+    try:
+        head = subprocess.run(["git", "-C", str(checkout), "rev-parse", "--verify", "HEAD"],
+                              check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+        dirty = subprocess.run(["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=all"],
+                               check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PairAdmissionError("candidate checkout cannot be verified") from exc
+    if head != expected_sha or dirty:
+        raise PairAdmissionError("candidate checkout differs from the exact clean manifest source pin")
 
 
 def _separate(paths: list[Path]) -> None:
