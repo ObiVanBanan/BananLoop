@@ -1768,3 +1768,30 @@ def test_carps_benchmark_binding_accepts_valid_review_and_rejects_overclaim():
     binding['pair_image_review']['authority'] = 'publisher_authenticated'
     with pytest.raises(cli.V2CampaignCLIError, match='image review binding'):
         cli._read_benchmark_binding(goal())
+
+
+def test_continuation_preserves_review_binding_and_rejects_scope_changes():
+    import json
+    import bananloop.v2_campaign_cli as cli
+    from benchmarks.autonomous_v01.runner import _bind_continuation_image_review
+
+    digest = 'a' * 64
+    candidate, instruction = 'candidate.py', 'instruction.md'
+    base = {'schema': 'bananloop-autonomous-v01-pivot-binding-v1',
+            'manifest_sha256': digest, 'task_id': 'carps-star-discrepancy-subset-select',
+            'task_sha256': digest, 'instruction_sha256': digest, 'adapter_id': 'carps-public-v1',
+            'execution_backend_id': 'backend', 'evaluator_fixture_sha256': digest,
+            'evaluator_bundle_sha256': digest, 'candidate_path': candidate,
+            'instruction_path': instruction, 'public_output_path': '/app/output',
+            'public_dev_image_id': 'sha256:' + digest, 'metric_field': 'score',
+            'metric_direction': 'MAXIMIZE', 'model': 'gpt-6-luna', 'deadline_seconds': 600,
+            'permissions': {'read': sorted([candidate, instruction]), 'write': [candidate], 'network_access': False}}
+    approved = {**base, 'pair_image_review': {'schema': 'bananloop-carps-pair-review-binding-v1',
+                'pair_preflight_sha256': digest, 'audit_sha256': digest, 'review_material_sha256': digest,
+                'authority': 'operator_generated_local_content_review_not_publisher_authenticated'}}
+    assert _bind_continuation_image_review(base, approved) == approved
+    with pytest.raises(ValueError, match='scope'):
+        _bind_continuation_image_review({**base, 'model': 'other'}, approved)
+    malformed = {**approved, 'pair_image_review': {**approved['pair_image_review'], 'audit_sha256': 'wrong'}}
+    with pytest.raises(cli.V2CampaignCLIError):
+        _bind_continuation_image_review(base, malformed)

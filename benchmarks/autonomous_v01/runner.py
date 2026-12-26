@@ -487,6 +487,20 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
     return blockers
 
 
+def _bind_continuation_image_review(binding: dict[str, Any], approved: Any) -> dict[str, Any]:
+    """Preserve a validated review binding without changing the frozen task scope."""
+    if not isinstance(approved, dict) or "pair_image_review" not in approved:
+        return binding
+    from bananloop.v2_campaign_cli import _read_benchmark_binding
+    validated = _read_benchmark_binding(
+        "BANANLOOP_BENCHMARK_BINDING_V1:"
+        + json.dumps(approved, sort_keys=True, separators=(",", ":"))
+        + "\nvalidated continuation")
+    if {key: value for key, value in validated.items() if key != "pair_image_review"} != binding:
+        raise ValueError("review binding changes frozen benchmark scope")
+    return validated
+
+
 def authorize_benchmark_pivot(*, binding: dict[str, Any], pivot: dict[str, Any],
                               arm_deadline_epoch: float, now_epoch: float | None = None) -> bool:
     """Fail closed unless the Core-created child exactly matches this frozen arm."""
@@ -2412,6 +2426,11 @@ class BananLoopFullBackend:
                 else max(1, min(3600, int(remaining_time())))
             ),
         }
+        if continuation:
+            try:
+                binding = _bind_continuation_image_review(binding, continuation.get("benchmark_binding"))
+            except ValueError:
+                return terminal("BENCHMARK_PIVOT_SCOPE_MISMATCH")
         goal = ("BANANLOOP_BENCHMARK_BINDING_V1:" + json.dumps(
             binding, sort_keys=True, separators=(",", ":"),
         ) + "\nSolve the frozen AutoResearchExam task. Read the public instruction file "
