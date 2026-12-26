@@ -211,3 +211,18 @@ def test_extended_window_keeps_prior_charges_and_expires(tmp_path):
     with pytest.raises(DailyBudgetError, match='authorized window'):
         ledger.snapshot()
     ledger.close()
+
+
+def test_extended_window_reserves_full_pair_before_midnight(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from benchmarks.autonomous_v01.daily_budget import DailyBudgetLedger
+
+    instant = [datetime(2026, 12, 26, 23, 45, tzinfo=ZoneInfo('Asia/Yekaterinburg')).timestamp()]
+    ledger = DailyBudgetLedger(tmp_path / 'ledger.sqlite3', clock=lambda: instant[0], limit_seconds=18000)
+    result = ledger.reserve_pair('one-pair', profile_id='BL-043-12x2-600s-v1', cleanup_reserve_seconds=60, scoring_reserve_seconds=720)
+    assert result['created'] is True
+    assert ledger.snapshot()['used_seconds'] == 1980
+    instant[0] = datetime(2026, 12, 27, 0, 1, tzinfo=ZoneInfo('Asia/Yekaterinburg')).timestamp()
+    assert ledger.reserve_pair('one-pair', profile_id='BL-043-12x2-600s-v1', cleanup_reserve_seconds=60, scoring_reserve_seconds=720)['created'] is False
+    ledger.close()

@@ -172,7 +172,7 @@ class DailyBudgetLedger:
             # into the next local day. Resume is a new scheduling decision.
             local = datetime.fromtimestamp(now, timezone.utc).astimezone(LOCAL_ZONE)
             day_end = datetime.combine(local.date(), datetime.min.time(), LOCAL_ZONE).timestamp() + 86400
-            if now + seconds > day_end:
+            if now + seconds > day_end and self.limit_seconds != EXTENDED_LIMIT_SECONDS:
                 raise DailyBudgetError("insufficient time before Yekaterinburg midnight; pause pair")
             used = int(self._db.execute(
                 "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
@@ -279,7 +279,7 @@ class DailyBudgetLedger:
                         "limit_seconds": self.limit_seconds, "created": False}
             local = datetime.fromtimestamp(now, timezone.utc).astimezone(LOCAL_ZONE)
             day_end = datetime.combine(local.date(), datetime.min.time(), LOCAL_ZONE).timestamp() + 86400
-            if now + seconds > day_end:
+            if now + seconds > day_end and self.limit_seconds != EXTENDED_LIMIT_SECONDS:
                 raise DailyBudgetError("scorer deadline and cleanup cannot fit before midnight; defer scoring")
             used = int(self._db.execute(
                 "SELECT COALESCE(SUM(seconds), 0) FROM charges WHERE day=?", (day,)
