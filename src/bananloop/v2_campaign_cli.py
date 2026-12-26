@@ -130,9 +130,21 @@ def _read_benchmark_binding(goal: str) -> dict[str, Any]:
         "metric_field", "metric_direction", "model", "permissions",
         "deadline_seconds",
     }
-    if (not isinstance(value, dict) or set(value) != fields
+    if (not isinstance(value, dict) or set(value) not in (fields, fields | {"pair_image_review"})
             or value.get("schema") != "bananloop-autonomous-v01-pivot-binding-v1"):
         raise V2CampaignCLIError("benchmark task binding does not match its frozen schema")
+    if "pair_image_review" in value:
+        review = value["pair_image_review"]
+        if (value.get("task_id") != "carps-star-discrepancy-subset-select"
+                or not isinstance(review, dict)
+                or set(review) != {"schema", "pair_preflight_sha256", "audit_sha256",
+                                   "review_material_sha256", "authority"}
+                or review.get("schema") != "bananloop-carps-pair-review-binding-v1"
+                or review.get("authority") != "operator_generated_local_content_review_not_publisher_authenticated"
+                or any(not isinstance(review.get(key), str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", review[key])
+                       for key in ("pair_preflight_sha256", "audit_sha256", "review_material_sha256"))):
+            raise V2CampaignCLIError("benchmark image review binding is malformed")
     for field in ("manifest_sha256", "task_sha256", "instruction_sha256",
                   "evaluator_fixture_sha256", "evaluator_bundle_sha256", "public_dev_image_id"):
         raw = value.get(field)
