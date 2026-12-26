@@ -13,6 +13,7 @@ import pytest
 
 from benchmarks.autonomous_v01 import pair_diagnostic_admission as admission_contract
 from benchmarks.autonomous_v01 import pair_diagnostic_runner
+from benchmarks.autonomous_v01 import runner
 from benchmarks.autonomous_v01.pair_diagnostic_runner import (
     PairLaunchError, run_admitted_pair,
 )
@@ -38,6 +39,24 @@ def test_direct_completion_without_host_evaluator_grade_stops_before_full():
 
     assert result["status"] == "POST_DISPATCH_REJECTED"
     assert result["failure_reason"] == "DIRECT_PUBLIC_DEV_GRADED_RECEIPT_MISSING"
+
+
+def test_rejected_full_exploration_usage_is_recorded_once_and_unknown_is_not_zero(tmp_path):
+    ledger = runner.UsageLedger(tmp_path / "usage.sqlite3")
+    arm = admission_contract.ARM_IDS[1]
+    rejected_record = {"status": "REJECTED", "report": {
+        "request_history": [{"usage": {"input_tokens": 61784, "output_tokens": 1994}}],
+    }}
+    ledger.record(arm, "full-exploration",
+                  pair_diagnostic_runner._exploration_usage_event(rejected_record, dispatched=True))
+    ledger.record(arm, "full-exploration",
+                  pair_diagnostic_runner._exploration_usage_event(None, dispatched=True))
+
+    summary = ledger.summary()
+    assert summary["input_tokens"] == 61784
+    assert summary["output_tokens"] == 1994
+    assert summary["unknown_usage_events"] == 1
+    assert summary["by_source"]["full-exploration"]["events"] == 2
 
 
 def test_direct_completion_with_host_evaluator_grade_can_continue():
