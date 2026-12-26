@@ -214,7 +214,10 @@ class DailyBudgetLedger:
         if row is None or row[1] != expected or row[2] != "whole_pair_reservation":
             raise DailyBudgetError("short-profile daily pair reservation is missing or mismatched")
         end_day = datetime.fromtimestamp(now + expected - 0.000001, LOCAL_ZONE).date().isoformat()
-        if row[0] != day or end_day != day:
+        if self.limit_seconds == EXTENDED_LIMIT_SECONDS:
+            if now > row[3] + expected or day not in {row[0], datetime.fromtimestamp(row[3] + expected, LOCAL_ZONE).date().isoformat()}:
+                raise DailyBudgetError("extended pair reservation expired")
+        elif row[0] != day or end_day != day:
             raise DailyBudgetError("pair reservation no longer fits the current budget day")
         return {"present": True, "day": row[0], "seconds": row[1], "category": row[2],
                 "created_epoch": row[3], "current_day": day, "verified_at_epoch": now}

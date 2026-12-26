@@ -223,6 +223,8 @@ def test_extended_window_reserves_full_pair_before_midnight(tmp_path):
     result = ledger.reserve_pair('one-pair', profile_id='BL-043-12x2-600s-v1', cleanup_reserve_seconds=60, scoring_reserve_seconds=720)
     assert result['created'] is True
     assert ledger.snapshot()['used_seconds'] == 1980
+    assert ledger.verify_pair_reservation('one-pair', profile_id='BL-043-12x2-600s-v1', cleanup_reserve_seconds=60, scoring_reserve_seconds=720)['present']
     instant[0] = datetime(2026, 12, 27, 0, 1, tzinfo=ZoneInfo('Asia/Yekaterinburg')).timestamp()
+    assert ledger.verify_pair_reservation('one-pair', profile_id='BL-043-12x2-600s-v1', cleanup_reserve_seconds=60, scoring_reserve_seconds=720)['present']
     assert ledger.reserve_pair('one-pair', profile_id='BL-043-12x2-600s-v1', cleanup_reserve_seconds=60, scoring_reserve_seconds=720)['created'] is False
     ledger.close()
