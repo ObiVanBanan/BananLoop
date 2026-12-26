@@ -2461,6 +2461,13 @@ def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verif
     assert material["public_image_pin_checks"][0]["image_contents_verified"] is False
     assert material["public_image_pin_checks"][0]["reviewer_decision"] == "NOT_MADE_BY_INTEGRATION_CHECK"
 
+    failure = material["sandbox_contract"]["evaluator_failure_semantics"]["post_dispatch_trusted_failure"]
+    assert failure["exception"] == "TrustedPublicEvaluatorFailure"
+    assert failure["failure_detail"] == "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"
+    assert failure["queue_state"] == failure["usage_state"] == "UNKNOWN"
+    assert failure["queue_reason"].startswith("PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT_AFTER_DISPATCH")
+    for key in ("result_committed", "score_eligible", "numeric_penalty", "automatic_retry"):
+        assert failure[key] is False
     finding = material["local_content_review_evidence"][0]
     if date == "20261226":
         from benchmarks.autoresearchexam.carps_aux_cache_core_audit import review_packet
@@ -2508,3 +2515,15 @@ def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verif
             allowed_artifact_digests={*evidence_digests, tampered_digest},
             trusted_local_content_review_digests=(tampered_digest,),
         )
+
+
+def test_carps_isolation_description_requires_exact_reviewed_scorer():
+    from bananloop.evaluator_verification import _carps_runtime_isolation
+
+    path = Path(__file__).parents[1] / "benchmarks/autoresearchexam/public_carps_dev.py"
+    source = path.read_bytes()
+    item = {"path": path.name, "sha256": hashlib.sha256(source).hexdigest()}
+    evidence = _carps_runtime_isolation([item])["runtime_isolation"]
+    assert evidence["source_sha256"] == item["sha256"]
+    assert evidence["masked_path"] == "/var/cache/ldconfig"
+    assert _carps_runtime_isolation([{**item, "sha256": "0" * 64}]) == {}

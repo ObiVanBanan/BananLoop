@@ -1254,6 +1254,22 @@ def _registered_public_image_pin(backend_id: str) -> str | None:
     return None
 
 
+def _carps_runtime_isolation(inventory: list[dict[str, Any]]) -> dict[str, Any]:
+    """Describe only exact reviewed public scorer bytes. Unknown revisions get no assertion."""
+    reviewed = "11ef0727c4e9b996fe315991d19f457eccff315a662a8b725cbc0649be750145"
+    if not any(row["path"] == "public_carps_dev.py" and row["sha256"] == reviewed for row in inventory):
+        return {}
+    return {"runtime_isolation": {
+        "source_sha256": reviewed,
+        "image_reference": "verified image ID with --pull=never",
+        "masked_path": "/var/cache/ldconfig",
+        "mount": "empty read-only tmpfs, noexec, nodev, nosuid",
+        "guard": "Before importing candidate code the runner checks mount, emptiness and read-only "
+                 "status. Failure exits 38 and the panel produces no score.",
+        "scope": "Candidate visibility only. The underlying image audit and publisher status are unchanged.",
+    }}
+
+
 def _carps_app_inventory(audit: dict[str, Any], inventory: list[dict[str, Any]]) -> dict[str, Any]:
     """Compare every /app layer entry (including overwritten ones) with public pins."""
     from benchmarks.autoresearchexam.public_carps_dev import EXAMPLE_CLOUD_SHA256, EXAMPLES_MANIFEST_SHA256
@@ -1286,6 +1302,7 @@ def _carps_app_inventory(audit: dict[str, Any], inventory: list[dict[str, Any]])
         raise EvaluatorVerificationError("CARPS public example bundle differs from /app")
     return {
         "scope": "All /app entries in both local layer inventories only. No publisher or system file attestation.",
+        **_carps_runtime_isolation(inventory),
         "public_files_sha256": expected, "missing_bundle_entries": missing,
         "all_public_files_match_bundle": not missing, **result,
     }
@@ -2249,6 +2266,8 @@ def _build_protocol_review_material(
                 "finding": local_review["finding"],
                 "role": "additional_local_evidence_only_verifier_decision_required",
             })
+    from .trusted_evaluator import TrustedPublicEvaluatorFailure
+
     inventory_paths = {item["path"] for item in bundle_inventory}
     newton_inventory = None
     if protocol.execution_backend_id == "autoresearchexam-sketched-newton-public-v1":
@@ -2374,6 +2393,24 @@ def _build_protocol_review_material(
                     "a complete GRADED panel. Core never converts an evaluator exception or invalid result into "
                     "a penalty. A panel value alone cannot authorize a score."
                 )} if any("app_layer_review" in item for item in public_image_evidence) else {}),
+                **({"post_dispatch_trusted_failure": {
+                    "exception": TrustedPublicEvaluatorFailure.__name__,
+                    "failure_detail": TrustedPublicEvaluatorFailure.WALL_TIMEOUT,
+                    "queue_reason": TrustedPublicEvaluatorFailure.WALL_TIMEOUT_REASON,
+                    "queue_state": "UNKNOWN",
+                    "usage_state": "UNKNOWN",
+                    "result_committed": False,
+                    "score_eligible": False,
+                    "numeric_penalty": False,
+                    "automatic_retry": False,
+                    "reconciliation": (
+                        "Without trusted receipt evidence, the dispatched call stays UNKNOWN and unscored. "
+                        "DurableWorkerQueue.reconcile_unknown requires externally verified receipt and output "
+                        "digests. It fences the transition by campaign, job and fence, records UNKNOWN_RECONCILED "
+                        "and accounts for usage. It does not execute the job again or create a scored evaluator "
+                        "payload. A timeout alone supplies no such receipt."
+                    ),
+                }} if protocol.execution_backend_id == "autoresearchexam-carps-public-v1" else {}),
                 "dispatch_boundary": "Core marks the job dispatched immediately before the external evaluator call.",
                 "pre_dispatch_refusal": "A trusted runner refusal before dispatch cancels the job; no evaluator call or score is produced.",
                 "post_dispatch_failure": "Any evaluator exception, timeout, container failure, or invalid result after dispatch produces no score and leaves the job UNKNOWN with unknown usage.",

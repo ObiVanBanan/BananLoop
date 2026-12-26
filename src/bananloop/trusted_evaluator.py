@@ -66,9 +66,11 @@ class EvaluatorDeadlineAdmissionClosed(EvaluatorDispatchNotStarted):
 class TrustedPublicEvaluatorFailure(TrustedEvaluatorError):
     """A fixed public evaluator failure code safe for owner-facing diagnostics."""
 
+    WALL_TIMEOUT = "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"
+    WALL_TIMEOUT_REASON = WALL_TIMEOUT + "_AFTER_DISPATCH; score and usage are UNKNOWN"
     ALLOWED_FAILURE_DETAILS = frozenset({
         "PUBLIC_DEV_CANDIDATE_TIMEOUT",
-        "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT",
+        WALL_TIMEOUT,
         "PUBLIC_DEV_CANDIDATE_ERROR",
         "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",
         "PUBLIC_DEV_CLEANUP_UNVERIFIED",
@@ -985,8 +987,8 @@ class TrustedEvaluatorAdapter:
                       and getattr(exc, "failure_detail", None) == "PUBLIC_DEV_CANDIDATE_TIMEOUT"):
                     reason = "PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH; score and usage are UNKNOWN"
                 elif (isinstance(exc, TrustedPublicEvaluatorFailure)
-                      and getattr(exc, "failure_detail", None) == "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"):
-                    reason = "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT_AFTER_DISPATCH; score and usage are UNKNOWN"
+                      and getattr(exc, "failure_detail", None) == TrustedPublicEvaluatorFailure.WALL_TIMEOUT):
+                    reason = TrustedPublicEvaluatorFailure.WALL_TIMEOUT_REASON
                 elif (isinstance(exc, TrustedPublicEvaluatorFailure)
                       and getattr(exc, "failure_detail", None) in {
                           "PUBLIC_DEV_TIMEOUT_CLEANUP_UNVERIFIED",

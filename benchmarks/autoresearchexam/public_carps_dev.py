@@ -348,7 +348,7 @@ def _run_one_cloud(
                 "--mount", f"type=bind,src={output_dir},dst=/app/output,readonly",
                 "--mount", f"type=bind,src={data_dir},dst=/app/data/examples,readonly",
                 "--mount", f"type=bind,src={runner_dir},dst=/bananloop-runner,readonly",
-                "--entrypoint", "python3", image,
+                "--entrypoint", "python3", expected_image_id,
                 "-B", "/bananloop-runner/run_candidate.py",
                 f"/app/output/{_CANDIDATE_PATH}", f"/app/data/examples/{filename}",
                 TASK_ID, TASK_VERSION,

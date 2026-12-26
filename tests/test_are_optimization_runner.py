@@ -571,6 +571,10 @@ def test_adapter_accounts_only_real_are_dispatches_durably(
             assert any("PUBLIC_DEV_CANDIDATE_TIMEOUT_AFTER_DISPATCH" in event["payload"].get("reason", "")
                        and "UNKNOWN" in event["payload"].get("reason", "") for event in events)
         elif scenario == "public_wall_timeout":
+            from bananloop.worker_queue import WorkerQueueError
+
+            with pytest.raises(WorkerQueueError, match="no committed result"):
+                queue.get_result(job_id)
             assert _public_evaluator_failure_detail(raised.value) == "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"
             assert timeouts == [protocol.timeout_seconds]
             assert any("PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT_AFTER_DISPATCH" in event["payload"].get("reason", "")

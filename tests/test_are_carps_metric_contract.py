@@ -679,6 +679,7 @@ def test_carps_masks_build_cache_before_import(monkeypatch):
     def inspect(argv, **kwargs):
         mount = argv.index("/var/cache/ldconfig:ro,nosuid,nodev,noexec,size=1m,mode=0555")
         assert argv[mount - 1] == "--tmpfs"
+        assert argv[argv.index("--entrypoint") + 2] == "sha256:" + "a" * 64
         runner_mount = next(item for item in argv if "dst=/bananloop-runner," in item)
         runner_dir = Path(runner_mount.split("src=")[1].split(",dst=")[0])
         assert (runner_dir / "run_candidate.py").read_text() == (
