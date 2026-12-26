@@ -818,3 +818,16 @@ def test_carps_review_checkout_requires_exact_clean_manifest_pin(tmp_path):
             pair_diagnostic_runner._require_clean_candidate_checkout(tmp_path, pin)
         with pytest.raises(admission_contract.PairAdmissionError):
             admission_contract._source_exact(tmp_path, pin)
+
+
+def test_saved_exploration_usage_cannot_turn_a_launcher_crash_into_a_rejection():
+    from benchmarks.autonomous_v01 import single_full
+    classify = pair_diagnostic_runner._full_failure_is_unknown
+    rejection = single_full.SingleFullAdmissionError("protocol rejected")
+    record = {"report": {"status": "PROTOCOL_REJECTED",
+                         "usage": {"input_tokens": 61784, "output_tokens": 1994}}}
+    assert not classify(rejection, record, dispatched=True)
+    assert classify(RuntimeError("launcher crashed"), record, dispatched=True)
+    assert classify(rejection, {"report": {"status": "UNKNOWN"}}, dispatched=True)
+    assert classify(rejection, None, dispatched=True)
+    assert not classify(rejection, None, dispatched=False)

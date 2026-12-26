@@ -376,6 +376,19 @@ def _exploration_usage_event(report: object, *, dispatched: bool) -> dict[str, A
             "usage_unknown": usage is None and dispatched}
 
 
+def _full_failure_is_unknown(exc: Exception, record: dict[str, Any] | None, *, dispatched: bool) -> bool:
+    from . import single_full
+
+    # Saved token totals prove spend, not the outcome of a later launch.
+    if not isinstance(exc, single_full.SingleFullAdmissionError):
+        return True
+    if record is None:
+        return dispatched
+    nested = record.get("report")
+    return (record.get("status") == "UNKNOWN"
+            or (isinstance(nested, dict) and nested.get("status") == "UNKNOWN"))
+
+
 def _verify_claim(admission: dict[str, Any], *, manifest: dict[str, Any],
                   manifest_file_sha256: str,
                   preflight_raw: bytes, runtime_raw: bytes, evaluator_raw: bytes,
@@ -1186,18 +1199,12 @@ def build_real_carps_dispatcher(*, pair_manifest_path: Path, pair_preflight_path
             detail = (_exploration_usage_event(report_value, dispatched=post_dispatch)
                       if report_value is not None else
                       {"usage": None, "usage_unknown": post_dispatch})
-            if report_value is not None and report_value.get("status") == "UNKNOWN":
+            if _full_failure_is_unknown(exc, report_value, dispatched=post_dispatch):
                 return {"status": "INTERRUPTED_UNKNOWN", "usage": "UNKNOWN",
-                        "usage_unknown": True, "failure_reason": "FULL_EXPLORE_RESULT_UNKNOWN",
+                        "usage_unknown": True, "failure_reason": f"FULL_RESULT_UNKNOWN:{type(exc).__name__}",
                         "usage_by_stage": {"exploration": detail["usage"],
                                            "full_optimization": None},
-                        "exploration_report": str(report_path)}
-            if post_dispatch and report_value is None:
-                return {"status": "INTERRUPTED_UNKNOWN", "usage": "UNKNOWN",
-                        "usage_unknown": True,
-                        "failure_reason": f"FULL_POST_DISPATCH_EXCEPTION:{type(exc).__name__}",
-                        "usage_by_stage": {"exploration": None,
-                                           "full_optimization": None}}
+                        **({"exploration_report": str(report_path)} if report_value is not None else {})}
             return {"status": POST_DISPATCH_REJECTED if post_dispatch else PRE_DISPATCH_REJECTED,
                     "failure_reason": f"FULL_{'POST' if post_dispatch else 'PRE'}_DISPATCH_REJECTED:{type(exc).__name__}",
                     **({"usage": detail["usage"],
