@@ -27,6 +27,7 @@ from benchmarks.autonomous_v01.runner import (
     build_manifest,
     authorize_benchmark_pivot,
     canonical_sha,
+    CARPS_PUBLIC_DEV_PROXY_COMMAND, CARPS_TASK_ID,
     _carps_uses_required_host_proxy,
     _validate_carps_host_proxy_command,
     _exploration_usage_observation,
@@ -704,7 +705,8 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(
             "source_task_root": str(source), "fixture_path": str(fixture_path),
             "overlay_path": str(overlay),
             "mcp_contract_path": str(tmp_path / f"{task_id}-contract.json"),
-            "dev_command": ["fake-dev", "--task", task_id],
+            "dev_command": ([*CARPS_PUBLIC_DEV_PROXY_COMMAND, "--task-id", task_id]
+                            if task_id == CARPS_TASK_ID else ["fake-dev", "--task", task_id]),
             "config_builder_command": task["runtime_descriptor"]["config_builder_command"],
         }
         if adapter["adapter_id"] in {"carps-public-v1", "sopcc-public-v1"}:
@@ -788,7 +790,8 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(
                 harbor_binary=fake_harbor,
             )
         return CodexDirectBackend(codex_binary=str(fake_codex), model="fake", reasoning="low",
-                                  task_instruction=instruction, dev_command=["fake-dev"],
+                                  task_instruction=instruction, dev_command=list(CARPS_PUBLIC_DEV_PROXY_COMMAND),
+                                  host_evaluator_scorer=lambda *_: pytest.fail("unexpected scoring request"),
                                   initial_repo=baseline, base_sha=base_sha,
                                   runtime_root=runtime_root)
 
@@ -871,6 +874,9 @@ def test_fake_24_arm_series_uses_real_backend_wiring_and_archives_all_outputs(
     full = [item for item in report["runs"] if item["system"] == "bananloop_full"]
     direct = [item for item in report["runs"] if item["system"] == "codex_direct"]
     assert len(full) == len(direct) == 12
+    carps, = [item["result"] for item in direct if item["task_id"] == CARPS_TASK_ID]
+    assert carps["host_evaluator"]["status"] == "CLEAN"
+    assert carps["public_dev_evaluation_status"] == "NOT_EVALUATED"
     # Every Full arm supervises Exploration, config preparation, and Harbor.
     assert all(len(stage_deadlines[item["arm_id"]]) == 3 for item in full)
     assert all(len(set(stage_deadlines[item["arm_id"]])) == 1 for item in full)
