@@ -200,6 +200,43 @@ def verify(*, audit_path: Path, pinned_save: Path, clean_save: Path,
                        "No verifier decision or approval."]}
 
 
+def review_packet(previous: bytes, report_bytes: bytes) -> bytes:
+    """Bind the saved layer verification to the original, narrower local finding."""
+    packet = json.loads(previous)
+    report = json.loads(report_bytes)
+    binding = packet["binding"]
+    core = report["core_bytes"]
+    if (report["schema"] != "bananloop-carps-aux-cache-core-byte-audit-v1"
+            or report["status"] != "CORE_BYTES_VERIFIED_LOCAL_ONLY"
+            or report["audit_sha256"] != binding["audit_sha256"]
+            or report["raw_review_required_content_difference_count"] != 1
+            or report["raw_aux_cache_classification"] != REVIEW_REQUIRED
+            or core["pinned"]["image_id"] != binding["pinned_image_id"]
+            or core["changed_record_field_counts"] != packet["finding"]["changed_record_field_counts"]
+            or core["record_count_each"] != 108 or core["padding_changed_record_count"] != 89
+            or core["record_set_equal"] is not True or core["semantic_fields_equal"] is not True):
+        raise ValueError("byte audit does not match local review")
+    summary = {k: report[k] for k in ("schema", "status", "authority", "limits",
+                                       "raw_review_required_content_difference_count")}
+    summary["report_sha256"] = _sha(report_bytes)
+    summary["padding_records_sha256"] = _sha(_canon(core["padding_records"]))
+    for side in ("pinned", "clean"):
+        image = core[side]
+        occurrence = image["file_occurrences"][-1]
+        if (image["all_layer_diff_ids_verified"] is not True
+                or image["layer_count"] != 12
+                or image["effective_file_sha256"] != binding[side + "_aux_cache_sha256"]
+                or image["effective_file_size"] != binding[side + "_aux_cache_size"]
+                or occurrence["layer_index"] != image["effective_layer_index"]
+                or occurrence["file_sha256"] != image["effective_file_sha256"]):
+            raise ValueError("effective aux-cache layer does not match local review")
+        summary[side] = {k: image[k] for k in ("image_id", "config_sha256", "layer_count",
+                                               "all_layer_diff_ids_verified")}
+        summary[side]["effective_layer"] = occurrence
+    packet["local_byte_audit"] = summary
+    return _canon(packet) + b"\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--audit", type=Path, required=True)

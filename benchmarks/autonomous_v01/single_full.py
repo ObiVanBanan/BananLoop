@@ -183,14 +183,18 @@ def _carps_review_args(checkout: Path, task_id: str, image_id: str,
                        audit_digest: str, projection_digest: str) -> list[str]:
     """Check the same tracked packet before Direct and before the Full claim."""
     from bananloop.local_content_review import (
-        CARPS_REVIEW_PATH, parse_local_content_review, validate_local_content_review_binding,
+        CARPS_REVIEW_PATH, CARPS_REVIEW_SHA256, parse_local_content_review,
+        validate_local_content_review_binding,
     )
 
     path = checkout / CARPS_REVIEW_PATH
     try:
         if path.is_symlink() or not path.resolve().is_relative_to(checkout.resolve()):
             raise ValueError("unsafe review path")
-        review = parse_local_content_review(path.read_bytes())
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != CARPS_REVIEW_SHA256:
+            raise ValueError("current local byte audit required")
+        review = parse_local_content_review(raw)
         validate_local_content_review_binding(
             review, expected_task_id=task_id, expected_image_id=image_id,
             expected_audit_sha256=audit_digest, expected_aux_cache_review_sha256=projection_digest,

@@ -2186,7 +2186,15 @@ def _build_protocol_review_material(
                 raise EvaluatorVerificationError(
                     "local image-content review finding differs from the bound aux-cache projection"
                 )
+            byte_audit = local_review.get("local_byte_audit")
+            if byte_audit is not None:
+                if (byte_audit["clean"]["image_id"] != image_evidence["rebuild_image_id"]
+                        or byte_audit["pinned"]["config_sha256"] != image_evidence["config_sha256"]
+                        or byte_audit["padding_records_sha256"] != hashlib.sha256(
+                            _canonical(aux_material["padding_records"]).encode()).hexdigest()):
+                    raise EvaluatorVerificationError("local byte audit differs from the frozen image comparison")
             local_content_review_evidence.append({
+                **({"local_byte_audit": byte_audit} if byte_audit is not None else {}),
                 "artifact_sha256": digest,
                 "authority": local_review["authority"],
                 "decision": local_review["decision"],

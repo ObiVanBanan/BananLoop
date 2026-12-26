@@ -2378,7 +2378,8 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
         review("sha256:" + "0" * 64)
 
 
-def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verified(tmp_path):
+@pytest.mark.parametrize("date", ["20261225", "20261226"])
+def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verified(tmp_path, date):
     artifact_dir = Path(__file__).parents[1] / "benchmarks/autoresearchexam/public-evaluator-attestations"
     attestation_bytes = (artifact_dir / "carps-star-discrepancy-subset-select.json").read_bytes()
     comparison_bytes = (artifact_dir / "carps-public-image-comparison.json").read_bytes()
@@ -2388,7 +2389,7 @@ def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verif
         compresslevel=9, mtime=0,
     )
     local_path = (Path(__file__).parents[1] / "docs/reviews/evidence/"
-                  "bl043-aux-cache-local-content-review-20261225.json")
+                  f"bl043-aux-cache-local-content-review-{date}.json")
     local_raw = local_path.read_bytes()
     local = json.loads(local_raw)
     local_digest = hashlib.sha256(local_raw).hexdigest()
@@ -2459,6 +2460,25 @@ def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verif
     )
     assert material["public_image_pin_checks"][0]["image_contents_verified"] is False
     assert material["public_image_pin_checks"][0]["reviewer_decision"] == "NOT_MADE_BY_INTEGRATION_CHECK"
+
+    finding = material["local_content_review_evidence"][0]
+    if date == "20261226":
+        from benchmarks.autoresearchexam.carps_aux_cache_core_audit import review_packet
+
+        report = local_path.parents[1] / "bl043-aux-cache-core-byte-audit-20261226.json"
+        previous = local_path.with_name(local_path.name.replace("20261226", "20261225")).read_bytes()
+        assert review_packet(previous, report.read_bytes()) == local_raw
+        summary = finding["local_byte_audit"]
+        assert summary["report_sha256"] == hashlib.sha256(report.read_bytes()).hexdigest()
+        assert summary["raw_review_required_content_difference_count"] == 1
+        assert summary["status"] == "CORE_BYTES_VERIFIED_LOCAL_ONLY"
+        assert not finding["finding"]["formal_verifier_approval"]
+        changed = json.loads(report.read_bytes())
+        changed["core_bytes"]["clean"]["effective_file_sha256"] = "0" * 64
+        with pytest.raises(ValueError, match="effective aux-cache layer"):
+            review_packet(previous, json.dumps(changed).encode())
+    else:
+        assert "local_byte_audit" not in finding
 
     tampered = json.loads(local_raw)
     tampered["binding"]["audit_sha256"] = "0" * 64

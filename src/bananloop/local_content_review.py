@@ -9,8 +9,9 @@ from typing import Any
 
 # The historical source commit identifies the reviewed run. Future checkouts
 # carry this exact finding only for matching image, audit and projection bytes.
-CARPS_REVIEW_PATH = "docs/reviews/evidence/bl043-aux-cache-local-content-review-20261225.json"
-CARPS_REVIEW_SHA256 = "35da660044ab6a7218dbf57f1668c62a021e40619026b57d83bb74cb463b0237"
+CARPS_REVIEW_PATH = "docs/reviews/evidence/bl043-aux-cache-local-content-review-20261226.json"
+CARPS_REVIEW_SHA256 = "505518507d93e9433c11f986b02283d9f2d2451280a8b8a4e6d6d9417675dfdc"
+LEGACY_REVIEW_SHA256 = "35da660044ab6a7218dbf57f1668c62a021e40619026b57d83bb74cb463b0237"
 LOCAL_CONTENT_REVIEW_SCHEMA = "bananloop-local-image-content-review-v1"
 LOCAL_CONTENT_REVIEW_AUTHORITY = (
     "operator_generated_local_content_review_not_publisher_authenticated"
@@ -43,7 +44,11 @@ def parse_local_content_review(raw: bytes) -> dict[str, Any]:
         raise LocalContentReviewError("local review evidence must be UTF-8 JSON") from exc
     if not isinstance(value, dict):
         raise LocalContentReviewError("local review evidence must be an object")
-    if set(value) != {"schema", "authority", "decision", "source", "binding", "finding"}:
+    digest = hashlib.sha256(raw).hexdigest()
+    fields = {"schema", "authority", "decision", "source", "binding", "finding"}
+    if digest == CARPS_REVIEW_SHA256:
+        fields.add("local_byte_audit")
+    if set(value) != fields:
         raise LocalContentReviewError("local review evidence fields do not match the fixed schema")
     if (value.get("schema") != LOCAL_CONTENT_REVIEW_SCHEMA
             or value.get("authority") != LOCAL_CONTENT_REVIEW_AUTHORITY
@@ -109,7 +114,7 @@ def parse_local_content_review(raw: bytes) -> dict[str, Any]:
             or finding.get("image_contents_verified") is not False
             or finding.get("formal_verifier_approval") is not False):
         raise LocalContentReviewError("local review finding is malformed or overclaims trust")
-    if hashlib.sha256(raw).hexdigest() != CARPS_REVIEW_SHA256:
+    if digest not in (CARPS_REVIEW_SHA256, LEGACY_REVIEW_SHA256):
         raise LocalContentReviewError("local review differs from the independently checked packet")
     return value
 
