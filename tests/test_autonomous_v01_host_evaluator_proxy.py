@@ -62,6 +62,67 @@ def _run_wrapper(proxy: HostEvaluatorProxy, repo: Path, command: list[str]):
                           timeout=5)
 
 
+def test_carps_backend_rejects_dec26_absolute_python_before_model(tmp_path):
+    repo = tmp_path / "candidate"
+    candidate_path = "benchmarks/autoresearchexam/solutions/carps/select_subset.py"
+    candidate = repo / candidate_path
+    candidate.parent.mkdir(parents=True)
+    candidate.write_text("def select(points, k, seed, time_budget_s): return list(range(k))\n",
+                         encoding="utf-8")
+    source = tmp_path / "carps-task"
+    source.mkdir()
+    instruction = source / "instruction.md"
+    instruction.write_text("Implement a public candidate.\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.invalid"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", candidate_path], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "carps candidate"], check=True)
+    base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    task = {"task_id": "carps-star-discrepancy-subset-select", "task_sha256": "a" * 64,
+            "instruction_sha256": hashlib.sha256(instruction.read_bytes()).hexdigest(),
+            "adapter": {"adapter_id": "carps-public-v1", "candidate_path": candidate_path}}
+    absolute_command = [
+        sys.executable, "-m", "benchmarks.autoresearchexam.public_dev_cli", "score",
+        "--task-id", task["task_id"], "--candidate", candidate_path,
+        "--source-task", str(source), "--image", IMAGE, "--image-id", IMAGE_ID,
+        "--timeout-seconds", "3600",
+    ]
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    (runtime_root / f"{task['task_id']}.json").write_text(json.dumps({
+        "schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": task["task_id"],
+        "task_sha256": task["task_sha256"], "instruction_sha256": task["instruction_sha256"],
+        "public_dev_image_id": IMAGE_ID, "source_task_root": str(source),
+        "dev_command": absolute_command,
+    }), encoding="utf-8")
+    invoked = tmp_path / "codex-invoked"
+    fake_codex = tmp_path / "fake-codex"
+    fake_codex.write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        f"Path({str(invoked)!r}).write_text('started', encoding='utf-8')\n",
+        encoding="utf-8")
+    fake_codex.chmod(0o755)
+    arm = tmp_path / "arm"
+    arm.mkdir()
+    backend = CodexDirectBackend(
+        codex_binary=str(fake_codex), model="fake-model", reasoning="medium",
+        task_instruction=instruction,
+        # The previous descriptor form would permit PATH interception, but the
+        # runtime descriptor is the effective pin and carries the bad command.
+        dev_command=["python", "-m", "benchmarks.autoresearchexam.public_dev_cli", "score"],
+        initial_repo=repo, base_sha=base_sha, runtime_root=runtime_root,
+    )
+
+    result = backend.run(task["task_id"] + "--codex_direct", task, arm,
+                         time.time() + 10, UsageLedger(tmp_path / "usage.sqlite3"))
+
+    assert result["status"] == "FAILED_REQUIRED_HOST_EVALUATOR_PROXY_COMMAND"
+    assert result["model_turns_observed"] == 0
+    assert not invoked.exists()
+
+
 @POSIX_QUEUE_ONLY
 def test_host_proxy_scores_fixed_candidate_bytes_and_logs_pins_without_docker(tmp_path):
     repo, candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)

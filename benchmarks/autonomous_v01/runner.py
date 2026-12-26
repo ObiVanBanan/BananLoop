@@ -154,6 +154,32 @@ TASK_IDS = (
     "act-tensor-sparse-panel-imputation-r2",
     "causalpfn-cate-pehe-ihdp-surfaceb", "hicard-latent-encoder",
 )
+CARPS_TASK_ID = "carps-star-discrepancy-subset-select"
+CARPS_PUBLIC_DEV_PROXY_COMMAND = (
+    "python", "-m", "benchmarks.autoresearchexam.public_dev_cli", "score",
+)
+
+
+def _carps_uses_required_host_proxy(dev_command: Any) -> bool:
+    """Accept only the PATH-routed command intercepted by HostEvaluatorProxy.
+
+    The proxy installs a ``python`` wrapper ahead of PATH. An absolute venv
+    interpreter bypasses that wrapper even though its module and arguments
+    look otherwise identical, so CARPS pins the executable spelling too.
+    """
+    return (isinstance(dev_command, list) and len(dev_command) >= len(CARPS_PUBLIC_DEV_PROXY_COMMAND)
+            and tuple(dev_command[:len(CARPS_PUBLIC_DEV_PROXY_COMMAND)]) == CARPS_PUBLIC_DEV_PROXY_COMMAND
+            and all(isinstance(item, str) and item for item in dev_command))
+
+
+def _validate_carps_host_proxy_command(task_id: Any, dev_command: Any) -> None:
+    """Fail closed when a CARPS task cannot reach the trusted host proxy."""
+    if task_id == CARPS_TASK_ID and not _carps_uses_required_host_proxy(dev_command):
+        raise ValueError(
+            "CARPS public DEV command must begin exactly with "
+            "python -m benchmarks.autoresearchexam.public_dev_cli score "
+            "so HostEvaluatorProxy can intercept it"
+        )
 
 
 def canonical_sha(value: Any) -> str:
@@ -428,6 +454,7 @@ def validate_task_runtime_descriptors(runtime_root: Path, tasks: list[dict[str, 
             if (not isinstance(dev_command, list) or not dev_command
                     or any(not isinstance(item, str) or not item for item in dev_command)):
                 raise ValueError("task-specific public DEV command is missing")
+            _validate_carps_host_proxy_command(task_id, dev_command)
             if adapter.get("adapter_id") not in {
                 "act-tensor-public-v1", "causalpfn-public-v1", "hicard-public-v1",
             }:
@@ -1333,6 +1360,12 @@ class CodexDirectBackend:
             return {"status": status, "model_turns_observed": model_turns_observed,
                     "final_artifact": artifact, **extra}
 
+        carps_requires_proxy = task.get("task_id") == CARPS_TASK_ID
+        if carps_requires_proxy and (
+                self.runtime_root is None
+                or not _carps_uses_required_host_proxy(self.dev_command)):
+            return terminal("FAILED_REQUIRED_HOST_EVALUATOR_PROXY_COMMAND")
+
         if workspace_root.is_symlink():
             return terminal("FAILED_UNSAFE_WORKSPACE_ROOT")
         workspace_root.mkdir(mode=0o700, exist_ok=True)
@@ -1380,6 +1413,8 @@ class CodexDirectBackend:
                             or any(not isinstance(item, str) or not item for item in configured_dev)):
                         return terminal("FAILED_DEV_COMMAND_PIN")
                     dev_command = configured_dev
+                if carps_requires_proxy and not _carps_uses_required_host_proxy(dev_command):
+                    return terminal("FAILED_REQUIRED_HOST_EVALUATOR_PROXY_COMMAND")
             except (OSError, ValueError, KeyError, TypeError):
                 return terminal("FAILED_TASK_RUNTIME_DESCRIPTOR")
         try:
@@ -1443,10 +1478,9 @@ class CodexDirectBackend:
         stderr = arm_root / "codex-stderr.log"
         env = {k: v for k, v in os.environ.items() if k not in {"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY"}}
         host_evaluator = None
-        proxy_command = (isinstance(dev_command, list) and len(dev_command) >= 3
-                         and dev_command[:3] == ["python", "-m",
-                             "benchmarks.autoresearchexam.public_dev_cli"]
-                         and len(dev_command) >= 4 and dev_command[3] == "score")
+        proxy_command = _carps_uses_required_host_proxy(dev_command)
+        if carps_requires_proxy and (self.runtime_root is None or not proxy_command):
+            return terminal("FAILED_REQUIRED_HOST_EVALUATOR_PROXY_COMMAND")
         if self.runtime_root is not None and proxy_command:
             try:
                 from .host_evaluator_proxy import HostEvaluatorProxy

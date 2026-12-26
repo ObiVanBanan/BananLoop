@@ -27,6 +27,8 @@ from benchmarks.autonomous_v01.runner import (
     build_manifest,
     authorize_benchmark_pivot,
     canonical_sha,
+    _carps_uses_required_host_proxy,
+    _validate_carps_host_proxy_command,
     _exploration_usage_observation,
     _validate_fixture_runtime_sources,
     offline_preflight,
@@ -278,6 +280,94 @@ def test_preflight_reports_missing_content_pins_without_launching_anything(tmp_p
     assert report["implementation_gates"]["24_arm_result_archiver"] is True
     assert report["capacity"]["per_task_requested_cpus"] == 8
     assert report["capacity"]["per_task_requested_memory_mb"] == 14336
+
+
+def test_carps_proxy_preflight_accepts_dec25_template_and_rejects_dec26_interpreter():
+    tail = [
+        "--task-id", "carps-star-discrepancy-subset-select",
+        "--candidate", "benchmarks/autoresearchexam/solutions/carps/select_subset.py",
+        "--source-task", "/public/AutoResearchExam/carps-star-discrepancy-subset-select",
+        "--image", "bananloop-are-carps-public-dev:1.1.0",
+        "--image-id", "sha256:" + "a" * 64, "--timeout-seconds", "3600",
+    ]
+    dec25_command = [
+        "python", "-m", "benchmarks.autoresearchexam.public_dev_cli", "score", *tail,
+    ]
+    # This is the actual Dec 26 command shape: an absolute candidate venv
+    # interpreter bypasses the HostEvaluatorProxy's PATH wrapper.
+    dec26_command = [
+        str(Path(sys.executable)), "-m",
+        "benchmarks.autoresearchexam.public_dev_cli", "score", *tail,
+    ]
+
+    assert _carps_uses_required_host_proxy(dec25_command)
+    _validate_carps_host_proxy_command("carps-star-discrepancy-subset-select", dec25_command)
+    assert not _carps_uses_required_host_proxy(dec26_command)
+    with pytest.raises(ValueError, match="HostEvaluatorProxy"):
+        _validate_carps_host_proxy_command("carps-star-discrepancy-subset-select", dec26_command)
+    # Other adapters keep their existing command contract.
+    _validate_carps_host_proxy_command("label-efficient-risk-estimator", dec26_command)
+
+
+def test_carps_runtime_preflight_blocks_absolute_interpreter_but_accepts_proxy_template(
+        monkeypatch, tmp_path):
+    from benchmarks.autoresearchexam import prepare_autonomous_task_job, prepare_safe_harbor_task
+    from benchmarks.autoresearchexam import public_mcp_contract
+
+    task_id = "carps-star-discrepancy-subset-select"
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "instruction.md").write_text("Public instruction\n", encoding="utf-8")
+    task_raw = b"[task]\nname='carps'\nversion='1.1.0'\n"
+    (source / "task.toml").write_bytes(task_raw)
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text(json.dumps({"evaluator_bundle_base64": ""}) + "\n", encoding="utf-8")
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    overlay_raw = b"[task]\nname='carps'\n"
+    (overlay / "task.toml").write_bytes(overlay_raw)
+    contract_path = tmp_path / "contract.json"
+    contract = {"contract_sha256": "c" * 64}
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+    monkeypatch.setattr(autonomous_runner, "_read_protocol_review_attestation", lambda _d: None)
+    monkeypatch.setattr(autonomous_runner, "_validate_fixture_runtime_sources", lambda *_a, **_k: None)
+    monkeypatch.setattr(prepare_safe_harbor_task, "validate_local_public_dev_overlay", lambda *_a, **_k: None)
+    monkeypatch.setattr(prepare_autonomous_task_job, "require_embedded_mcp_contract", lambda *_a, **_k: None)
+    monkeypatch.setattr(public_mcp_contract, "validate_public_mcp_contract", lambda value, **_k: value)
+
+    task = {"task_id": task_id, "version": "1.1.0", "task_sha256": hashlib.sha256(task_raw).hexdigest(),
+            "instruction_sha256": hashlib.sha256((source / "instruction.md").read_bytes()).hexdigest(),
+            "public_dev_image_id": "sha256:" + "a" * 64,
+            "adapter": {"adapter_id": "carps-public-v1", "candidate_path": "solutions/select_subset.py",
+                        "public_output_path": "/app/output/select_subset.py"}}
+    old_command = ["python", "-m", "benchmarks.autoresearchexam.public_dev_cli", "score",
+                   "--task-id", task_id]
+    descriptor = {"schema": "bananloop-autonomous-v01-task-runtime-v1", "task_id": task_id,
+                  "adapter_id": task["adapter"]["adapter_id"],
+                  "candidate_path": task["adapter"]["candidate_path"],
+                  "task_sha256": task["task_sha256"], "instruction_sha256": task["instruction_sha256"],
+                  "public_dev_image_id": task["public_dev_image_id"],
+                  "source_task_root": str(source), "fixture_path": str(fixture),
+                  "fixture_sha256": hashlib.sha256(fixture.read_bytes()).hexdigest(),
+                  "overlay_path": str(overlay),
+                  "overlay_task_sha256": hashlib.sha256(overlay_raw).hexdigest(),
+                  "dev_command": old_command,
+                  "mcp_contract_path": str(contract_path),
+                  "mcp_contract_file_sha256": hashlib.sha256(contract_path.read_bytes()).hexdigest(),
+                  "mcp_contract_sha256": contract["contract_sha256"],
+                  "config_builder_command": ["python", "--overlay", "{overlay}"]}
+    runtime_root = tmp_path / "runtime"
+    runtime_root.mkdir()
+    descriptor_path = runtime_root / f"{task_id}.json"
+    descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
+
+    assert autonomous_runner.validate_task_runtime_descriptors(runtime_root, [task]) == []
+
+    descriptor["dev_command"] = [sys.executable, *old_command[1:]]
+    descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
+    blockers = autonomous_runner.validate_task_runtime_descriptors(runtime_root, [task])
+    assert len(blockers) == 1
+    assert "HostEvaluatorProxy" in blockers[0]
 
 
 def test_preflight_requires_observed_image_ids_for_ready(monkeypatch, tmp_path):
