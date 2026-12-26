@@ -671,7 +671,12 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
             + json.dumps(pair_review_binding, sort_keys=True, separators=(",", ":"))
             + ". Independently inspect the corresponding complete `aux_cache_review_material` in "
               "Core's public_image_evidence, whose audit and evaluator bytes are digest-bound. "
-              "Do not infer publisher identity from this local review."
+              "Do not infer publisher identity from this local review. "
+              "This is a local public DEV diagnostic, with the same digest-pinned "
+              "image used for both systems. Publisher authentication is not established; "
+              "assess the exact local image and evaluator evidence for that limited scope "
+              "and report any remaining material uncertainty. Do not claim remote grader "
+              "equivalence or treat the local review as a verifier approval."
         )
     goal = _exploration_goal_guidance(goal, task_id)
     state_root, exploration_root = Path(state_root), Path(exploration_root)
