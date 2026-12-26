@@ -31,6 +31,13 @@ class SingleFullAdmissionError(ValueError):
     """Single Full DEV manifest or authority did not satisfy its exact pins."""
 
 
+# Docker can finish a short-lived container and take tens of seconds to finish
+# removing its metadata. Keep the cleanup request bounded, then give an
+# already-running removal a separate bounded window to become observable.
+PREFLIGHT_CLEANUP_VERIFY_SECONDS = 35.0
+PREFLIGHT_CLEANUP_POLL_SECONDS = 0.25
+
+
 def _nofollow_flag() -> int:
     # Windows does not expose O_NOFOLLOW; O_EXCL still makes CREATE_NEW
     # atomic there, while the path checks below reject existing symlinks.
@@ -424,11 +431,12 @@ def create_single_full_preflight(*, manifest_path: Path,
                 cleanup_errors.append("Docker removal request did not return before its deadline")
             absent = False
             saw_container = False
-            for attempt in range(5):
+            verification_deadline = time.monotonic() + PREFLIGHT_CLEANUP_VERIFY_SECONDS
+            while True:
                 try:
                     remaining = subprocess.run([docker_binary, "inspect", smoke_name],
                                                capture_output=True, text=True,
-                                               timeout=10, check=False)
+                                               timeout=5, check=False)
                     absent = (remaining.returncode != 0 and
                               ("no such object" in remaining.stderr.lower()
                                or "no such container" in remaining.stderr.lower()))
@@ -441,9 +449,10 @@ def create_single_full_preflight(*, manifest_path: Path,
                         break
                 except (OSError, subprocess.TimeoutExpired):
                     cleanup_errors.append("Docker container inventory did not return before its deadline")
+                remaining_window = verification_deadline - time.monotonic()
+                if remaining_window <= 0:
                     break
-                if attempt < 4:
-                    time.sleep(0.25)
+                time.sleep(min(PREFLIGHT_CLEANUP_POLL_SECONDS, remaining_window))
             if saw_container and not absent:
                 blockers.append("sandbox smoke left a named Docker container behind")
                 cleanup_errors.append("named sandbox container remains after removal")

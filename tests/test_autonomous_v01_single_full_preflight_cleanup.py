@@ -114,3 +114,49 @@ def test_preflight_avoids_auto_remove_race_and_waits_for_confirmed_absence(tmp_p
     assert "--rm" not in commands[0]
     assert commands[1][1:3] == ["rm", "-f"]
     assert sum(command[:2] == ["docker", "inspect"] for command in commands) == 2
+
+
+def test_preflight_waits_for_docker_destroy_after_rm_client_timeout(tmp_path, monkeypatch):
+    checkout, task, manifest, manifest_path, runtime_root = _preflight_context(tmp_path, monkeypatch)
+    real_run = subprocess.run
+    commands: list[list[str]] = []
+    inspections = 0
+
+    def run(command, *args, **kwargs):
+        nonlocal inspections
+        command = [str(item) for item in command]
+        if command[:2] == ["docker", "run"]:
+            commands.append(command)
+            return subprocess.CompletedProcess(command, 0,
+                "bananloop-single-full-sandbox-smoke\n", "")
+        if command[:3] == ["docker", "rm", "-f"]:
+            commands.append(command)
+            raise subprocess.TimeoutExpired(command, timeout=10)
+        if command[:2] == ["docker", "inspect"]:
+            commands.append(command)
+            inspections += 1
+            if inspections < 9:
+                return subprocess.CompletedProcess(command, 0, '{"State":"removing"}', "")
+            return subprocess.CompletedProcess(command, 1, "", "Error: No such container")
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(single_full.subprocess, "run", run)
+    monkeypatch.setattr(single_full.time, "sleep", lambda _seconds: None)
+    output_path = tmp_path / "preflight-delayed-destroy-result.json"
+    report = single_full.create_single_full_preflight(
+        manifest_path=manifest_path,
+        expected_manifest_sha256=manifest["manifest_sha256"],
+        candidate_checkout=checkout,
+        runtime_root=runtime_root,
+        task_id=task["task_id"],
+        candidate_source_sha=manifest["candidate_source_sha"],
+        output_path=output_path,
+    )
+
+    assert report["status"] == "READY_SINGLE_FULL_DEV"
+    assert report["sandbox_container_cleanup"]["status"] == "CLEAN"
+    assert inspections == 9
+    assert report["sandbox_container_cleanup"]["errors"] == [
+        "Docker removal request did not return before its deadline",
+    ]
+    assert "sandbox smoke left a named Docker container behind" not in report["blockers"]
