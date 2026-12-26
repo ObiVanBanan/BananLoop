@@ -2363,6 +2363,7 @@ def test_carps_image_rebuild_artifacts_are_bound_into_protocol_review_context(tm
     assert material["public_source_checks"][0]["matches_local_pinned_bytes"] is True
     assert material["public_image_pin_checks"][0]["image_layer_audit_validated"] is True
     assert material["public_image_pin_checks"][0]["image_contents_verified"] is False
+    assert "identical rootfs DiffIDs" in material["public_image_pin_checks"][0]["image_contents_verified_criterion"]
     assert material["public_image_pin_checks"][0]["review_required_content_difference_count"] == 1
     assert material["public_image_pin_checks"][0]["operator_comparison_consistency_checked"] is True
 

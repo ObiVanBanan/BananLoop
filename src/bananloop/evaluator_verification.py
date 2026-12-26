@@ -2206,6 +2206,11 @@ def _build_protocol_review_material(
                     "reviewer_decision", "NOT_REQUIRED_BY_V1_COMPARISON")
                 public_image_pin_check["image_contents_verified"] = (
                     review_count == 0 and image_evidence.get("rootfs_diff_ids_equal", True))
+                public_image_pin_check["image_contents_verified_criterion"] = (
+                    "True only when the comparison reports identical rootfs DiffIDs and "
+                    "zero review-required content differences. False does not mean that "
+                    "the layer audit or public /app inventory was absent. It does not "
+                    "establish publisher authenticity or semantic equivalence.")
     local_content_review_evidence: list[dict[str, Any]] = []
     if trusted_local_content_review_digests:
         if (protocol.execution_backend_id != "autoresearchexam-carps-public-v1"
