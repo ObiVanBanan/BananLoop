@@ -831,3 +831,15 @@ def test_saved_exploration_usage_cannot_turn_a_launcher_crash_into_a_rejection()
     assert classify(rejection, {"report": {"status": "UNKNOWN"}}, dispatched=True)
     assert classify(rejection, None, dispatched=True)
     assert not classify(rejection, None, dispatched=False)
+
+
+def test_completed_clean_direct_with_frozen_unevaluated_candidate_can_be_scored_later():
+    result = {
+        'status': 'COMPLETED', 'public_dev_evaluation_status': 'NOT_EVALUATED',
+        'host_evaluator': {'status': 'CLEAN', 'cleanup_status': 'CLEAN',
+                           'evaluation_count': 0, 'failure_count': 0},
+        'final_artifact': {'status': 'CAPTURED', 'entrypoint_sha256': 'a' * 64},
+    }
+    assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result) == result
+    result['host_evaluator']['cleanup_status'] = 'UNKNOWN'
+    assert pair_diagnostic_runner._require_graded_direct_evaluator_receipt(result)['status'] == 'POST_DISPATCH_REJECTED'

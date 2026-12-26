@@ -287,7 +287,7 @@ def _pair_review_binding(preflight: dict[str, Any], preflight_raw: bytes) -> dic
 
 
 def _require_graded_direct_evaluator_receipt(result: dict[str, Any]) -> dict[str, Any]:
-    """Allow Full only after a completed Direct arm with a clean graded receipt."""
+    """Require a completed, clean Direct arm before continuing to Full."""
     host_evaluator = result.get("host_evaluator")
     artifact = result.get("final_artifact")
     known_candidate_timeout = (result.get("status") == "FAILED_PUBLIC_DEV_CANDIDATE_TIMEOUT"
@@ -328,6 +328,21 @@ def _require_graded_direct_evaluator_receipt(result: dict[str, Any]) -> dict[str
             and re.fullmatch(r"[0-9a-f]{64}", host_evaluator["last_graded_candidate_sha256"])
             and isinstance(artifact, dict) and artifact.get("status") == "CAPTURED"
             and artifact.get("entrypoint_sha256") == host_evaluator["last_graded_candidate_sha256"])
+    # Final scores are computed after both immutable candidates are frozen. A
+    # completed arm can reach that scoring stage without intermediate feedback,
+    # provided its artifact and evaluator cleanup are both known and intact.
+    unevaluated_complete = (status == "COMPLETED"
+            and result.get("public_dev_evaluation_status") == "NOT_EVALUATED"
+            and isinstance(host_evaluator, dict)
+            and host_evaluator.get("status") == "CLEAN"
+            and host_evaluator.get("cleanup_status") == "CLEAN"
+            and host_evaluator.get("evaluation_count") == 0
+            and host_evaluator.get("failure_count") == 0
+            and isinstance(artifact, dict) and artifact.get("status") == "CAPTURED"
+            and isinstance(artifact.get("entrypoint_sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", artifact["entrypoint_sha256"]))
+    if unevaluated_complete:
+        return result
     if (status != "COMPLETED" or result.get("public_dev_evaluation_status") != "EVALUATED"
             or (isinstance(host_evaluator, dict) and host_evaluator.get("budget_exhausted") is True
                 and not budget_bound)
