@@ -828,3 +828,17 @@ def test_full_approval_reads_real_sqlite_receipt_child_and_registry_snapshots(tm
             source_sha=source_sha, manifest_sha256=manifest_sha,
             runtime_descriptor=descriptor,
         )
+
+
+def test_carps_explore_distinguishes_panel_timeout_from_select_limit():
+    import inspect
+    from benchmarks.autoresearchexam import public_carps_dev as scorer
+    from benchmarks.autoresearchexam.carps_runner import AREPublicCARPSEvaluatorRunner
+
+    goal = single_full._exploration_goal_guidance("goal", scorer.TASK_ID)
+    assert goal == "goal" + runner.carps_timeout_guidance()
+    assert "timeout_seconds=300" in goal and "10-second select()" in goal
+    assert str(scorer.MIN_PANEL_TIMEOUT_SECONDS) in goal
+    default = inspect.signature(scorer.evaluate_carps_public_dev).parameters["total_timeout_seconds"].default
+    assert default == scorer.MIN_PANEL_TIMEOUT_SECONDS == AREPublicCARPSEvaluatorRunner.default_total_dev_timeout_seconds
+    assert single_full._exploration_goal_guidance("goal", "other") == "goal"

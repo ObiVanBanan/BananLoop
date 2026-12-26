@@ -551,6 +551,18 @@ def _series_protocol_approval_matches(authority: Any, approval_digest: str,
         return False
 
 
+def carps_timeout_guidance() -> str:
+    from benchmarks.autoresearchexam.public_carps_dev import MIN_PANEL_TIMEOUT_SECONDS
+
+    return (
+        " Set timeout_seconds=300 in the CARPS evaluator protocol intent. "
+        "One DEV evaluation covers all eight public examples in Docker. "
+        f"The panel needs at least {MIN_PANEL_TIMEOUT_SECONDS} seconds of available budget "
+        "including container startup and cleanup. The 10-second select() limit applies "
+        "per example only. The absolute arm deadline remains unchanged."
+    )
+
+
 def shortest_ci_timeout_guidance() -> str:
     """Keep the deterministic call-time floor separate from the full evaluation budget."""
     return (
@@ -2416,8 +2428,7 @@ class BananLoopFullBackend:
                  "No archived Codex candidate, comparative equivalence, or blind score "
                  "is established by this protocol.")
         if adapter["adapter_id"] == "carps-public-v1":
-            goal += (" Set timeout_seconds=300 for the CARPS protocol. The eight Docker "
-                     "evaluations share a 180-second panel budget, with remaining time for cleanup.")
+            goal += carps_timeout_guidance()
         if adapter["adapter_id"] == "shortest-ci-public-v1":
             goal += shortest_ci_timeout_guidance()
         if adapter["adapter_id"] == "sketched-newton-public-v1":

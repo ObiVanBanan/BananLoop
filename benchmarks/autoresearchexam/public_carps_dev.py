@@ -555,7 +555,7 @@ def evaluate_carps_public_dev(
     image: str,
     expected_image_id: str,
     docker_binary: str = "docker",
-    total_timeout_seconds: int = 180,
+    total_timeout_seconds: int = MIN_PANEL_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Evaluate a frozen candidate on the eight pinned public example clouds.
 

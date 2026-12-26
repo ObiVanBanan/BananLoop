@@ -162,6 +162,8 @@ def build_single_full_manifest(*, task: dict[str, Any], source_sha: str,
 
 def _exploration_goal_guidance(goal: str, task_id: str) -> str:
     """Add trusted task-specific evaluator constraints to the Explore prompt."""
+    if task_id == "carps-star-discrepancy-subset-select":
+        return goal + runner.carps_timeout_guidance()
     if task_id == "sketched-newton-cov-estimator":
         return goal + runner.sketched_newton_timeout_guidance()
     return goal
