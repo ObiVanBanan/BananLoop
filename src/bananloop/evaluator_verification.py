@@ -1254,6 +1254,43 @@ def _registered_public_image_pin(backend_id: str) -> str | None:
     return None
 
 
+def _carps_app_inventory(audit: dict[str, Any], inventory: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compare every /app layer entry (including overwritten ones) with public pins."""
+    from benchmarks.autoresearchexam.public_carps_dev import EXAMPLE_CLOUD_SHA256, EXAMPLES_MANIFEST_SHA256
+
+    files = {**EXAMPLE_CLOUD_SHA256, "manifest.json": EXAMPLES_MANIFEST_SHA256}
+    expected = {f"app/data/examples/{name}": digest for name, digest in files.items()}
+    bundled = {item["path"]: item["sha256"] for item in inventory}
+    directories = {"app", "app/data", "app/data/examples", "app/output"}
+    result = {}
+    for key in ("pinned_image", "clean_image"):
+        seen = set()
+        for layer in audit[key]["layers"]:
+            for entry in layer["entries"]:
+                path = entry["path"]
+                if path != "app" and not path.startswith("app/"):
+                    continue
+                if path in directories and entry["kind"] == "directory":
+                    continue
+                if (path not in expected or entry["kind"] != "file"
+                        or entry.get("sha256") != expected[path] or entry.get("whiteout")):
+                    raise EvaluatorVerificationError("CARPS /app layer differs from public examples")
+                seen.add(path)
+        if seen != set(expected):
+            raise EvaluatorVerificationError("CARPS /app public example inventory is incomplete")
+        result[key] = {"layers_checked": len(audit[key]["layers"]), "unique_files": len(seen)}
+    paths = {("examples-manifest.json" if name == "manifest.json" else f"examples/{name}"): digest
+             for name, digest in files.items()}
+    missing = sorted(paths.keys() - bundled.keys())
+    if any(bundled[path] != paths[path] for path in paths.keys() & bundled.keys()):
+        raise EvaluatorVerificationError("CARPS public example bundle differs from /app")
+    return {
+        "scope": "All /app entries in both local layer inventories only. No publisher or system file attestation.",
+        "public_files_sha256": expected, "missing_bundle_entries": missing,
+        "all_public_files_match_bundle": not missing, **result,
+    }
+
+
 def _validate_carps_image_rebuild_v2(
     *, comparison: dict[str, Any], comparison_bytes: bytes, comparison_sha256: str,
     build_evidence_bytes: bytes, build_evidence_sha256: str,
@@ -1261,6 +1298,7 @@ def _validate_carps_image_rebuild_v2(
     public_attestation: dict[str, Any] | None, expected_task_id: str,
     expected_task_version: str, expected_source_revision: str,
     expected_pinned_image_id: str,
+    app_inventory: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Validate the v2 CARPS Docker-save audit without claiming publisher identity.
 
@@ -1386,6 +1424,8 @@ def _validate_carps_image_rebuild_v2(
                 raise EvaluatorVerificationError("operator source SHA differs from image comparison claim")
     summary = audit["summary"]
     aux_cache_review_material = build_aux_cache_review_material(audit)
+    if app_inventory is not None:
+        app_review = _carps_app_inventory(audit, app_inventory)
     return {
         "claim_authority": "operator_asserted_consistency_checked_not_publisher_authenticated",
         "artifact_sha256": comparison_sha256,
@@ -1408,7 +1448,8 @@ def _validate_carps_image_rebuild_v2(
         # operator-generated; no publisher identity is inferred.
         "aux_cache_review_material": aux_cache_review_material,
         "reviewer_decision": "NOT_MADE_BY_INTEGRATION_CHECK",
-        "public_app_file_count": None,
+        "public_app_file_count": None if app_inventory is None else len(app_review["public_files_sha256"]),
+        **({"app_layer_review": app_review} if app_inventory is not None else {}),
     }
 
 
@@ -1419,6 +1460,7 @@ def _validate_public_image_rebuild_evidence(
     expected_task_version: str, expected_source_revision: str,
     expected_pinned_image_id: str,
     image_layer_audit_bytes: bytes | None = None,
+    app_inventory: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Validate the public image comparison and its source build receipt."""
     if (hashlib.sha256(comparison_bytes).hexdigest() != comparison_sha256
@@ -1431,7 +1473,7 @@ def _validate_public_image_rebuild_evidence(
         raise EvaluatorVerificationError("public image evidence is not valid JSON") from exc
     if isinstance(comparison, dict) and comparison.get("schema") == "bananloop-public-image-rebuild-comparison-v2":
         return _validate_carps_image_rebuild_v2(
-            comparison=comparison, comparison_bytes=comparison_bytes,
+            comparison=comparison, comparison_bytes=comparison_bytes, app_inventory=app_inventory,
             comparison_sha256=comparison_sha256, build_evidence_bytes=build_evidence_bytes,
             build_evidence_sha256=build_evidence_sha256, image_layer_audit_bytes=image_layer_audit_bytes,
             public_attestation=public_attestation, expected_task_id=expected_task_id,
@@ -2122,7 +2164,11 @@ def _build_protocol_review_material(
             )
             if not isinstance(revision, str):
                 raise EvaluatorVerificationError("image comparison has no locally pinned source revision")
+            from .local_content_review import CARPS_REVIEW_SHA256
+
             public_image_evidence.append(_validate_public_image_rebuild_evidence(
+                app_inventory=(bundle_inventory if protocol.execution_backend_id == "autoresearchexam-carps-public-v1"
+                               and CARPS_REVIEW_SHA256 in trusted_local_content_review_digests else None),
                 comparison_bytes=comparison_raw, comparison_sha256=comparison_digest,
                 build_evidence_bytes=build_raw, build_evidence_sha256=build_digest,
                 image_layer_audit_bytes=bundle_review_assets.get(
@@ -2322,6 +2368,12 @@ def _build_protocol_review_material(
             "evaluator_result_stdout_bytes_max": _MAX_RESULT_BYTES,
             "evaluator_stderr_bytes_max": _MAX_OUTPUT_BYTES,
             "evaluator_failure_semantics": {
+                **({"candidate_vs_evaluator": (
+                    "Distinguish a candidate failure caught inside the public scorer from a failed evaluator job. "
+                    "Check the pinned scorer source for the metric assigned to a proven candidate error within "
+                    "a complete GRADED panel. Core never converts an evaluator exception or invalid result into "
+                    "a penalty. A panel value alone cannot authorize a score."
+                )} if any("app_layer_review" in item for item in public_image_evidence) else {}),
                 "dispatch_boundary": "Core marks the job dispatched immediately before the external evaluator call.",
                 "pre_dispatch_refusal": "A trusted runner refusal before dispatch cancels the job; no evaluator call or score is produced.",
                 "post_dispatch_failure": "Any evaluator exception, timeout, container failure, or invalid result after dispatch produces no score and leaves the job UNKNOWN with unknown usage.",

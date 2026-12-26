@@ -143,7 +143,7 @@ def test_carps_invocation_wall_timeout_surfaces_as_fixed_cli_detail(monkeypatch)
     assert str(raised.value) == "public evaluator failed"
 
 
-def test_public_dev_maps_only_candidate_wall_cap_to_typed_failure(monkeypatch):
+def test_public_dev_does_not_score_legacy_timeout_without_typed_result(monkeypatch):
     monkeypatch.setattr(
         public_carps_dev, "_load_public_panel",
         lambda _root: (b"manifest", [(f"cloud_{i:02}.npy", 2436, 30, b"cloud", object()) for i in range(8)]),
@@ -164,13 +164,11 @@ def test_public_dev_maps_only_candidate_wall_cap_to_typed_failure(monkeypatch):
         expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=270,
     )
 
-    assert response["status"] == "GRADED"
-    assert response["mean_exact_linf_star_discrepancy"] == 1.0
-    assert response["candidate_failure_count"] == 8
-    assert response["candidate_failures"][0]["classification"] == "PROVEN_CANDIDATE_INVALID"
+    assert response == {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT"}
 
 
 @pytest.mark.parametrize(("code", "index", "expected"), [
+    ("TIME_BUDGET", 0, (1 + 7 * 0.25) / 8),
     ("RAISED", 0, (1 + 7 * 0.25) / 8),
     ("IMPORT", 0, 1.0),
     ("IMPORT", 7, 1.0),
@@ -343,7 +341,7 @@ def test_bounded_docker_starts_candidate_deadline_only_after_runner_marker(monke
     assert result == "CARPS_PUBLIC_CANDIDATE_STARTED\nCARPS_PUBLIC_RESULT={}\n"
 
 
-def test_bounded_docker_classifies_post_start_wall_expiry_as_candidate_timeout(monkeypatch):
+def test_bounded_docker_keeps_post_start_wall_expiry_unscored(monkeypatch):
     class FakeStdout:
         def fileno(self):
             return 10
@@ -378,8 +376,7 @@ def test_bounded_docker_classifies_post_start_wall_expiry_as_candidate_timeout(m
     monkeypatch.setattr(public_carps_dev, "_stop_docker_client_group",
                         lambda _process: cleaned.append("client") or True)
 
-    with pytest.raises(PublicCARPSCandidateTimeout,
-                       match="candidate execution exceeded its post-start wall allowance"):
+    with pytest.raises(PublicCARPSInvocationTimeout, match="post-start wall allowance"):
         public_carps_dev._run_bounded_docker(
             ["docker", "run"], docker_binary="docker", container_name="test",
             timeout_seconds=1,

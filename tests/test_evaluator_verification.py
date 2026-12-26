@@ -2468,6 +2468,22 @@ def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verif
         report = local_path.parents[1] / "bl043-aux-cache-core-byte-audit-20261226.json"
         previous = local_path.with_name(local_path.name.replace("20261226", "20261225")).read_bytes()
         assert review_packet(previous, report.read_bytes()) == local_raw
+        from bananloop.evaluator_verification import _carps_app_inventory
+
+        review = material["public_image_evidence"][0]["app_layer_review"]
+        assert review["pinned_image"] == review["clean_image"] == {"layers_checked": 12, "unique_files": 9}
+        assert not review["all_public_files_match_bundle"]  # minimal fixture has no public clouds
+        assert len(review["missing_bundle_entries"]) == 9
+        audit = json.loads(__import__("gzip").decompress(audit_bytes))
+        inventory = [{"path": "examples-manifest.json" if name.endswith("/manifest.json")
+                      else name.removeprefix("app/data/"), "sha256": digest}
+                     for name, digest in review["public_files_sha256"].items()]
+        assert _carps_app_inventory(audit, inventory)["all_public_files_match_bundle"]
+        with pytest.raises(ValueError, match="bundle differs"):
+            _carps_app_inventory(audit, [{"path": "examples-manifest.json", "sha256": "0" * 64}])
+        audit["clean_image"]["layers"][0]["entries"].append({"path": "app/grader", "kind": "file"})
+        with pytest.raises(ValueError, match="/app layer"):
+            _carps_app_inventory(audit, inventory)
         summary = finding["local_byte_audit"]
         assert summary["report_sha256"] == hashlib.sha256(report.read_bytes()).hexdigest()
         assert summary["raw_review_required_content_difference_count"] == 1
@@ -2479,6 +2495,7 @@ def test_local_aux_cache_finding_is_bound_separately_and_never_marks_image_verif
             review_packet(previous, json.dumps(changed).encode())
     else:
         assert "local_byte_audit" not in finding
+        assert "app_layer_review" not in material["public_image_evidence"][0]
 
     tampered = json.loads(local_raw)
     tampered["binding"]["audit_sha256"] = "0" * 64

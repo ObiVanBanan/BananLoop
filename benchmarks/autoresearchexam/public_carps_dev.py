@@ -386,8 +386,10 @@ def _run_bounded_docker(
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 if candidate_started:
-                    raise PublicCARPSCandidateTimeout(
-                        "candidate execution exceeded its post-start wall allowance"
+                    # The start marker cannot distinguish slow candidate code
+                    # from a stalled container or host. No typed result arrived.
+                    raise PublicCARPSInvocationTimeout(
+                        "public CARPS Docker invocation exceeded its post-start wall allowance"
                     )
                 raise PublicCARPSInvocationTimeout("public CARPS Docker invocation exceeded its wall cap")
             readable, _, _ = select.select([fd], [], [], min(remaining, 0.2))
@@ -629,11 +631,8 @@ def evaluate_carps_public_dev(
                     # worst diagnostic value as -1 after the one sign transform.
                     metrics = [INVALID_CANDIDATE_WORST_DISCREPANCY] * _MAX_PANEL_COUNT
                     break
-            except PublicCARPSCandidateTimeout:
-                metric = INVALID_CANDIDATE_WORST_DISCREPANCY
-                candidate_failures.append({"case_id": filename,
-                                           "failure_code": "TIME_BUDGET",
-                                           "classification": "PROVEN_CANDIDATE_INVALID"})
+            # Only the runner's typed TIME_BUDGET result is a scored
+            # invalidity. Outer deadlines and bare legacy exits fail the panel.
             metrics.append(metric)
     except PublicCARPSCleanupUnknown as exc:
         return {"status": "FAILED", "failure": f"PUBLIC_DEV_CLEANUP_UNKNOWN_{exc.cause_code}"}
