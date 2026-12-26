@@ -1251,7 +1251,7 @@ def _parser():
         prepare.add_argument(f"--{name}", dest=name.replace("-", "_"), type=Path, required=True)
     prepare.add_argument("--profile", choices=tuple(admission_contract.PROFILE_SECONDS),
                          default=admission_contract.PROFILE_3600)
-    prepare.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200, 8100), default=5400)
+    prepare.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200, 14100), default=5400)
     prepare.add_argument("--python", dest="python_binary", required=True,
                          help="fresh venv Python inside the pinned candidate checkout")
     prepare.add_argument("--docker", default="docker")
@@ -1260,7 +1260,7 @@ def _parser():
     preflight.add_argument("--full-preflight", type=Path, required=True)
     preflight.add_argument("--runtime-descriptor", type=Path, required=True)
     preflight.add_argument("--profile", choices=tuple(admission_contract.PROFILE_SECONDS))
-    preflight.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200, 8100), default=5400)
+    preflight.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200, 14100), default=5400)
     preflight.add_argument("--candidate-checkout", type=Path, required=True)
     preflight.add_argument("--python", dest="python_binary", required=True)
     preflight.add_argument("--output", type=Path, required=True)
@@ -1274,7 +1274,7 @@ def _parser():
     run.add_argument("--grant-sha256")
     run.add_argument("--authorization-task-id")
     run.add_argument("--dispatch-id")
-    run.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200, 8100), default=5400,
+    run.add_argument("--daily-budget-limit-seconds", type=int, choices=(5400, 7200, 14100), default=5400,
                      help="A non-default limit is accepted only when the exact fresh grant binds that override")
     run.add_argument("--resume-unstarted-admission", action="store_true",
                      help="continue the same consumed admission only when no pair execution claim exists")

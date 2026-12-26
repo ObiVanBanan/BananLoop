@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 DAILY_LIMIT_SECONDS = 5400
 OVERRIDE_LIMIT_SECONDS = 7200
-EVENING_LIMIT_SECONDS = 8100  # one additional pair in the authorized 26 Dec window
+EVENING_LIMIT_SECONDS = 14100  # one additional pair in the authorized 26 Dec window
 LOCAL_ZONE = ZoneInfo("Asia/Yekaterinburg")
 PAIR_ARM_SECONDS = 600
 DEFAULT_CLEANUP_RESERVE_SECONDS = 60
