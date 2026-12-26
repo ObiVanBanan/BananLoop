@@ -7,7 +7,6 @@ from benchmarks.autoresearchexam.carps_runner import AREPublicCARPSEvaluatorRunn
 from benchmarks.autoresearchexam import public_carps_dev
 from benchmarks.autoresearchexam.public_carps_dev import (
     PublicCARPSCandidateInvalid,
-    PublicCARPSCandidateTimeout,
     PublicCARPSCleanupUnknown,
     PublicCARPSContainerStartTimeout,
     PublicCARPSInvocationTimeout,
@@ -100,7 +99,7 @@ def test_full_review_material_contains_exact_bound_aux_cache_records():
     assert review["authority"] == "operator_generated_local_content_review_not_publisher_authenticated"
 
 
-def test_carps_candidate_timeout_failure_surfaces_as_fixed_cli_detail(monkeypatch):
+def test_carps_legacy_timeout_does_not_authorize_a_score(monkeypatch):
     runner = object.__new__(AREPublicCARPSEvaluatorRunner)
     runner._active_public_task_root = Path("/public/carps")
     runner.total_dev_timeout_seconds = 180
@@ -114,12 +113,8 @@ def test_carps_candidate_timeout_failure_surfaces_as_fixed_cli_detail(monkeypatc
         },
     )
 
-    with pytest.raises(TrustedPublicEvaluatorFailure) as raised:
+    with pytest.raises(public_carps_dev.PublicCARPSEvaluatorError):
         runner._evaluate_public_dev(b"candidate", timeout_seconds=60)
-
-    assert raised.value.failure_detail == "PUBLIC_DEV_CANDIDATE_TIMEOUT"
-    assert str(raised.value) == "public evaluator failed"
-    assert PublicCARPSCandidateTimeout.__bases__[0].__name__ == "PublicCARPSEvaluatorError"
 
 
 def test_carps_invocation_wall_timeout_surfaces_as_fixed_cli_detail(monkeypatch):
@@ -156,7 +151,7 @@ def test_public_dev_does_not_score_legacy_timeout_without_typed_result(monkeypat
     )
 
     def timeout(**_kwargs):
-        raise PublicCARPSCandidateTimeout("opaque internal detail")
+        raise public_carps_dev.PublicCARPSEvaluatorError("untyped exit")
 
     monkeypatch.setattr(public_carps_dev, "_run_one_cloud", timeout)
     response = public_carps_dev.evaluate_carps_public_dev(
@@ -164,7 +159,7 @@ def test_public_dev_does_not_score_legacy_timeout_without_typed_result(monkeypat
         expected_image_id="sha256:" + "a" * 64, total_timeout_seconds=270,
     )
 
-    assert response == {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT"}
+    assert response == {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_OR_PANEL_ERROR"}
 
 
 @pytest.mark.parametrize(("code", "index", "expected"), [
@@ -278,7 +273,7 @@ def test_public_dev_distinguishes_docker_invocation_wall_timeout(monkeypatch):
     assert response == {"status": "FAILED", "failure": "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"}
 
 
-def test_bounded_docker_maps_runner_exit_37_to_candidate_timeout(monkeypatch):
+def test_bounded_docker_bare_exit_37_is_not_candidate_evidence(monkeypatch):
     class FakeStdout:
         def fileno(self):
             return 10
@@ -301,11 +296,10 @@ def test_bounded_docker_maps_runner_exit_37_to_candidate_timeout(monkeypatch):
     monkeypatch.setattr(public_carps_dev, "_stop_container", lambda *a: True)
     monkeypatch.setattr(public_carps_dev, "_stop_docker_client_group", lambda _process: True)
 
-    with pytest.raises(PublicCARPSCandidateTimeout):
-        public_carps_dev._run_bounded_docker(
-            ["docker", "run"], docker_binary="docker", container_name="test",
-            timeout_seconds=15,
-        )
+    assert public_carps_dev._run_bounded_docker(
+        ["docker", "run"], docker_binary="docker", container_name="test",
+        timeout_seconds=15,
+    ) is None
 
 
 def test_bounded_docker_starts_candidate_deadline_only_after_runner_marker(monkeypatch):

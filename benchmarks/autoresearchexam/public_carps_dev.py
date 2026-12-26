@@ -57,6 +57,14 @@ _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS = 30
 # has no public numeric mapping to the negative DEV metric; use the conservative
 # mathematical upper bound and transform it once to DEV score -1.0.
 INVALID_CANDIDATE_WORST_DISCREPANCY = 1.0
+PUBLIC_DEV_CANDIDATE_ERROR_POLICY = (
+    "A proven candidate-invalid case contributes 1.0 to the eight-case discrepancy mean. "
+    "An import failure assigns 1.0 to all eight cases. The DEV score negates the mean once. "
+    "For timing, only a completed runner reporting TIME_BUDGET (exit 70 after the candidate "
+    "returns over 10 seconds) proves candidate invalidity. The outer Docker deadline, missing "
+    "typed timeout result, infrastructure, image, cleanup or invalid metric failures leave "
+    "the panel unscored. This DEV rule makes no claim about the official scorer."
+)
 MIN_PANEL_TIMEOUT_SECONDS = (
     _MAX_PANEL_COUNT * (_PER_CLOUD_STARTUP_CAP_SECONDS + _PER_CLOUD_WALL_CAP_SECONDS)
     + _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS
@@ -76,10 +84,6 @@ _PANEL = (
 
 class PublicCARPSEvaluatorError(RuntimeError):
     """Public CARPS DEV evaluation failed without a trusted aggregate."""
-
-
-class PublicCARPSCandidateTimeout(PublicCARPSEvaluatorError):
-    """The candidate exceeded its budget or its post-start wall allowance."""
 
 
 class PublicCARPSCandidateInvalid(PublicCARPSEvaluatorError):
@@ -422,10 +426,6 @@ def _run_bounded_docker(
         # absence check can falsely report UNKNOWN while removal is in progress.
         # Without --rm, explicitly remove and verify every completed container.
         _stop_container(docker_binary, container_name)
-        if return_code == 37:
-            raise PublicCARPSCandidateTimeout(
-                "candidate exceeded its ten-second execution budget"
-            )
         if return_code == 70:
             marker = "CARPS_PUBLIC_CANDIDATE_INVALID="
             reasons = [line[len(marker):] for line in output.decode("utf-8", errors="replace").splitlines()
@@ -443,15 +443,6 @@ def _run_bounded_docker(
         except UnicodeDecodeError:
             raise PublicCARPSEvaluatorError("candidate result was not UTF-8") from None
     except BaseException as exc:
-        # Exit 37 is an explicit, completed candidate timeout; the container
-        # was already removed above, so only verify the client process group.
-        if isinstance(exc, PublicCARPSCandidateTimeout) and process.poll() is not None:
-            if not _stop_docker_client_group(process):
-                raise PublicCARPSCleanupUnknown(
-                    "public CARPS Docker client process group could not be reaped",
-                    cause_code="DOCKER_CLIENT_PROCESS_GROUP",
-                ) from None
-            raise
         container_state = _read_container_state(docker_binary, container_name)
         container_cleanup_error: PublicCARPSCleanupUnknown | None = None
         try:
@@ -468,7 +459,7 @@ def _run_bounded_docker(
                 "public CARPS Docker client process group could not be reaped",
                 cause_code="DOCKER_CLIENT_PROCESS_GROUP",
             ) from None
-        if isinstance(exc, (PublicCARPSInvocationTimeout, PublicCARPSCandidateTimeout)) and container_state == "CREATED_NOT_STARTED":
+        if isinstance(exc, PublicCARPSInvocationTimeout) and container_state == "CREATED_NOT_STARTED":
             raise PublicCARPSContainerStartTimeout(
                 "public CARPS container did not start before its evaluator deadline"
             ) from None
@@ -641,7 +632,7 @@ def evaluate_carps_public_dev(
                     # worst diagnostic value as -1 after the one sign transform.
                     metrics = [INVALID_CANDIDATE_WORST_DISCREPANCY] * _MAX_PANEL_COUNT
                     break
-            # Only the runner's typed TIME_BUDGET result is a scored
+            # Only a typed TIME_BUDGET result establishes a time-related
             # invalidity. Outer deadlines and bare legacy exits fail the panel.
             metrics.append(metric)
     except PublicCARPSCleanupUnknown as exc:
@@ -650,8 +641,6 @@ def evaluate_carps_public_dev(
         return {"status": "FAILED", "failure": "PUBLIC_DEV_CONTAINER_START_TIMEOUT"}
     except PublicCARPSInvocationTimeout:
         return {"status": "FAILED", "failure": "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT"}
-    except PublicCARPSCandidateTimeout:
-        return {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_TIMEOUT"}
     except PublicCARPSEvaluatorError:
         return {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_OR_PANEL_ERROR"}
 
@@ -675,8 +664,5 @@ def evaluate_carps_public_dev(
         "mean_exact_linf_star_discrepancy": aggregate,
         "candidate_failure_count": len(candidate_failures),
         "candidate_failures": candidate_failures,
-        "candidate_error_score_policy": (
-            "PROVEN_INVALID_CASES_USE_DSTAR_UPPER_BOUND_1_THEN_NEGATE_TO_DEV_SCORE_MINUS_1; "
-            "this is a conservative public DEV sentinel, not a claim about the official scorer numeric mapping"
-        ),
+        "candidate_error_score_policy": PUBLIC_DEV_CANDIDATE_ERROR_POLICY,
     }

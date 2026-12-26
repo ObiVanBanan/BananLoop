@@ -26,6 +26,7 @@ from bananloop.trusted_evaluator import (
 
 from .optimization_runner import AREPublicEvaluatorRunner
 from .public_carps_dev import (
+    PUBLIC_DEV_CANDIDATE_ERROR_POLICY,
     EXAMPLE_CLOUD_SHA256,
     EXAMPLES_MANIFEST_SHA256,
     INSTRUCTION_SHA256,
@@ -143,10 +144,7 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                 "metric_direction": METRIC_DIRECTION,
                 "metric_source": DEV_METRIC_SOURCE,
                 "metric_transform": "dev_score = -mean_exact_linf_star_discrepancy",
-                "candidate_error_policy": (
-                    "proven candidate-invalid cases use raw d-star upper-bound sentinel 1.0; "
-                    "infrastructure and untyped failures are unscored"
-                ),
+                "candidate_error_policy": PUBLIC_DEV_CANDIDATE_ERROR_POLICY,
                 "public_panel_sha256": PUBLIC_PANEL_DIGEST,
                 "public_examples_manifest_sha256": EXAMPLES_MANIFEST_SHA256,
                 "public_example_count": 8,
@@ -189,10 +187,7 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
         )
         if isinstance(response, Mapping) and response.get("status") == "FAILED":
             failure = response.get("failure")
-            if failure in {
-                "PUBLIC_DEV_CANDIDATE_TIMEOUT",
-                "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT",
-            }:
+            if failure == "PUBLIC_DEV_PER_CLOUD_WALL_TIMEOUT":
                 raise TrustedPublicEvaluatorFailure(failure)
         if response.get("status") != "GRADED" or response.get("panel_count") != 8:
             raise PublicCARPSEvaluatorError("CARPS public example panel did not produce a complete score")
@@ -312,12 +307,7 @@ class AREPublicCARPSEvaluatorRunner(AREPublicEvaluatorRunner):
                         "dev_score = -mean_exact_linf_star_discrepancy; the public DEV "
                         "runner returns the positive lower-is-better raw mean"
                     ),
-                    "public_dev_candidate_error_policy": (
-                        "Only a typed, post-start candidate-invalid result or candidate time-budget expiry is "
-                        "eligible for the conservative per-case d-star upper-bound sentinel 1.0 (DEV score -1.0). "
-                        "Infrastructure, image, cleanup, and untyped failures remain unscored. This DEV sentinel "
-                        "does not claim the remote official scorer uses the same numeric mapping."
-                    ),
+                    "public_dev_candidate_error_policy": PUBLIC_DEV_CANDIDATE_ERROR_POLICY,
                     "validation_metric_source": VALIDATION_METRIC_SOURCE,
                     "validation_result_field": "validation_score",
                     "validation_metric_semantics": VALIDATION_METRIC_SEMANTICS,

@@ -77,3 +77,26 @@ def test_full_harbor_factory_reaches_real_carps_public_scorer_without_model(monk
     assert observations["model_called"] is False
     assert observations["score"]["status"] == "GRADED"
     assert "dev_score" in observations["score"]
+
+
+def test_carps_one_over_budget_return_is_scored_in_complete_panel():
+    from benchmarks.autoresearchexam.carps_runner import AREPublicCARPSEvaluatorRunner
+
+    runner = object.__new__(AREPublicCARPSEvaluatorRunner)
+    runner._active_public_task_root = Path(os.environ["BANANLOOP_CARPS_PUBLIC_TASK_ROOT"])
+    runner.total_dev_timeout_seconds = 300
+    runner.dev_image = AREPublicCARPSEvaluatorRunner.default_dev_image
+    runner.dev_image_id = AREPublicCARPSEvaluatorRunner.default_dev_image_id
+    source = b"""import time
+def select(points, k, seed, time_budget_s):
+    if len(points) == 2436:
+        time.sleep(time_budget_s + 0.1)
+    return list(range(k))
+"""
+    result = runner._evaluate_public_dev(source, 300)
+    assert result["status"] == "GRADED" and result["dev_cells"] == 8
+    assert -1.0 <= result["dev_score"] <= -1 / 8
+    assert result["candidate_failures"] == [{
+        "case_id": "cloud_00.npy", "failure_code": "TIME_BUDGET",
+        "classification": "PROVEN_CANDIDATE_INVALID",
+    }]

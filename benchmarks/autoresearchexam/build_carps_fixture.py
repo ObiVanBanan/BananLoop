@@ -41,6 +41,7 @@ from .carps_runner import (
     _RUNTIME_SOURCES,
 )
 from .public_carps_dev import (
+    PUBLIC_DEV_CANDIDATE_ERROR_POLICY,
     EXAMPLE_CLOUD_SHA256,
     EXAMPLES_MANIFEST_SHA256,
     INSTRUCTION_SHA256,
@@ -237,12 +238,7 @@ def build_fixture(
             "dev_score = -mean_exact_linf_star_discrepancy; the public DEV runner "
             "returns the positive lower-is-better raw mean"
         ),
-        "public_dev_candidate_error_policy": (
-            "Only a typed, post-start candidate-invalid result or candidate time-budget expiry is "
-            "eligible for the conservative per-case d-star upper-bound sentinel 1.0 (DEV score -1.0). "
-            "Infrastructure, image, cleanup, and untyped failures remain unscored. This DEV sentinel "
-            "does not claim the remote official scorer uses the same numeric mapping."
-        ),
+        "public_dev_candidate_error_policy": PUBLIC_DEV_CANDIDATE_ERROR_POLICY,
         "validation_metric_source": VALIDATION_METRIC_SOURCE,
         "validation_metric_semantics": VALIDATION_METRIC_SEMANTICS,
         "validation_result_field": "validation_score",
