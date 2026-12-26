@@ -106,6 +106,15 @@ class PublicCARPSCleanupUnknown(PublicCARPSEvaluatorError):
         super().__init__(message)
 
 
+# The build-time ldconfig cache is not an input to public evaluation.
+# Check the mount before importing numpy or any candidate code.
+_CACHE_GUARD = r'''import os
+cache_dir = "/var/cache/ldconfig"
+if (not os.path.ismount(cache_dir) or os.listdir(cache_dir)
+        or not (os.statvfs(cache_dir).f_flag & os.ST_RDONLY)):
+    raise SystemExit(38)
+'''
+
 _CONTAINER_RUNNER = r'''import importlib.util, json, math, sys, time
 import numpy as np
 
@@ -318,7 +327,7 @@ def _run_one_cloud(
             cloud_path.write_bytes(cloud_bytes)
             cloud_path.chmod(0o444)
             runner_path = runner_dir / "run_candidate.py"
-            runner_path.write_text(_CONTAINER_RUNNER, encoding="utf-8")
+            runner_path.write_text(_CACHE_GUARD + _CONTAINER_RUNNER, encoding="utf-8")
             runner_path.chmod(0o444)
             container_name = "bananloop-carps-dev-" + uuid4().hex
             argv = [
@@ -330,6 +339,7 @@ def _run_one_cloud(
                 "--pids-limit", "32", "--memory", "1g", "--cpus", "1",
                 "--cap-drop=ALL", "--security-opt=no-new-privileges",
                 "--tmpfs", "/tmp:rw,nosuid,nodev,size=32m,mode=1777",
+                "--tmpfs", "/var/cache/ldconfig:ro,nosuid,nodev,noexec,size=1m,mode=0555",
                 "--env", "PYTHONDONTWRITEBYTECODE=1",
                 "--mount", f"type=bind,src={output_dir},dst=/app/output,readonly",
                 "--mount", f"type=bind,src={data_dir},dst=/app/data/examples,readonly",

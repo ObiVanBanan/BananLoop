@@ -676,3 +676,22 @@ def test_carps_score_keeps_execution_identity_and_updates_digest(monkeypatch):
     assert diagnostics["metric_source"] == carps_runner.DEV_METRIC_SOURCE
     assert execution.scope_identity() == initial.scope_identity()
     assert execution.result_digest == hashlib.sha256(execution.private_result_bytes).hexdigest()
+
+
+def test_carps_masks_build_cache_before_import(monkeypatch):
+    def inspect(argv, **kwargs):
+        mount = argv.index("/var/cache/ldconfig:ro,nosuid,nodev,noexec,size=1m,mode=0555")
+        assert argv[mount - 1] == "--tmpfs"
+        runner_mount = next(item for item in argv if "dst=/bananloop-runner," in item)
+        runner_dir = Path(runner_mount.split("src=")[1].split(",dst=")[0])
+        assert (runner_dir / "run_candidate.py").read_text() == (
+            public_carps_dev._CACHE_GUARD + public_carps_dev._CONTAINER_RUNNER
+        )
+        return None
+
+    monkeypatch.setattr(public_carps_dev, "_run_bounded_docker", inspect)
+    with pytest.raises(public_carps_dev.PublicCARPSEvaluatorError, match="candidate execution failed"):
+        public_carps_dev._run_one_cloud(
+            candidate=b"", cloud_bytes=b"", filename="cloud_00.npy", image="carps",
+            expected_image_id="sha256:" + "a" * 64, docker_binary="docker", timeout_seconds=15,
+        )
