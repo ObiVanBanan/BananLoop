@@ -1,0 +1,538 @@
+{
+  "audit_file_sha256": "78287a548914f4e1ff99731df92dae5f3e38aa075e34bff1167266d8f6786d3d",
+  "audit_sha256": "2fe77b17763ea4776dce6fb79bc501290732ab564ebd0a5aabba85a908b3d173",
+  "authority": "independent_local_docker_save_byte_check_not_publisher_authenticated",
+  "core_bytes": {
+    "changed_record_field_counts": {
+      "ctime": 24,
+      "dev": 108,
+      "ino": 24,
+      "struct_padding_hex": 89
+    },
+    "clean": {
+      "all_layer_diff_ids_verified": true,
+      "config_sha256": "176333e61f85c924921d39e8e6e1a977ca8623b88cdc697468a4146d034c4247",
+      "effective_file_sha256": "99c16bb475a377a964831097b136f27209840c7557989becb2083c429f4ad9e8",
+      "effective_file_size": 6869,
+      "effective_layer_index": 5,
+      "file_occurrences": [
+        {
+          "blob_sha256": "792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+          "diff_id": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+          "file_sha256": "f2c93393499274c1ca78bfe42cf2d3fb692b38b15a82758ad78652fea336db73",
+          "file_size": 4682,
+          "layer_index": 2
+        },
+        {
+          "blob_sha256": "63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+          "diff_id": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+          "file_sha256": "6a01932ba84f0ffb68059577694140f2cdde5d361516154e178981bd55db7832",
+          "file_size": 5319,
+          "layer_index": 3
+        },
+        {
+          "blob_sha256": "4184dcdb83159be68fb2ba2cf5ddaa32015c320dfff229b62d36a6c729ad14bf",
+          "diff_id": "sha256:4f507f4beea80f8712e807da7e7c5b479a5edc646e0f9c72c75a7f966ceb81b9",
+          "file_sha256": "99c16bb475a377a964831097b136f27209840c7557989becb2083c429f4ad9e8",
+          "file_size": 6869,
+          "layer_index": 5
+        }
+      ],
+      "image_id": "sha256:a7ac0393deb25edcd7a96f2d6ed7f505ed140e2baf0dcb217f1f76c9f156b05e",
+      "layer_count": 12
+    },
+    "padding_changed_record_count": 89,
+    "padding_records": [
+      {
+        "clean_hex": "7838365f",
+        "pinned_hex": "36342d6c",
+        "soname": "ld-linux-x86-64.so.2"
+      },
+      {
+        "clean_hex": "6962632e",
+        "pinned_hex": "7073782e",
+        "soname": "libacl.so.1"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "736f2e36",
+        "soname": "libanl.so.1"
+      },
+      {
+        "clean_hex": "626e7373",
+        "pinned_hex": "2e32002f",
+        "soname": "libapt-pkg.so.6.0"
+      },
+      {
+        "clean_hex": "2d676e75",
+        "pinned_hex": "6e75782d",
+        "soname": "libapt-private.so.0.0"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "342d6c69",
+        "soname": "libaudit.so.1"
+      },
+      {
+        "clean_hex": "75782d67",
+        "pinned_hex": "32002f6c",
+        "soname": "libblkid.so.1"
+      },
+      {
+        "clean_hex": "622f7838",
+        "pinned_hex": "75782d67",
+        "soname": "libbrotlicommon.so.1"
+      },
+      {
+        "clean_hex": "7073782e",
+        "pinned_hex": "6c69622f",
+        "soname": "libbrotlidec.so.1"
+      },
+      {
+        "clean_hex": "622f7838",
+        "pinned_hex": "342d6c69",
+        "soname": "libbrotlienc.so.1"
+      },
+      {
+        "clean_hex": "6c69622f",
+        "pinned_hex": "70742d70",
+        "soname": "libbz2.so.1.0"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "5f36342d",
+        "soname": "libc.so.6"
+      },
+      {
+        "clean_hex": "6c69626b",
+        "pinned_hex": "2f6c6962",
+        "soname": "libc_malloc_debug.so.0"
+      },
+      {
+        "clean_hex": "676e752f",
+        "pinned_hex": "72656164",
+        "soname": "libcap-ng.so.0"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "75782d67",
+        "soname": "libcap.so.2"
+      },
+      {
+        "clean_hex": "6c69626e",
+        "pinned_hex": "612e736f",
+        "soname": "libcom_err.so.2"
+      },
+      {
+        "clean_hex": "2f6c6962",
+        "pinned_hex": "00000000",
+        "soname": "libcurl-gnutls.so.4"
+      },
+      {
+        "clean_hex": "002f6c69",
+        "pinned_hex": "746c6965",
+        "soname": "libdrop_ambient.so.0"
+      },
+      {
+        "clean_hex": "6c696267",
+        "pinned_hex": "736c2e73",
+        "soname": "libe2p.so.2"
+      },
+      {
+        "clean_hex": "2f6c6962",
+        "pinned_hex": "6f2e3100",
+        "soname": "libevent_core-2.1.so.7"
+      },
+      {
+        "clean_hex": "342d6c69",
+        "pinned_hex": "00000000",
+        "soname": "libexpat.so.1"
+      },
+      {
+        "clean_hex": "72656164",
+        "pinned_hex": "38365f36",
+        "soname": "libexpatw.so.1"
+      },
+      {
+        "clean_hex": "36342d6c",
+        "pinned_hex": "782d676e",
+        "soname": "libext2fs.so.2"
+      },
+      {
+        "clean_hex": "69622f78",
+        "pinned_hex": "6962632e",
+        "soname": "libffi.so.8"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "782d676e",
+        "soname": "libformw.so.6"
+      },
+      {
+        "clean_hex": "736f2e36",
+        "pinned_hex": "6e75782d",
+        "soname": "libgcc_s.so.1"
+      },
+      {
+        "clean_hex": "782d676e",
+        "pinned_hex": "622f7838",
+        "soname": "libgcrypt.so.20"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "7573722f",
+        "soname": "libgdbm.so.6"
+      },
+      {
+        "clean_hex": "5f36342d",
+        "pinned_hex": "00000000",
+        "soname": "libgdbm_compat.so.4"
+      },
+      {
+        "clean_hex": "2f6c6962",
+        "pinned_hex": "74686f6e",
+        "soname": "libgmp.so.10"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "626d642e",
+        "soname": "libgnutls.so.30"
+      },
+      {
+        "clean_hex": "6361702e",
+        "pinned_hex": "002f6c69",
+        "soname": "libgpg-error.so.0"
+      },
+      {
+        "clean_hex": "74686f6e",
+        "pinned_hex": "2f6c6962",
+        "soname": "libgssapi_krb5.so.2"
+      },
+      {
+        "clean_hex": "736c2e73",
+        "pinned_hex": "38365f36",
+        "soname": "libhistory.so.8"
+      },
+      {
+        "clean_hex": "736f2e31",
+        "pinned_hex": "2f6c6962",
+        "soname": "libk5crypto.so.3"
+      },
+      {
+        "clean_hex": "6f756e74",
+        "pinned_hex": "00000000",
+        "soname": "libkeyutils.so.1"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "342d6c69",
+        "soname": "libkrb5.so.3"
+      },
+      {
+        "clean_hex": "342d6c69",
+        "pinned_hex": "00000000",
+        "soname": "libkrb5support.so.0"
+      },
+      {
+        "clean_hex": "36342d6c",
+        "pinned_hex": "6c69626e",
+        "soname": "liblber-2.5.so.0"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "6c69626b",
+        "soname": "libldap-2.5.so.0"
+      },
+      {
+        "clean_hex": "656e742e",
+        "pinned_hex": "69627061",
+        "soname": "libmd.so.0"
+      },
+      {
+        "clean_hex": "6c69622f",
+        "pinned_hex": "38365f36",
+        "soname": "libmemusage.so"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "6f756e74",
+        "soname": "libmenuw.so.6"
+      },
+      {
+        "clean_hex": "69626578",
+        "pinned_hex": "6e75782d",
+        "soname": "libmount.so.1"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "6c69622f",
+        "soname": "libmvec.so.1"
+      },
+      {
+        "clean_hex": "626d642e",
+        "pinned_hex": "622f7838",
+        "soname": "libncursesw.so.6"
+      },
+      {
+        "clean_hex": "69627061",
+        "pinned_hex": "6c696267",
+        "soname": "libnghttp2.so.14"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "2e736f2e",
+        "soname": "libnsl.so.1"
+      },
+      {
+        "clean_hex": "69622f78",
+        "pinned_hex": "5f36342d",
+        "soname": "libnsl.so.2"
+      },
+      {
+        "clean_hex": "5f36342d",
+        "pinned_hex": "626e7373",
+        "soname": "libnss_compat.so.2"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "30002f6c",
+        "soname": "libnss_dns.so.2"
+      },
+      {
+        "clean_hex": "2e38002f",
+        "pinned_hex": "36342d6c",
+        "soname": "libnss_files.so.2"
+      },
+      {
+        "clean_hex": "6f2e3100",
+        "pinned_hex": "6f2e3000",
+        "soname": "libnss_hesiod.so.2"
+      },
+      {
+        "clean_hex": "6f2e3000",
+        "pinned_hex": "38365f36",
+        "soname": "libp11-kit.so.0"
+      },
+      {
+        "clean_hex": "63616c65",
+        "pinned_hex": "656e742e",
+        "soname": "libpam.so.0"
+      },
+      {
+        "clean_hex": "73757070",
+        "pinned_hex": "6c69622f",
+        "soname": "libpam_misc.so.0"
+      },
+      {
+        "clean_hex": "342d6c69",
+        "pinned_hex": "676e752f",
+        "soname": "libpamc.so.0"
+      },
+      {
+        "clean_hex": "622f7838",
+        "pinned_hex": "2d676e75",
+        "soname": "libpanelw.so.6"
+      },
+      {
+        "clean_hex": "622f7838",
+        "pinned_hex": "69622f78",
+        "soname": "libpcprofile.so"
+      },
+      {
+        "clean_hex": "32002f6c",
+        "pinned_hex": "69622f78",
+        "soname": "libpcre2-8.so.0"
+      },
+      {
+        "clean_hex": "38365f36",
+        "pinned_hex": "696e7578",
+        "soname": "libperl.so.5.36"
+      },
+      {
+        "clean_hex": "6e752f6c",
+        "pinned_hex": "6361702e",
+        "soname": "libpsl.so.5"
+      },
+      {
+        "clean_hex": "2f6c6962",
+        "pinned_hex": "73757070",
+        "soname": "libpsx.so.2"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "36342d6c",
+        "soname": "libpthread.so.0"
+      },
+      {
+        "clean_hex": "30002f6c",
+        "pinned_hex": "00000000",
+        "soname": "libpython3.so"
+      },
+      {
+        "clean_hex": "612e736f",
+        "pinned_hex": "7838365f",
+        "soname": "libreadline.so.8"
+      },
+      {
+        "clean_hex": "2e736f2e",
+        "pinned_hex": "00000000",
+        "soname": "libresolv.so.2"
+      },
+      {
+        "clean_hex": "782d676e",
+        "pinned_hex": "38365f36",
+        "soname": "librtmp.so.1"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "736f2e31",
+        "soname": "libsasl2.so.2"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "2d6c696e",
+        "soname": "libselinux.so.1"
+      },
+      {
+        "clean_hex": "70742d70",
+        "pinned_hex": "00000000",
+        "soname": "libsemanage.so.2"
+      },
+      {
+        "clean_hex": "6c696e75",
+        "pinned_hex": "6b356372",
+        "soname": "libsmartcols.so.1"
+      },
+      {
+        "clean_hex": "36342d6c",
+        "pinned_hex": "6c696e75",
+        "soname": "libsqlite3.so.0"
+      },
+      {
+        "clean_hex": "2d6c696e",
+        "pinned_hex": "002f6c69",
+        "soname": "libss.so.2"
+      },
+      {
+        "clean_hex": "75782d67",
+        "pinned_hex": "622f7838",
+        "soname": "libssh2.so.1"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "69627063",
+        "soname": "libssl.so.3"
+      },
+      {
+        "clean_hex": "696e7578",
+        "pinned_hex": "622f7838",
+        "soname": "libstdc++.so.6"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "2e38002f",
+        "soname": "libsystemd.so.0"
+      },
+      {
+        "clean_hex": "6e75782d",
+        "pinned_hex": "69622f78",
+        "soname": "libthread_db.so.1"
+      },
+      {
+        "clean_hex": "746c6965",
+        "pinned_hex": "63616c65",
+        "soname": "libtic.so.6"
+      },
+      {
+        "clean_hex": "7573722f",
+        "pinned_hex": "00000000",
+        "soname": "libtinfo.so.6"
+      },
+      {
+        "clean_hex": "002f6c69",
+        "pinned_hex": "00000000",
+        "soname": "libtirpc.so.3"
+      },
+      {
+        "clean_hex": "696e7578",
+        "pinned_hex": "6e752f6c",
+        "soname": "libudev.so.1"
+      },
+      {
+        "clean_hex": "2e32002f",
+        "pinned_hex": "6e75782d",
+        "soname": "libunistring.so.2"
+      },
+      {
+        "clean_hex": "6c69622f",
+        "pinned_hex": "69626578",
+        "soname": "libutempter.so.0"
+      },
+      {
+        "clean_hex": "69627063",
+        "pinned_hex": "6e75782d",
+        "soname": "libutil.so.1"
+      },
+      {
+        "clean_hex": "00000000",
+        "pinned_hex": "2f6c6962",
+        "soname": "libuuid.so.1"
+      },
+      {
+        "clean_hex": "6b356372",
+        "pinned_hex": "6e75782d",
+        "soname": "libz.so.1"
+      },
+      {
+        "clean_hex": "69622f78",
+        "pinned_hex": "696e7578",
+        "soname": "libzstd.so.1"
+      }
+    ],
+    "pinned": {
+      "all_layer_diff_ids_verified": true,
+      "config_sha256": "1c894a7d5ae504610537c691f3b9c2bf2da1dcc593b7b9c52a4c8a523ec1dbbd",
+      "effective_file_sha256": "6067b836e62aab1b234d0aabfb7bb2b94950a4a8d3400704c6efd1c215306ddd",
+      "effective_file_size": 6869,
+      "effective_layer_index": 5,
+      "file_occurrences": [
+        {
+          "blob_sha256": "792aba8f9d95f389be4b9e81a1107f33c9c2b1f2f43dd2df3a2a8f063f906183",
+          "diff_id": "sha256:707f05f9c84b69f54cf66e9ea2fc9a4e703fe023e727f517e590e97907bf36a8",
+          "file_sha256": "f2c93393499274c1ca78bfe42cf2d3fb692b38b15a82758ad78652fea336db73",
+          "file_size": 4682,
+          "layer_index": 2
+        },
+        {
+          "blob_sha256": "63706ab84aa539b4f769d315a862a19bff6ef69c4ee54a3433d248788bfccd6f",
+          "diff_id": "sha256:017c8400b647e014fa8f6e90501a0741f5b8a3e9b4f268868e8cc7941f59a8ec",
+          "file_sha256": "6a01932ba84f0ffb68059577694140f2cdde5d361516154e178981bd55db7832",
+          "file_size": 5319,
+          "layer_index": 3
+        },
+        {
+          "blob_sha256": "bbb8e7c2fd5f82d6656cf09b37eb44288e2921f0ce080d719b53c5d2ee59d99b",
+          "diff_id": "sha256:8acc8d01e834809156470336c0305a178916cad73b2628e3ae2567e08ba47914",
+          "file_sha256": "6067b836e62aab1b234d0aabfb7bb2b94950a4a8d3400704c6efd1c215306ddd",
+          "file_size": 6869,
+          "layer_index": 5
+        }
+      ],
+      "image_id": "sha256:59f83ddb37abcc1a284c673a02a8b811aea94e06e99ffc40f745921a13b5e2e2",
+      "layer_count": 12
+    },
+    "record_count_each": 108,
+    "record_set_equal": true,
+    "semantic_fields_equal": true
+  },
+  "limits": [
+    "No publisher authentication.",
+    "No change to the original review-required classification.",
+    "No verifier decision or approval."
+  ],
+  "raw_audit_status": "COMPLETE_WITH_REVIEWABLE_DIFFERENCES",
+  "raw_aux_cache_classification": "LDCONFIG_AUX_CACHE_SEMANTIC_OR_PADDING_DIFFERENCE_REQUIRES_REVIEW",
+  "raw_review_required_content_difference_count": 1,
+  "schema": "bananloop-carps-aux-cache-core-byte-audit-v1",
+  "status": "CORE_BYTES_VERIFIED_LOCAL_ONLY"
+}
