@@ -110,6 +110,19 @@ def test_single_full_manifest_rejects_unapproved_deadline_budget():
         _manifest(task, "d" * 40, deadline_seconds=3599)
 
 
+def test_exploration_usage_unknown_requires_complete_usage_or_explicit_no_call():
+    assert single_full._exploration_usage_unknown({"request_history": [
+        {"usage": {"input_tokens": 61784, "output_tokens": 1994}},
+    ]}) is False
+    assert single_full._exploration_usage_unknown({"request_history": [
+        {"usage": "UNKNOWN"},
+    ]}) is True
+    assert single_full._exploration_usage_unknown({"status": "REJECTED"}) is True
+    assert single_full._exploration_usage_unknown({
+        "status": "REJECTED", "live_model_called": False,
+    }) is False
+
+
 def test_authorized_single_full_claim_is_consumed_once(tmp_path, monkeypatch):
     (checkout, sha, task, manifest, manifest_path, preflight_path,
      runtime_root, now) = _files(tmp_path)

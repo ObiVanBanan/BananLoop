@@ -167,6 +167,27 @@ def _exploration_goal_guidance(goal: str, task_id: str) -> str:
     return goal
 
 
+def _exploration_usage_unknown(report: dict[str, Any]) -> bool:
+    """Whether the report proves token usage for every exploration request."""
+    usage = report.get("usage")
+    if (isinstance(usage, dict)
+            and all(type(usage.get(key)) is int and usage[key] >= 0
+                    for key in ("input_tokens", "output_tokens"))):
+        return False
+    history = report.get("request_history")
+    if not isinstance(history, list) or not history:
+        return report.get("live_model_called") is not False
+    for item in history:
+        if not isinstance(item, dict) or item.get("usage") == "UNKNOWN":
+            return True
+        event_usage = item.get("usage")
+        if (not isinstance(event_usage, dict)
+                or any(type(event_usage.get(key)) is not int or event_usage[key] < 0
+                       for key in ("input_tokens", "output_tokens"))):
+            return True
+    return False
+
+
 def _exploration_stage_seconds(deadline_budget: int, remaining_seconds: float) -> int:
     """Reserve part of a one-hour campaign for its separately approved Full."""
     if type(deadline_budget) is not int or deadline_budget not in SUPPORTED_SINGLE_FULL_DEADLINES:
@@ -701,13 +722,16 @@ def run_single_full_exploration(*, manifest_path: Path, preflight_path: Path,
     except (OSError, ValueError, IndexError):
         unknown = {"status": "UNKNOWN", "worker": process,
                    "usage": "UNKNOWN", "automatic_replay": False,
+                   "usage_unknown": True,
                    "reason": "exploration result missing after dispatch"}
         _write_json(exploration_root / "exploration-report.json", unknown, create_new=True)
         raise SingleFullAdmissionError("exploration outcome is UNKNOWN; no retry is permitted")
     record = {"schema": "bananloop-single-full-exploration-record-v1",
               "worker": process, "report": report,
               "request_history": report.get("request_history"),
-              "usage": report.get("usage"), "automatic_replay": False}
+              "usage": report.get("usage"),
+              "usage_unknown": _exploration_usage_unknown(report),
+              "automatic_replay": False}
     _write_json(exploration_root / "exploration-report.json", record, create_new=True)
     if process.get("status") != "COMPLETED" or report.get("status") != "BENCHMARK_AUTO_CHILD_CREATED":
         raise SingleFullAdmissionError("exploration did not complete with a new approved child")

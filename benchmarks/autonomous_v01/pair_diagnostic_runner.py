@@ -358,6 +358,24 @@ def _exploration_usage(report: dict[str, Any]) -> dict[str, int] | None:
     return total
 
 
+def _exploration_usage_event(report: object, *, dispatched: bool) -> dict[str, Any]:
+    """Build one ledger observation for Explore, including rejected outcomes.
+
+    The single Full wrapper stores the provider report under ``report``. A
+    dispatched request with absent or partial usage stays explicitly unknown;
+    it must never be converted into a zero-token event.
+    """
+    payload = report.get("report") if isinstance(report, dict) else None
+    if not isinstance(payload, dict) and isinstance(report, dict):
+        payload = report
+    payload = payload if isinstance(payload, dict) else {}
+    usage = _exploration_usage(payload)
+    history = payload.get("request_history")
+    calls = len(history) if isinstance(history, list) else (1 if dispatched else 0)
+    return {"model_calls": calls, "usage": usage,
+            "usage_unknown": usage is None and dispatched}
+
+
 def _verify_claim(admission: dict[str, Any], *, manifest: dict[str, Any],
                   manifest_file_sha256: str,
                   preflight_raw: bytes, runtime_raw: bytes, evaluator_raw: bytes,
@@ -1055,6 +1073,7 @@ def build_real_carps_dispatcher(*, pair_manifest_path: Path, pair_preflight_path
         deadline = ArmDeadline(deadline_epoch, time.monotonic() + remaining)
         launcher_arm_id = f"{full_matches[0]['pair_id']}-bananloop_full"
         full_preflight_path = arm_root / "full-preflight.json"
+        exploration_usage_recorded = False
         try:
             preflight = single_full.create_single_full_preflight(
                 manifest_path=full_manifest_path, expected_manifest_sha256=full_digest,
@@ -1087,9 +1106,8 @@ def build_real_carps_dispatcher(*, pair_manifest_path: Path, pair_preflight_path
                 pair_review_binding=pair_review_binding)
             explore_usage = _exploration_usage(report)
             usage.record(admission_contract.ARM_IDS[1], "full-exploration",
-                         {"model_calls": len(report.get("request_history", [])),
-                          "usage": explore_usage,
-                          "usage_unknown": explore_usage is None})
+                         _exploration_usage_event(report, dispatched=True))
+            exploration_usage_recorded = True
             approval_binding = single_full.approval_binding_from_exploration(
                 report=report, arm_id=f"{pair_manifest['task_id']}--bananloop_full")
             authorization_path = arm_root / "single-full-authorization.json"
@@ -1147,18 +1165,46 @@ def build_real_carps_dispatcher(*, pair_manifest_path: Path, pair_preflight_path
                 result.update(status="INTERRUPTED_UNKNOWN", usage_unknown=True,
                               failure_reason="FULL_CLEANUP_NOT_CONFIRMED")
             return result
-        except single_full.SingleFullAdmissionError as exc:
+        except Exception as exc:
             report_path = arm_root / "full-exploration" / "exploration-report.json"
             claim_path = arm_root / "full-exploration" / "exploration-dispatch-claim.json"
-            if report_path.is_file():
-                report_value = single_full._read_object(report_path, "exploration report")
-                if report_value.get("status") == "UNKNOWN":
-                    return {"status": "INTERRUPTED_UNKNOWN", "usage": "UNKNOWN",
-                            "usage_unknown": True, "failure_reason": "FULL_EXPLORE_RESULT_UNKNOWN",
-                            "exploration_report": str(report_path)}
             post_dispatch = claim_path.is_file()
+            try:
+                report_value = (single_full._read_object(report_path, "exploration report")
+                                if report_path.is_file() else None)
+            except Exception:
+                # A damaged report after a consumed claim is unknown usage,
+                # never evidence that no provider tokens were spent.
+                report_value = None
+            if post_dispatch and not exploration_usage_recorded:
+                # The single-arm runner writes a report before raising on a
+                # terminal REJECT. Missing report after a consumed claim stays
+                # explicitly unknown and is never represented as zero usage.
+                usage.record(admission_contract.ARM_IDS[1], "full-exploration",
+                             _exploration_usage_event(report_value, dispatched=True))
+                exploration_usage_recorded = True
+            detail = (_exploration_usage_event(report_value, dispatched=post_dispatch)
+                      if report_value is not None else
+                      {"usage": None, "usage_unknown": post_dispatch})
+            if report_value is not None and report_value.get("status") == "UNKNOWN":
+                return {"status": "INTERRUPTED_UNKNOWN", "usage": "UNKNOWN",
+                        "usage_unknown": True, "failure_reason": "FULL_EXPLORE_RESULT_UNKNOWN",
+                        "usage_by_stage": {"exploration": detail["usage"],
+                                           "full_optimization": None},
+                        "exploration_report": str(report_path)}
+            if post_dispatch and report_value is None:
+                return {"status": "INTERRUPTED_UNKNOWN", "usage": "UNKNOWN",
+                        "usage_unknown": True,
+                        "failure_reason": f"FULL_POST_DISPATCH_EXCEPTION:{type(exc).__name__}",
+                        "usage_by_stage": {"exploration": None,
+                                           "full_optimization": None}}
             return {"status": POST_DISPATCH_REJECTED if post_dispatch else PRE_DISPATCH_REJECTED,
                     "failure_reason": f"FULL_{'POST' if post_dispatch else 'PRE'}_DISPATCH_REJECTED:{type(exc).__name__}",
+                    **({"usage": detail["usage"],
+                        "usage_unknown": detail["usage_unknown"],
+                        "usage_by_stage": {"exploration": detail["usage"],
+                                           "full_optimization": None}}
+                       if post_dispatch else {}),
                     **({"exploration_report": str(report_path)} if report_path.is_file() else {})}
 
     return dispatch
