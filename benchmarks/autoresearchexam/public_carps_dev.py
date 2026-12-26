@@ -393,6 +393,7 @@ def _run_bounded_docker(
     assert process.stdout is not None
     output = bytearray()
     deadline = time.monotonic() + _PER_CLOUD_STARTUP_CAP_SECONDS
+    cleanup_started = False
     candidate_started = False
     fd = process.stdout.fileno()
     try:
@@ -425,6 +426,7 @@ def _run_bounded_docker(
         # A normal `docker run --rm` owns asynchronous removal, so a separate
         # absence check can falsely report UNKNOWN while removal is in progress.
         # Without --rm, explicitly remove and verify every completed container.
+        cleanup_started = True
         _stop_container(docker_binary, container_name)
         if return_code == 70:
             marker = "CARPS_PUBLIC_CANDIDATE_INVALID="
@@ -443,6 +445,14 @@ def _run_bounded_docker(
         except UnicodeDecodeError:
             raise PublicCARPSEvaluatorError("candidate result was not UTF-8") from None
     except BaseException as exc:
+        if cleanup_started:
+            # The client already exited and removal was requested. Do not
+            # issue a second rm on a typed invalidity or a cleanup failure.
+            if not _stop_docker_client_group(process):
+                raise PublicCARPSCleanupUnknown(
+                    "Docker client group remains", cause_code="DOCKER_CLIENT_PROCESS_GROUP",
+                ) from None
+            raise
         container_state = _read_container_state(docker_binary, container_name)
         container_cleanup_error: PublicCARPSCleanupUnknown | None = None
         try:
@@ -488,31 +498,36 @@ def _read_container_state(docker_binary: str, container_name: str) -> str:
 
 def _stop_container(docker_binary: str, container_name: str) -> bool:
     """Force-remove and verify absence of the named public DEV container."""
+    deadline = time.monotonic() + _PANEL_SETUP_AND_CLEANUP_BUDGET_SECONDS
     try:
-        subprocess.run(
-            [docker_binary, "rm", "-f", container_name], stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=10, check=False,
-        )
-        inspected = subprocess.run(
-            [docker_binary, "ps", "-aq", "--filter", f"name=^/{container_name}$"],
-            capture_output=True, text=True, timeout=5, check=False,
-        )
+        try:
+            subprocess.run(
+                [docker_binary, "rm", "-f", container_name], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=10, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            # Docker may keep deleting after its CLI client times out.
+            pass
+        while (remaining := deadline - time.monotonic()) > 0:
+            inspected = subprocess.run(
+                [docker_binary, "ps", "-aq", "--filter", f"name=^/{container_name}$"],
+                capture_output=True, text=True, timeout=min(5, remaining), check=False,
+            )
+            if inspected.returncode != 0:
+                break
+            if not inspected.stdout.strip():
+                return True
+            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+        else:
+            raise PublicCARPSCleanupUnknown(
+                "public CARPS container remains after cleanup", cause_code="CONTAINER_REMAINS",
+            )
     except (OSError, subprocess.TimeoutExpired):
-        raise PublicCARPSCleanupUnknown(
-            "public CARPS container absence could not be verified",
-            cause_code="DOCKER_ABSENCE_VERIFY_FAILED",
-        ) from None
-    if inspected.returncode != 0:
-        raise PublicCARPSCleanupUnknown(
-            "public CARPS container absence could not be verified",
-            cause_code="DOCKER_ABSENCE_VERIFY_FAILED",
-        )
-    if inspected.stdout.strip():
-        raise PublicCARPSCleanupUnknown(
-            "public CARPS container remains after cleanup",
-            cause_code="CONTAINER_REMAINS",
-        )
-    return True
+        pass
+    raise PublicCARPSCleanupUnknown(
+        "public CARPS container absence could not be verified",
+        cause_code="DOCKER_ABSENCE_VERIFY_FAILED",
+    )
 
 
 def _stop_docker_client_group(process: subprocess.Popen[bytes]) -> bool:
@@ -644,6 +659,9 @@ def evaluate_carps_public_dev(
     except PublicCARPSEvaluatorError:
         return {"status": "FAILED", "failure": "PUBLIC_DEV_CANDIDATE_OR_PANEL_ERROR"}
 
+    # Cleanup can outlast the remaining budget even on the last cloud.
+    if time.monotonic() - started >= total_timeout_seconds:
+        return {"status": "FAILED", "failure": "PUBLIC_DEV_TOTAL_TIMEOUT"}
     if len(metrics) != _MAX_PANEL_COUNT:
         return {"status": "FAILED", "failure": "PUBLIC_DEV_PANEL_INCOMPLETE"}
     aggregate = float(math.fsum(metrics) / len(metrics))

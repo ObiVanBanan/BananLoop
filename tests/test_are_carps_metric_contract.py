@@ -533,6 +533,9 @@ def test_docker_cleanup_api_unavailable_stays_unknown(monkeypatch):
 
 
 def test_container_still_present_has_distinct_cleanup_cause(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(public_carps_dev.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(public_carps_dev.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
     from benchmarks.autoresearchexam.public_carps_dev import _stop_container
 
     def fake_run(argv, **kwargs):
@@ -689,3 +692,45 @@ def test_carps_masks_build_cache_before_import(monkeypatch):
             candidate=b"", cloud_bytes=b"", filename="cloud_00.npy", image="carps",
             expected_image_id="sha256:" + "a" * 64, docker_binary="docker", timeout_seconds=15,
         )
+
+
+def test_slow_docker_removal_is_confirmed_without_a_second_rm(monkeypatch):
+    now = [0.0]
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv[1])
+        if argv[1] == "rm":
+            now[0] += kwargs["timeout"]
+            raise public_carps_dev.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        assert argv[1:] == ["ps", "-aq", "--filter", "name=^/private-carps$"]
+        return public_carps_dev.subprocess.CompletedProcess(argv, 0, "abc" if now[0] < 25.7 else "")
+
+    monkeypatch.setattr(public_carps_dev.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(public_carps_dev.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(public_carps_dev.subprocess, "run", fake_run)
+    assert public_carps_dev._stop_container("docker", "private-carps")
+    assert calls.count("rm") == 1 and 25.7 <= now[0] <= 30
+
+
+def test_last_cloud_cleanup_cannot_extend_panel_scoring_deadline(monkeypatch):
+    now = [0.0]
+    panel = [(f"cloud_{i:02}.npy", 2436, 30, b"cloud", object()) for i in range(8)]
+    monkeypatch.setattr(public_carps_dev.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(public_carps_dev, "_load_public_panel", lambda _: (b"manifest", panel))
+    image_id = "sha256:" + "a" * 64
+    monkeypatch.setattr(public_carps_dev.subprocess, "run",
+                        lambda *a, **k: public_carps_dev.subprocess.CompletedProcess([], 0, image_id))
+
+    def run_one(*, filename, **kwargs):
+        if filename == "cloud_07.npy":
+            now[0] = 271.0
+        return list(range(30))
+
+    monkeypatch.setattr(public_carps_dev, "_run_one_cloud", run_one)
+    monkeypatch.setattr(public_carps_dev, "exact_star_discrepancy", lambda *_args: 0.25)
+    result = public_carps_dev.evaluate_carps_public_dev(
+        b"candidate", public_task_root=Path("/public/carps"), image="carps",
+        expected_image_id=image_id, total_timeout_seconds=270,
+    )
+    assert result == {"status": "FAILED", "failure": "PUBLIC_DEV_TOTAL_TIMEOUT"}
