@@ -193,3 +193,21 @@ def test_evening_override_preserves_spending_and_expires(tmp_path):
     with pytest.raises(DailyBudgetError, match="authorized day"):
         ledger.snapshot()
     ledger.close()
+
+
+def test_extended_window_keeps_prior_charges_and_expires(tmp_path):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from benchmarks.autonomous_v01.daily_budget import DailyBudgetLedger, DailyBudgetError
+
+    instant = [datetime(2026, 12, 26, 22, tzinfo=ZoneInfo('Asia/Yekaterinburg')).timestamp()]
+    path = tmp_path / 'ledger.sqlite3'
+    ledger = DailyBudgetLedger(path, clock=lambda: instant[0], limit_seconds=14100)
+    ledger.charge('existing', 13881, category='other')
+    ledger.close()
+    ledger = DailyBudgetLedger(path, clock=lambda: instant[0], limit_seconds=18000)
+    assert ledger.snapshot()['remaining_seconds'] == 4119
+    instant[0] = datetime(2026, 12, 28, tzinfo=ZoneInfo('Asia/Yekaterinburg')).timestamp()
+    with pytest.raises(DailyBudgetError, match='authorized window'):
+        ledger.snapshot()
+    ledger.close()
