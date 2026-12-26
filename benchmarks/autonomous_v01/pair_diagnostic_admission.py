@@ -83,8 +83,8 @@ def admit_fresh_pair(*, grant_path: Path, expected_grant_sha256: str,
     recovery-only global pair claim.
     """
     grant, grant_sha = _read(grant_path)
-    from .daily_budget import DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS
-    if daily_limit_seconds not in {DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS}:
+    from .daily_budget import DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS, EVENING_LIMIT_SECONDS
+    if daily_limit_seconds not in {DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS, EVENING_LIMIT_SECONDS}:
         raise PairAdmissionError("daily budget limit is not an allowed short-profile value")
     if grant.get("daily_budget_limit_seconds", DAILY_LIMIT_SECONDS) != daily_limit_seconds:
         raise PairAdmissionError("daily limit override is not bound by the exact fresh grant")

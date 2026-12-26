@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 DAILY_LIMIT_SECONDS = 5400
 OVERRIDE_LIMIT_SECONDS = 7200
+EVENING_LIMIT_SECONDS = 8100  # one additional pair in the authorized 26 Dec window
 LOCAL_ZONE = ZoneInfo("Asia/Yekaterinburg")
 PAIR_ARM_SECONDS = 600
 DEFAULT_CLEANUP_RESERVE_SECONDS = 60
@@ -54,7 +55,7 @@ class DailyBudgetLedger:
 
     def __init__(self, path: Path, *, clock: Callable[[], float] = time.time,
                  limit_seconds: int = DAILY_LIMIT_SECONDS):
-        if type(limit_seconds) is not int or limit_seconds not in {DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS}:
+        if type(limit_seconds) is not int or limit_seconds not in {DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS, EVENING_LIMIT_SECONDS}:
             raise ValueError("BL-043 daily limit must be 5400 seconds or the explicit 7200-second override")
         self.limit_seconds = limit_seconds
         self.path = Path(path)
@@ -86,6 +87,8 @@ class DailyBudgetLedger:
             raise DailyBudgetError("clock moved backwards; refusing daily budget reset")
         self._db.execute("UPDATE clock_guard SET max_epoch=max(max_epoch, ?) WHERE singleton=1", (now,))
         day = datetime.fromtimestamp(now, timezone.utc).astimezone(LOCAL_ZONE).date().isoformat()
+        if self.limit_seconds == EVENING_LIMIT_SECONDS and day != "2026-12-26":
+            raise DailyBudgetError("evening override outside the authorized day")
         return now, day
 
     def snapshot(self) -> dict[str, int | str]:

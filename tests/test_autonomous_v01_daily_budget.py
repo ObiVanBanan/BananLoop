@@ -179,3 +179,17 @@ def test_explicit_7200_override_preserves_existing_ledger_charges(tmp_path):
 def test_daily_limit_override_rejects_unrecognized_values(tmp_path):
     with pytest.raises(ValueError, match="explicit 7200-second override"):
         DailyBudgetLedger(tmp_path / "invalid.sqlite3", limit_seconds=7201)
+
+
+def test_evening_override_preserves_spending_and_expires(tmp_path):
+    now = [epoch("2026-12-26T17:00:00")]
+    path = tmp_path / "ledger.sqlite3"
+    ledger = DailyBudgetLedger(path, clock=lambda: now[0], limit_seconds=7200)
+    ledger.charge("prior", 5948, category="other")
+    ledger.close()
+    ledger = DailyBudgetLedger(path, clock=lambda: now[0], limit_seconds=8100)
+    assert ledger.snapshot()["remaining_seconds"] == 2152
+    now[0] = epoch("2026-12-27T00:00:00")
+    with pytest.raises(DailyBudgetError, match="authorized day"):
+        ledger.snapshot()
+    ledger.close()
