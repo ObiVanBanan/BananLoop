@@ -482,6 +482,7 @@ def main():
     parser.add_argument("--source", type=Path)
     parser.add_argument("--pilot", type=Path)
     parser.add_argument("--plan-sha256")
+    parser.add_argument("--one-pair", action="store_true", help="Yield at the next pair boundary")
     args = parser.parse_args()
     require(sys.flags.optimize == 0 and ROOT == Path.cwd(), "run from a clean checkout")
     require(not command("git", "status", "--porcelain"), "source tree is dirty")
@@ -567,6 +568,8 @@ def main():
                 continue
             require(not (series / "global-freeze.json").exists(), "cannot dispatch after freeze")
             run_pair(series, args.plan_sha256, row)
+            if args.one_pair:
+                return
         if not (series / "comparison.json").exists():
             assess(series, config["rows"], args.plan_sha256)
 
