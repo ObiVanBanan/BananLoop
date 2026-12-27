@@ -262,3 +262,20 @@ def test_codex_select_prompt_and_schema_allow_exact_refs_not_annotated_prose(tmp
     assert "exp:1: ..." in recorded["prompt"]
     assert recorded["schema"]["properties"]["selected_candidate_id"]["enum"] == ["negation", "synonyms"]
     assert recorded["schema"]["properties"]["evidence_refs"]["items"]["enum"] == ["exp:1", "exp:2"]
+
+
+def test_codex_portfolio_strict_schema_requires_nested_properties():
+    from bananloop.agents.codex import HYPOTHESIS_SCHEMA
+
+    def check(node):
+        if "properties" in node:
+            assert set(node["required"]) == set(node["properties"])
+            assert node["additionalProperties"] is False
+            for child in node["properties"].values():
+                check(child)
+        if "items" in node:
+            check(node["items"])
+
+    check(HYPOTHESIS_SCHEMA)
+    steps = HYPOTHESIS_SCHEMA["properties"]["candidates"]["items"]["properties"]["composite_steps"]
+    assert steps["minItems"] == 0 and steps["maxItems"] == 4

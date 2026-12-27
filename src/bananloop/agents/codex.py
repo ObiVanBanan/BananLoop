@@ -161,7 +161,7 @@ HYPOTHESIS_CANDIDATE_SCHEMA = {
     "properties": {
         "candidate_id": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-z0-9][a-z0-9_-]{0,79}$"},
         "hypothesis": LEGACY_HYPOTHESIS_SCHEMA,
-        "composite_steps": {"type": "array", "minItems": 2, "maxItems": 4,
+        "composite_steps": {"type": "array", "minItems": 0, "maxItems": 4,
                             "items": LEGACY_HYPOTHESIS_SCHEMA},
         "evidence_refs": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
         "suspected_failure_mode": {"type": "string", "maxLength": 300},
@@ -175,7 +175,7 @@ HYPOTHESIS_CANDIDATE_SCHEMA = {
         "uncertainty": {"type": "string", "minLength": 1, "maxLength": 500},
         "inference": {"type": "string", "enum": ["agent_inference"]},
     },
-    "required": ["candidate_id", "hypothesis", "evidence_refs", "suspected_failure_mode",
+    "required": ["candidate_id", "hypothesis", "composite_steps", "evidence_refs", "suspected_failure_mode",
                  "predicted_observable", "discriminating_test", "scope_eligibility",
                  "estimated_agent_calls", "estimated_evaluator_calls", "estimated_work_units",
                  "rationale", "uncertainty", "inference"],
@@ -479,7 +479,7 @@ class CodexAdapter(AgentAdapter):
                 "suspected_failure_mode, predicted_observable, discriminating_test, scope_eligibility, "
                 "estimated_agent_calls, estimated_evaluator_calls, estimated_work_units (or null), rationale, "
                 "uncertainty, and inference=agent_inference. Candidate IDs must be stable mechanism slugs. "
-                "Optionally include composite_steps as an ordered sequence of two to four complete Hypothesis objects "
+                "Set composite_steps to [] for a single hypothesis, or provide an ordered sequence of two to four complete Hypothesis objects "
                 "when the proposed mechanism requires bounded successive edits; each step is gated and measured on DEV, "
                 "and only the final combined result can validate or promote. "
                 "Estimate only remaining implementation/evaluation calls after the current proposal call. "
