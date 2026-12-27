@@ -321,9 +321,11 @@ def _run_one_cloud(
             output_dir = temp / "output"
             data_dir = temp / "examples"
             runner_dir = temp / "runner"
-            output_dir.mkdir(mode=0o755)
-            data_dir.mkdir(mode=0o755)
-            runner_dir.mkdir(mode=0o755)
+            # mkdir's mode is filtered by the host umask. The unprivileged
+            # Docker user must be able to traverse these read-only mounts.
+            for mount in (output_dir, data_dir, runner_dir):
+                mount.mkdir(mode=0o755)
+                mount.chmod(0o755)
             candidate_path = output_dir / _CANDIDATE_PATH
             candidate_path.write_bytes(candidate)
             candidate_path.chmod(0o444)
