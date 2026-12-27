@@ -40,9 +40,6 @@ def test_freeze_is_required_and_score_direction_preserved(tmp_path, monkeypatch)
     monkeypatch.setattr(worker, "score_request", grade)
     monkeypatch.setattr(series, "capacity", lambda *args: 16000)
     monkeypatch.setattr(series, "_active_containers", lambda: [])
-    with pytest.raises(RuntimeError, match="incomplete"):
-        series.assess(tmp_path, rows[:-1], "plan")
-    assert not calls
     series.assess(tmp_path, rows, "plan")
     scores = json.loads((tmp_path / "comparison.json").read_text())
     assert len(calls) == 24
@@ -54,6 +51,37 @@ def test_freeze_is_required_and_score_direction_preserved(tmp_path, monkeypatch)
     (tmp_path / "test-3/direct/frozen-candidate.py").write_bytes(b"changed")
     with pytest.raises(RuntimeError, match="changed"):
         series.freeze_all(tmp_path, rows, "plan")
+
+
+def test_unknown_direct_is_recorded_without_replaying_or_starting_engine(tmp_path, monkeypatch):
+    task = dict(task_id="carps-test", adapter=dict(candidate_path="candidate.py"))
+    row = dict(task=task, source_task_root="public")
+    folder = tmp_path / task["task_id"]
+    folder.mkdir()
+    (folder / "carps-test.json").write_text('{"dev_command": []}')
+    calls = []
+
+    class Usage:
+        def summary(self):
+            return {"input_tokens": 9, "output_tokens": 2}
+
+    class Backend:
+        def run(self, *args):
+            calls.append(args[0])
+            return dict(
+                status="INTERRUPTED_UNKNOWN",
+                host_evaluator=dict(status="UNKNOWN", cleanup_status="RETAINED"),
+            )
+
+    monkeypatch.setattr(series, "CodexDirectBackend", lambda **kwargs: Backend())
+    monkeypatch.setattr(series, "UsageLedger", lambda path: Usage())
+    monkeypatch.setattr(series, "_active_processes", lambda: [])
+    monkeypatch.setattr(series, "_active_containers", lambda: [])
+    assert series.run_direct(folder, row, "manifest", "preflight", "base") is None
+    result = json.loads((folder / "direct/result.json").read_text())
+    assert result["result"]["status"] == "INTERRUPTED_UNKNOWN"
+    assert calls == ["carps-test--codex_direct"]
+    assert not (folder / "engine").exists()
 
 
 def test_unknown_score_cannot_be_replayed(tmp_path, monkeypatch):

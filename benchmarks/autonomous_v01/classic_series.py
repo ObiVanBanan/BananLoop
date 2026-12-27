@@ -349,6 +349,11 @@ def run_direct(folder, row, manifest, preflight, base):
             containers=_active_containers(),
         ),
     )
+    # A worker timeout after a candidate or public-dev request has been sent is
+    # terminal evidence for this arm, but its outcome is not known. Preserve it
+    # and let the coordinator record an incomplete pair; never retry the claim.
+    if result["status"] == "INTERRUPTED_UNKNOWN":
+        return None
     require(result["status"] in {"COMPLETED", "TIMED_OUT"}, "Direct failed or unresolved")
     host = result["host_evaluator"]
     require(
@@ -390,6 +395,24 @@ def run_pair(series, plan, row):
         ledger.close()
     print("Starting Direct", tid, flush=True)
     direct = run_direct(folder, row, mh, pre, base)
+    if direct is None:
+        outcome = read(folder / "direct" / "result.json")
+        require(
+            outcome["result"]["status"] == "INTERRUPTED_UNKNOWN"
+            and outcome["result"]["host_evaluator"]["status"] == "UNKNOWN",
+            "unexpected unresolved Direct outcome",
+        )
+        return record(
+            folder / "incomplete.json",
+            dict(
+                status="INCOMPLETE_PAIR",
+                reason="DIRECT_INTERRUPTED_UNKNOWN",
+                direct_result_sha256=digest(folder / "direct" / "result.json"),
+                engine_status="NOT_STARTED",
+                manifest=mh,
+                at=time.time(),
+            ),
+        )
     print("Starting Engine", tid, flush=True)
     engine = run_engine(folder, row, mh)
     hashes = {}
@@ -407,10 +430,21 @@ def run_pair(series, plan, row):
 
 def freeze_all(series, rows, plan):
     refs = {}
+    incomplete = {}
     for row in rows:
         tid = row["task"]["task_id"]
         folder = series / tid
         require(read(folder / "manifest.json")["series"] == plan, "series binding mismatch")
+        if not (folder / "frozen.json").exists():
+            item = read(folder / "incomplete.json")
+            require(
+                item["status"] == "INCOMPLETE_PAIR"
+                and item["manifest"] == digest(folder / "manifest.json")
+                and item["direct_result_sha256"] == digest(folder / "direct" / "result.json"),
+                "incomplete pair binding mismatch",
+            )
+            incomplete[tid] = digest(folder / "incomplete.json")
+            continue
         item = read(folder / "frozen.json")
         require(item["manifest"] == digest(folder / "manifest.json"), "pair binding mismatch")
         for side in ["direct", "engine"]:
@@ -419,8 +453,8 @@ def freeze_all(series, rows, plan):
                 "candidate changed",
             )
         refs[tid] = digest(folder / "frozen.json")
-    require(len(refs) == 12, "incomplete series")
-    return dict(plan=plan, pairs=refs)
+    require(len(refs) + len(incomplete) == len(rows), "unaccounted series row")
+    return dict(plan=plan, pairs=refs, incomplete=incomplete)
 
 
 def assess(series, rows, plan):
@@ -438,6 +472,8 @@ def assess(series, rows, plan):
         task = row["task"]
         tid = task["task_id"]
         folder = series / tid
+        if tid in bound["incomplete"]:
+            continue
         result = {}
         for side in ("direct", "engine"):
             arm = folder / side
@@ -472,7 +508,23 @@ def assess(series, rows, plan):
         delta = result["engine"] - result["direct"]
         result["gain"] = delta if task["adapter"]["direction"] == "MAXIMIZE" else -delta
         scores[tid] = result
-    record(series / "comparison.json", scores)
+    result = dict(scores)
+    result.update(
+        schema="bl043-comparison-v2",
+        plan=plan,
+        planned_tasks=len(rows),
+        complete_pairs=len(scores),
+        incomplete_pairs={
+            tid: read(series / tid / "incomplete.json")
+            for tid in bound["incomplete"]
+        },
+        historical_records=(
+            read(series / "plan.json").get("continuation", {}).get("historical_records", [])
+            if (series / "plan.json").is_file()
+            else []
+        ),
+    )
+    record(series / "comparison.json", result)
 
 
 def main():
@@ -552,19 +604,68 @@ def main():
         and config["global_freeze"] is True,
         "configuration drift",
     )
-    require([r["task"] for r in config["rows"]] == catalogue, "catalogue drift")
+    configured = [r["task"] for r in config["rows"]]
+    require(
+        1 <= len(configured) <= len(catalogue)
+        and len({task["task_id"] for task in configured}) == len(configured)
+        and all(task in catalogue for task in configured),
+        "catalogue drift",
+    )
+    continuation = config.get("continuation")
+    require(
+        isinstance(continuation, dict)
+        and continuation.get("schema") == "bl043-continuation-v2"
+        and continuation.get("parent_series")
+        and continuation.get("historical_records"),
+        "continuation history missing",
+    )
+    parent = Path(continuation["parent_series"])
+    require(digest(parent / "plan.json") == continuation["parent_plan_sha256"], "parent plan changed")
+    for history in continuation["historical_records"]:
+        evidence = parent / history["task_id"] / history["evidence_file"]
+        require(digest(evidence) == history["evidence_sha256"], "historical evidence changed")
     with (resolve_daily_ledger_path().parent / "classic.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for row in config["rows"]:
             folder = series / row["task"]["task_id"]
             if folder.exists():
                 require(
-                    (folder / "frozen.json").exists(), "unfinished pair, inspect before continuing"
-                )
-                require(
                     read(folder / "manifest.json")["series"] == args.plan_sha256,
                     "unexpected series",
                 )
+                if not (folder / "frozen.json").exists() and not (folder / "incomplete.json").exists():
+                    direct_result = folder / "direct" / "result.json"
+                    engine_started = folder / "engine" / "started.json"
+                    require(direct_result.is_file(), "existing pair has no Direct result")
+                    recorded = read(direct_result)["result"]
+                    require(
+                        recorded.get("status") == "INTERRUPTED_UNKNOWN"
+                        and recorded.get("host_evaluator", {}).get("status") == "UNKNOWN"
+                        and not engine_started.exists()
+                        and not (folder / "engine" / "result.json").exists(),
+                        "existing pair is not a safely classifiable Direct interruption",
+                    )
+                    record(
+                        folder / "incomplete.json",
+                        dict(
+                            status="INCOMPLETE_PAIR",
+                            reason="DIRECT_INTERRUPTED_UNKNOWN",
+                            direct_result_sha256=digest(direct_result),
+                            engine_status="NOT_STARTED",
+                            manifest=digest(folder / "manifest.json"),
+                            at=time.time(),
+                        ),
+                    )
+                require(
+                    (folder / "frozen.json").exists() or (folder / "incomplete.json").exists(),
+                    "unfinished pair, inspect before continuing",
+                )
+                if (folder / "incomplete.json").exists():
+                    item = read(folder / "incomplete.json")
+                    require(
+                        item["direct_result_sha256"] == digest(folder / "direct" / "result.json"),
+                        "incomplete Direct evidence changed",
+                    )
                 continue
             require(not (series / "global-freeze.json").exists(), "cannot dispatch after freeze")
             run_pair(series, args.plan_sha256, row)
