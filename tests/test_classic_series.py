@@ -1,0 +1,107 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from benchmarks.autonomous_v01 import classic_series as series, host_evaluator_worker as worker
+
+
+def fixtures(tmp_path):
+    rows = []
+    for i in range(12):
+        tid = f"test-{i}"
+        row = dict(
+            task=dict(task_id=tid, adapter=dict(direction="MINIMIZE" if i % 2 else "MAXIMIZE")),
+            source_task_root="public",
+        )
+        rows.append(row)
+        folder = tmp_path / tid
+        folder.mkdir()
+        manifest = series.record(folder / "manifest.json", dict(series="plan"))
+        hashes = {}
+        for side in ("engine", "direct"):
+            path = folder / side / "frozen-candidate.py"
+            path.parent.mkdir()
+            path.write_text(side)
+            hashes[side] = series.digest(path)
+        series.record(folder / "frozen.json", dict(manifest=manifest, hashes=hashes))
+    return rows
+
+
+def test_freeze_is_required_and_score_direction_preserved(tmp_path, monkeypatch):
+    rows = fixtures(tmp_path)
+    calls = []
+
+    def grade(req):
+        assert (tmp_path / "global-freeze.json").is_file()
+        calls.append(req["task"]["task_id"])
+        return dict(status="GRADED", dev_score=len(calls), dev_cells=1, task_id=calls[-1])
+
+    monkeypatch.setattr(worker, "score_request", grade)
+    monkeypatch.setattr(series, "capacity", lambda *args: 16000)
+    monkeypatch.setattr(series, "_active_containers", lambda: [])
+    with pytest.raises(RuntimeError, match="incomplete"):
+        series.assess(tmp_path, rows[:-1], "plan")
+    assert not calls
+    series.assess(tmp_path, rows, "plan")
+    scores = json.loads((tmp_path / "comparison.json").read_text())
+    assert len(calls) == 24
+    assert scores["test-0"]["gain"] == 1
+    assert scores["test-1"]["gain"] == -1
+    (tmp_path / "comparison.json").unlink()
+    series.assess(tmp_path, rows, "plan")
+    assert len(calls) == 24
+    (tmp_path / "test-3/direct/frozen-candidate.py").write_bytes(b"changed")
+    with pytest.raises(RuntimeError, match="changed"):
+        series.freeze_all(tmp_path, rows, "plan")
+
+
+def test_unknown_score_cannot_be_replayed(tmp_path, monkeypatch):
+    calls = []
+    rows = fixtures(tmp_path)
+    monkeypatch.setattr(series, "capacity", lambda *args: 15000)
+
+    def interrupted(req):
+        calls.append(req)
+        raise TimeoutError()
+
+    monkeypatch.setattr(worker, "score_request", interrupted)
+    with pytest.raises(TimeoutError):
+        series.assess(tmp_path, rows, "plan")
+    with pytest.raises(FileExistsError):
+        series.assess(tmp_path, rows, "plan")
+    assert len(calls) == 1
+
+
+def test_bad_public_input_blocks_before_dispatch(tmp_path):
+    task = series.read(Path(series.__file__).with_name("task-catalogue.json"))["tasks"][0]
+    folder = tmp_path / task["task_id"]
+    folder.mkdir()
+    (folder / "task.toml").write_bytes(b"wrong")
+    with pytest.raises(RuntimeError, match="changed"):
+        series.inventory(task, tmp_path)
+    assert not (folder / "direct").exists()
+
+
+def test_extended_series_keeps_prior_cost_and_prevents_replay(tmp_path):
+    from benchmarks.autonomous_v01.daily_budget import (
+        CLASSIC_SERIES_LIMIT_SECONDS,
+        DailyBudgetLedger,
+    )
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    path = tmp_path / "ledger.sqlite3"
+    now = datetime(2026, 12, 27, 12, tzinfo=ZoneInfo("Asia/Yekaterinburg")).timestamp()
+    daily = DailyBudgetLedger(path, clock=lambda: now)
+    daily.charge("preparation", 100, category="preparation")
+    daily.close()
+    ledger = DailyBudgetLedger(path, clock=lambda: now, limit_seconds=CLASSIC_SERIES_LIMIT_SECONDS)
+    kwargs = dict(
+        profile_id=series.PROFILE, cleanup_reserve_seconds=180, scoring_reserve_seconds=600
+    )
+    for i in range(12):
+        assert ledger.reserve_pair(f"engine-{i}", **kwargs)["created"]
+        assert not ledger.reserve_pair(f"engine-{i}", **kwargs)["created"]
+    assert ledger.snapshot()["used_seconds"] == 100 + 12 * 1980
+    ledger.close()

@@ -19,6 +19,7 @@ DAILY_LIMIT_SECONDS = 5400
 OVERRIDE_LIMIT_SECONDS = 7200
 EVENING_LIMIT_SECONDS = 14100  # one additional pair in the authorized 26 Dec window
 EXTENDED_LIMIT_SECONDS = 18000
+CLASSIC_SERIES_LIMIT_SECONDS = 43200  # explicit extended classic Engine series only
 LOCAL_ZONE = ZoneInfo("Asia/Yekaterinburg")
 PAIR_ARM_SECONDS = 600
 DEFAULT_CLEANUP_RESERVE_SECONDS = 60
@@ -56,8 +57,8 @@ class DailyBudgetLedger:
 
     def __init__(self, path: Path, *, clock: Callable[[], float] = time.time,
                  limit_seconds: int = DAILY_LIMIT_SECONDS):
-        if type(limit_seconds) is not int or limit_seconds not in {DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS, EVENING_LIMIT_SECONDS, EXTENDED_LIMIT_SECONDS}:
-            raise ValueError("BL-043 daily limit must be 5400 seconds or the explicit 7200-second override")
+        if type(limit_seconds) is not int or limit_seconds not in {DAILY_LIMIT_SECONDS, OVERRIDE_LIMIT_SECONDS, EVENING_LIMIT_SECONDS, EXTENDED_LIMIT_SECONDS, CLASSIC_SERIES_LIMIT_SECONDS}:
+            raise ValueError("unsupported BL-043 daily limit; use the default, explicit 7200-second override, or an authorized series window")
         self.limit_seconds = limit_seconds
         self.path = Path(path)
         if self.path.is_symlink():

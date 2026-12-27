@@ -1353,7 +1353,8 @@ class CodexDirectBackend:
                  runtime_root: Path | None = None,
                  host_evaluator_scorer: Callable[[bytes, int], Mapping[str, Any]] | None = None,
                  host_evaluator_binding: Mapping[str, str] | None = None,
-                 workspace_root: Path | None = None):
+                 workspace_root: Path | None = None, final_as_is: bool = False):
+        self.final_as_is = final_as_is
         self.codex_binary = codex_binary
         self.model = model
         self.reasoning = reasoning
@@ -1504,6 +1505,13 @@ class CodexDirectBackend:
             + shlex.join(dev_command) + task_advisory
             + f"\nReasoning setting: {self.reasoning}."
         )
+        if self.final_as_is:
+            prompt = prompt.replace("so the harness can retain the last graded candidate",
+                                    "and leave the final file as-is for separate final scoring", 1)
+            if task["task_id"] != CARPS_TASK_ID:
+                prompt = prompt.replace("The eight-cloud evaluator can need 275 seconds and cannot "
+                                        "start when less time remains. ", "", 1)
+            prompt += f'\nPublic dev_score objective: {adapter["direction"]} {adapter["metric_field"]}.'
         log = arm_root / "codex-events.jsonl"
         stderr = arm_root / "codex-stderr.log"
         env = {k: v for k, v in os.environ.items() if k not in {"OPENAI_API_KEY", "AZURE_OPENAI_API_KEY"}}
@@ -1684,7 +1692,7 @@ class CodexDirectBackend:
             public_dev_evaluation_status = "NOT_EVALUATED"
         else:
             public_dev_evaluation_status = "EVALUATED"
-        if (host_evaluator_summary is not None
+        if (not self.final_as_is and host_evaluator_summary is not None
                 and host_evaluator_summary.get("status") == "CLEAN"
                 and host_evaluator_summary.get("budget_exhausted") is True
                 and isinstance(host_evaluator_summary.get("last_graded_candidate_path"), str)
