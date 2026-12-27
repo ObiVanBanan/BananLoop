@@ -622,8 +622,30 @@ def main():
     parent = Path(continuation["parent_series"])
     require(digest(parent / "plan.json") == continuation["parent_plan_sha256"], "parent plan changed")
     for history in continuation["historical_records"]:
-        evidence = parent / history["task_id"] / history["evidence_file"]
+        historic_task = parent / history["task_id"]
+        evidence = historic_task / history["evidence_file"]
         require(digest(evidence) == history["evidence_sha256"], "historical evidence changed")
+        if history["status"] == "FROZEN_PAIR_LEGACY_PLAN":
+            frozen = read(evidence)
+            require(
+                frozen["manifest"] == digest(historic_task / "manifest.json")
+                and frozen["hashes"]["direct"]
+                == digest(historic_task / "direct" / "frozen-candidate.py")
+                and frozen["hashes"]["engine"]
+                == digest(historic_task / "engine" / "frozen-candidate.py"),
+                "legacy frozen pair binding mismatch",
+            )
+        elif history["status"] == "DIRECT_INTERRUPTED_UNKNOWN_ENGINE_NOT_STARTED":
+            interrupted = read(evidence)["result"]
+            require(
+                interrupted["status"] == "INTERRUPTED_UNKNOWN"
+                and interrupted["host_evaluator"]["status"] == "UNKNOWN"
+                and not (historic_task / "engine" / "started.json").exists()
+                and not (historic_task / "engine" / "result.json").exists(),
+                "legacy unknown arm was not preserved",
+            )
+        else:
+            raise RuntimeError("unknown historical record status")
     with (resolve_daily_ledger_path().parent / "classic.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for row in config["rows"]:
