@@ -62,6 +62,71 @@ def _run_wrapper(proxy: HostEvaluatorProxy, repo: Path, command: list[str]):
                           timeout=5)
 
 
+def test_host_worker_preserves_public_dev_timeout_category():
+    from benchmarks.autonomous_v01.host_evaluator_worker import failure_code_for_exception
+    from benchmarks.autoresearchexam.public_devkit import PublicDevkitTimeoutError
+
+    error = PublicDevkitTimeoutError("timeout")
+    assert failure_code_for_exception(error) == "PUBLIC_DEV_EVALUATOR_TIMEOUT"
+
+
+@pytest.mark.parametrize(("task_id", "minimum"), [
+    ("cpu-llm-decode-throughput", 125),
+    ("cpu-decoder-graph-executor", 365),
+])
+@POSIX_QUEUE_ONLY
+def test_host_proxy_returns_budget_exhausted_before_short_cpu_panel_dispatch(
+        tmp_path, task_id, minimum):
+    repo, _candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)
+    task["task_id"] = task_id
+    runtime["dev_command"][runtime["dev_command"].index(TASK_ID)] = task_id
+    runtime["dev_command"][runtime["dev_command"].index(str(source.resolve()))] = str(source.resolve())
+    proxy = HostEvaluatorProxy(
+        task=task, repo=repo, arm_root=arm, runtime=runtime,
+        deadline=ArmDeadline.start(minimum),
+        score_callback=lambda *_args: pytest.fail("short panel must not dispatch"),
+    )
+    proxy.start()
+    response = _run_wrapper(proxy, repo, runtime["dev_command"])
+    summary = proxy.close()
+    assert response.returncode == 0
+    assert json.loads(response.stdout)["status"] == "BUDGET_EXHAUSTED"
+    assert summary["status"] == "CLEAN"
+    assert summary["budget_exhausted"] is True
+    assert summary["failure_count"] == 0
+
+
+@POSIX_QUEUE_ONLY
+def test_host_proxy_classifies_clean_cpu_evaluator_timeout_as_budget_exhausted(tmp_path):
+    repo, _candidate, _source, runtime, task, arm = _pinned_inputs(tmp_path)
+    task["task_id"] = "cpu-llm-decode-throughput"
+    runtime["dev_command"][runtime["dev_command"].index(TASK_ID)] = task["task_id"]
+    error_record = {
+        "schema": "bananloop-autonomous-v01-host-public-dev-worker-error-v1",
+        "status": "ERROR", "error_class": "PublicDevkitTimeoutError",
+        "failure_code": "PUBLIC_DEV_EVALUATOR_TIMEOUT", "cleanup_status": "CLEAN",
+    }
+    command = [sys.executable, "-c",
+               "import json,sys; print(json.dumps(json.loads(sys.argv[1]))); sys.exit(2)",
+               json.dumps(error_record)]
+    proxy = HostEvaluatorProxy(
+        task=task, repo=repo, arm_root=arm, runtime=runtime,
+        deadline=ArmDeadline.start(180), scorer_command=command,
+        binding=TEST_BINDING, arm_id=f"{task['task_id']}--codex_direct",
+    )
+    proxy.start()
+    response = _run_wrapper(proxy, repo, runtime["dev_command"])
+    summary = proxy.close()
+    assert response.returncode == 0
+    assert json.loads(response.stdout)["status"] == "BUDGET_EXHAUSTED"
+    assert summary["status"] == "CLEAN"
+    assert summary["failure_count"] == 0
+    assert summary["budget_exhausted"] is True
+    record = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
+    assert record["status"] == "BUDGET_EXHAUSTED"
+    assert record["worker_cleanup_status"] == "CLEAN"
+
+
 def test_carps_backend_rejects_dec26_absolute_python_before_model(tmp_path):
     repo = tmp_path / "candidate"
     candidate_path = "benchmarks/autoresearchexam/solutions/carps/select_subset.py"

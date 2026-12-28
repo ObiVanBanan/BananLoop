@@ -33,6 +33,12 @@ MAX_RESPONSE_BYTES = 16 * 1024
 FATAL_RESPONSE_NAME = "_proxy-failed.json"
 HOST_EVALUATOR_CLEANUP_GRACE_SECONDS = 60
 HOST_EVALUATOR_STARTUP_MARGIN_SECONDS = 5
+PUBLIC_DEV_MIN_PANEL_SECONDS = {
+    # Two pilot draws, each with a 60 second candidate execution floor.
+    "cpu-llm-decode-throughput": 2 * 60 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
+    # Three fixed public seeds, each with one 120 second child-call window.
+    "cpu-decoder-graph-executor": 3 * 120 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
+}
 _REQUEST_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
@@ -457,6 +463,8 @@ class HostEvaluatorProxy:
             if self.task["task_id"] == "carps-star-discrepancy-subset-select":
                 from benchmarks.autoresearchexam.public_carps_dev import MIN_PANEL_TIMEOUT_SECONDS
                 required_panel = MIN_PANEL_TIMEOUT_SECONDS + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS
+            required_panel = max(required_panel, PUBLIC_DEV_MIN_PANEL_SECONDS.get(
+                self.task["task_id"], 0))
             if self._budget_exhausted or timeout < required_panel:
                 self._last_candidate_sha = candidate_sha
                 self._budget_exhausted = True
@@ -479,8 +487,7 @@ class HostEvaluatorProxy:
                 if self._uses_trusted_worker:
                     remaining_after_binding = math.floor(self.deadline.remaining())
                     timeout = min(timeout, remaining_after_binding - HOST_EVALUATOR_CLEANUP_GRACE_SECONDS)
-                    if (self.task["task_id"] == "carps-star-discrepancy-subset-select"
-                            and timeout < required_panel):
+                    if required_panel and timeout < required_panel:
                         self._budget_exhausted = True
                         self._last_candidate_sha = candidate_sha
                         self._budget_exhaustion_receipt_sha256 = self._append_receipt({
@@ -544,14 +551,24 @@ class HostEvaluatorProxy:
                     "dev_score": response["dev_score"], "dev_cells": response["dev_cells"],
                     "status": "GRADED", "completed_at_epoch": time.time()})
         except BaseException as exc:
-            self._failure_count += 1
+            clean_evaluator_timeout = (
+                self._worker_error_class == "PublicDevkitTimeoutError"
+                and self._worker_failure_code == "PUBLIC_DEV_EVALUATOR_TIMEOUT"
+                and self._worker_cleanup_status == "CLEAN"
+            )
+            if clean_evaluator_timeout:
+                self._budget_exhausted = True
+                self._error = None
+            else:
+                self._failure_count += 1
             candidate_digest = locals().get("candidate_sha")
             if isinstance(candidate_digest, str) and re.fullmatch(r"[0-9a-f]{64}", candidate_digest):
                 self._last_candidate_sha = candidate_digest
             response = {"status": "ERROR", "error": "PINNED_PUBLIC_DEV_EVALUATION_FAILED"}
-            self._append_receipt({"schema": PROXY_SCHEMA, "request_id": job_id,
+            receipt = {"schema": PROXY_SCHEMA, "request_id": job_id,
                                   "arm_id": self.arm_id, "task_id": self.task["task_id"],
-                                  **self.binding, "status": "ERROR",
+                                  **self.binding,
+                                  "status": "BUDGET_EXHAUSTED" if clean_evaluator_timeout else "ERROR",
                                   "request_sha256": hashlib.sha256(raw).hexdigest()
                                   if "raw" in locals() else None,
                                   "candidate_sha256": candidate_digest,
@@ -560,9 +577,14 @@ class HostEvaluatorProxy:
                                   "worker_error_class": self._worker_error_class,
                                   "worker_failure_code": self._worker_failure_code,
                                   "worker_cleanup_status": self._worker_cleanup_status,
-                                  "completed_at_epoch": time.time()})
+                                  "completed_at_epoch": time.time()}
+            receipt_sha = self._append_receipt(receipt)
+            if clean_evaluator_timeout:
+                self._budget_exhaustion_receipt_sha256 = receipt_sha
+                response = {"status": "BUDGET_EXHAUSTED", "task_id": self.task["task_id"],
+                            "reason": "PUBLIC_DEV_EVALUATOR_TIMEOUT_CLEANUP_VERIFIED"}
             code = self._verified_candidate_timeout_code()
-            if code is not None:
+            if code is not None and not clean_evaluator_timeout:
                 response = {"status": "ERROR", "error": code}
         finally:
             try:

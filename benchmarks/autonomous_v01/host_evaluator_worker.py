@@ -106,6 +106,17 @@ def score_request(request: Any) -> dict[str, Any]:
         raise
 
 
+def failure_code_for_exception(exc: BaseException) -> str | None:
+    """Return only an explicit bounded code or a recognized safe category."""
+    code = getattr(exc, "failure_code", None)
+    if isinstance(code, str) and re.fullmatch(r"PUBLIC_DEV_[A-Z0-9_]{1,72}", code):
+        return code
+    safe_categories = {
+        "public_dev_timeout": "PUBLIC_DEV_EVALUATOR_TIMEOUT",
+    }
+    return safe_categories.get(getattr(exc, "safe_category", None))
+
+
 def main() -> int:
     try:
         raw = sys.stdin.buffer.read(MAX_CANDIDATE_BYTES * 2 + 1024 * 1024)
@@ -121,9 +132,8 @@ def main() -> int:
         error = {"schema": WORKER_ERROR_SCHEMA, "status": "ERROR",
                  "error_class": type(exc).__name__,
                  "cleanup_status": getattr(exc, _CLEANUP_STATUS_ATTR, "NOT_REQUIRED")}
-        failure_code = getattr(exc, "failure_code", None)
-        if (isinstance(failure_code, str)
-                and re.fullmatch(r"PUBLIC_DEV_[A-Z0-9_]{1,72}", failure_code)):
+        failure_code = failure_code_for_exception(exc)
+        if failure_code is not None:
             error["failure_code"] = failure_code
         sys.stdout.write(json.dumps(error, sort_keys=True, separators=(",", ":")) + "\n")
         return 2
