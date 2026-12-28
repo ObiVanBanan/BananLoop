@@ -403,6 +403,51 @@ def test_run_engine_exports_champion_after_clean_needs_input_pause(tmp_path, mon
     assert result["campaign"]["status"] == "PAUSED_NEEDS_INPUT"
 
 
+def test_validate_prior_engine_failure_preserves_terminal_evidence(tmp_path):
+    import hashlib
+
+    root = tmp_path / "series"
+    folder = root / "task--attempt-1"
+    (folder / "direct").mkdir(parents=True)
+    (folder / "engine").mkdir()
+    (folder / "direct/result.json").write_text(json.dumps({"result": {"status": "COMPLETED"}}))
+    (folder / "engine/result.json").write_text(json.dumps({"campaign": {"status": "PAUSED_INFRA"}}))
+    failure = {"status": "ENGINE_RUN_FAILED_UNRESOLVED", "retry": "PROHIBITED"}
+    (folder / "engine/failure.json").write_text(json.dumps(failure))
+    (folder / "manifest.json").write_text(json.dumps({"attempt": "task--attempt-1"}))
+    direct_sha = series.digest(folder / "direct/result.json")
+    failure_sha = series.digest(folder / "engine/failure.json")
+    manifest_sha = series.digest(folder / "manifest.json")
+    (folder / "incomplete.json").write_text(json.dumps({
+        "status": "INCOMPLETE_PAIR", "reason": "ENGINE_RUN_FAILED_UNRESOLVED",
+        "direct_result_sha256": direct_sha, "engine_failure_sha256": failure_sha,
+        "manifest": manifest_sha,
+    }))
+    evidence = []
+    for path in [
+        "direct/result.json", "engine/result.json", "engine/failure.json",
+        "manifest.json", "incomplete.json",
+    ]:
+        item = folder / path
+        evidence.append({
+            "path": f"task--attempt-1/{path}",
+            "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),
+        })
+    prior = [{
+        "attempt_id": "task--attempt-1", "task_id": "task",
+        "status": "ENGINE_RUN_FAILED_UNRESOLVED", "folder": str(folder),
+        "series_root": str(root), "evidence": evidence,
+    }]
+
+    series.validate_prior_attempts(prior)
+
+    (folder / "engine/failure.json").write_text(json.dumps({
+        "status": "ENGINE_RUN_FAILED_UNRESOLVED", "retry": "ALLOWED",
+    }))
+    with pytest.raises(RuntimeError, match="prior attempt evidence changed"):
+        series.validate_prior_attempts(prior)
+
+
 def test_timed_out_direct_artifact_is_kept_but_engine_timeout_blocks_pair_freeze(
     tmp_path, monkeypatch
 ):

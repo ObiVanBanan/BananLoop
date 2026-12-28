@@ -170,6 +170,26 @@ def validate_prior_attempts(prior_attempts):
                 and incomplete.get("manifest") == digest(folder / "manifest.json"),
                 "incomplete Direct evaluator evidence changed",
             )
+        elif item["status"] == "ENGINE_RUN_FAILED_UNRESOLVED":
+            folder = Path(item["folder"])
+            direct_path = folder / "direct/result.json"
+            failure_path = folder / "engine/failure.json"
+            incomplete_path = folder / "incomplete.json"
+            direct = read(direct_path)["result"]
+            failure = read(failure_path)
+            incomplete = read(incomplete_path)
+            require(
+                direct.get("status") == "COMPLETED"
+                and failure.get("status") == item["status"]
+                and failure.get("retry") == "PROHIBITED"
+                and incomplete.get("status") == "INCOMPLETE_PAIR"
+                and incomplete.get("reason") == item["status"]
+                and incomplete.get("direct_result_sha256") == digest(direct_path)
+                and incomplete.get("engine_failure_sha256") == digest(failure_path)
+                and incomplete.get("manifest") == digest(folder / "manifest.json")
+                and not (folder / "frozen.json").exists(),
+                "unresolved Engine failure evidence changed",
+            )
         else:
             raise RuntimeError("unknown prior attempt status")
 
