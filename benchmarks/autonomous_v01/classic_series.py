@@ -181,8 +181,7 @@ def validate_prior_attempts(prior_attempts):
             require(
                 direct.get("status") == "TIMED_OUT"
                 and direct.get("usage_unknown") is True
-                and direct.get("usage", {}).get("input_tokens") is None
-                and direct.get("usage", {}).get("output_tokens") is None
+                and direct.get("usage") is None
                 and pair_summary.get("pair_eligibility", "").startswith(
                     "DO_NOT_COUNT_AS_SUCCESSFUL_USAGE_COMPARISON"
                 )

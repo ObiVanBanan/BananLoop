@@ -132,7 +132,7 @@ def test_prior_direct_timeout_with_unknown_usage_is_preserved_and_excluded(tmp_p
     series.record(folder / "direct/result.json", {"result": {
         "status": "TIMED_OUT",
         "usage_unknown": True,
-        "usage": {"input_tokens": None, "output_tokens": None},
+        "usage": None,
     }})
     series.record(folder / "pair-summary.json", {
         "pair_eligibility": "DO_NOT_COUNT_AS_SUCCESSFUL_USAGE_COMPARISON: Direct timed out",
