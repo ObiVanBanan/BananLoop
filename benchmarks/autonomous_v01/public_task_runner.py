@@ -34,6 +34,24 @@ FINAL_OUTPUTS = {
 class PublicTaskRunnerError(RuntimeError):
     """Pinned public task DEV did not produce a valid aggregate."""
 
+    def __init__(self, message: str, *, failure_code: str | None = None,
+                 diagnostic: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.failure_code = failure_code
+        self.diagnostic = diagnostic
+
+
+def _bounded_output_diagnostic(stdout: str, stderr: str) -> dict[str, Any]:
+    """Keep only bounded hashes and lengths; container output may contain data."""
+    limit = 64 * 1024
+    result: dict[str, Any] = {}
+    for label, value in (("stdout", stdout), ("stderr", stderr)):
+        raw = value.encode("utf-8", errors="replace")
+        result[f"{label}_bytes"] = len(raw)
+        result[f"{label}_sha256_prefix_64k"] = hashlib.sha256(raw[:limit]).hexdigest()
+        result[f"{label}_truncated"] = len(raw) > limit
+    return result
+
 
 def run_public_task_dev(task_id: str, candidate: bytes, *, image: str,
                         expected_image_id: str, timeout_seconds: int,
@@ -79,15 +97,24 @@ def run_public_task_dev(task_id: str, candidate: bytes, *, image: str,
         try:
             proc = subprocess.run(command, capture_output=True, text=True,
                                   timeout=max(1, remaining), check=False)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
             try:
                 subprocess.run([docker_binary, "kill", container], capture_output=True,
                                timeout=10, check=False)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-            raise PublicTaskRunnerError("public DEV scorer exceeded its task-specific time budget") from None
+            stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            raise PublicTaskRunnerError(
+                "public DEV scorer exceeded its task-specific time budget",
+                failure_code="PUBLIC_DEV_SCORER_CONTAINER_TIMEOUT",
+                diagnostic=_bounded_output_diagnostic(stdout, stderr),
+            ) from None
         if proc.returncode != 0:
-            raise PublicTaskRunnerError("public DEV container failed")
+            raise PublicTaskRunnerError(
+                "public DEV container failed", failure_code="PUBLIC_DEV_SCORER_CONTAINER_EXIT_NONZERO",
+                diagnostic=_bounded_output_diagnostic(proc.stdout, proc.stderr),
+            )
         lines = [line for line in proc.stdout.splitlines() if line.strip()]
         if len(lines) != 1:
             raise PublicTaskRunnerError("public DEV scorer did not return one aggregate JSON object")

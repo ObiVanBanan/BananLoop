@@ -117,6 +117,22 @@ def failure_code_for_exception(exc: BaseException) -> str | None:
     return safe_categories.get(getattr(exc, "safe_category", None))
 
 
+def _is_safe_diagnostic(value: Any) -> bool:
+    keys = {
+        "stdout_bytes", "stdout_sha256_prefix_64k", "stdout_truncated",
+        "stderr_bytes", "stderr_sha256_prefix_64k", "stderr_truncated",
+    }
+    if set(value) != keys:
+        return False
+    return all(
+        type(value[f"{stream}_bytes"]) is int and 0 <= value[f"{stream}_bytes"] <= 2**31
+        and isinstance(value[f"{stream}_sha256_prefix_64k"], str)
+        and re.fullmatch(r"[0-9a-f]{64}", value[f"{stream}_sha256_prefix_64k"])
+        and type(value[f"{stream}_truncated"]) is bool
+        for stream in ("stdout", "stderr")
+    )
+
+
 def main() -> int:
     try:
         raw = sys.stdin.buffer.read(MAX_CANDIDATE_BYTES * 2 + 1024 * 1024)
@@ -135,6 +151,9 @@ def main() -> int:
         failure_code = failure_code_for_exception(exc)
         if failure_code is not None:
             error["failure_code"] = failure_code
+        diagnostic = getattr(exc, "diagnostic", None)
+        if isinstance(diagnostic, dict) and _is_safe_diagnostic(diagnostic):
+            error["diagnostic"] = diagnostic
         sys.stdout.write(json.dumps(error, sort_keys=True, separators=(",", ":")) + "\n")
         return 2
 

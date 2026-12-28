@@ -154,6 +154,7 @@ class HostEvaluatorProxy:
         self._error: str | None = None
         self._worker_error_class: str | None = None
         self._worker_failure_code: str | None = None
+        self._worker_diagnostic: dict[str, Any] | None = None
         self._worker_cleanup_status: str | None = None
         self._lock = threading.Lock()
         self._evaluation_count = 0
@@ -577,6 +578,8 @@ class HostEvaluatorProxy:
                                   "worker_error_class": self._worker_error_class,
                                   "worker_failure_code": self._worker_failure_code,
                                   "worker_cleanup_status": self._worker_cleanup_status,
+                                  **({"worker_diagnostic": self._worker_diagnostic}
+                                     if self._worker_diagnostic is not None else {}),
                                   "completed_at_epoch": time.time()}
             receipt_sha = self._append_receipt(receipt)
             if clean_evaluator_timeout:
@@ -655,6 +658,14 @@ class HostEvaluatorProxy:
                 self._worker_error_class = result["error_class"]
                 self._worker_failure_code = result.get("failure_code")
                 self._worker_cleanup_status = result["cleanup_status"]
+                diagnostic = result.get("diagnostic")
+                if diagnostic is not None:
+                    from .host_evaluator_worker import _is_safe_diagnostic
+
+                    if not isinstance(diagnostic, dict) or not _is_safe_diagnostic(diagnostic):
+                        self._error = "HOST_EVALUATOR_WORKER_FAILED_UNVERIFIABLE"
+                        raise RuntimeError("pinned host evaluator returned unsafe diagnostics")
+                    self._worker_diagnostic = diagnostic
                 self._error = ("HOST_EVALUATOR_WORKER_FAILED_CLEANUP_UNKNOWN"
                                if result["cleanup_status"] == "UNKNOWN"
                                else "HOST_EVALUATOR_WORKER_FAILED")

@@ -80,3 +80,53 @@ def test_final_public_scorer_rejects_symlinked_output(tmp_path, monkeypatch):
             image="local-task:1.1.0", expected_image_id=IMAGE_ID,
             timeout_seconds=30, docker_binary=_fake_docker(monkeypatch),
         )
+
+
+def test_public_dev_nonzero_container_exit_is_typed_and_only_output_digest_is_kept(monkeypatch):
+    commands = []
+
+    def fake_run(command, **_kwargs):
+        commands.append(command)
+        if command[1:3] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, stdout=IMAGE_ID + "\n", stderr="")
+        return subprocess.CompletedProcess(command, 1, stdout="candidate secret", stderr="trace secret")
+
+    monkeypatch.setattr(public_task_runner.subprocess, "run", fake_run)
+    with pytest.raises(PublicTaskRunnerError) as caught:
+        public_task_runner.run_public_task_dev(
+            "act-tensor-sparse-panel-imputation-r2", b"def impute(p, s): return p\n",
+            image="local-task:1.1.0", expected_image_id=IMAGE_ID,
+            timeout_seconds=30, docker_binary="docker-fake",
+        )
+    assert caught.value.failure_code == "PUBLIC_DEV_SCORER_CONTAINER_EXIT_NONZERO"
+    assert "secret" not in str(caught.value)
+    assert caught.value.diagnostic["stdout_bytes"] == len("candidate secret")
+    assert caught.value.diagnostic["stderr_bytes"] == len("trace secret")
+    assert "secret" not in repr(caught.value.diagnostic)
+    assert "--rm" in commands[1]
+
+
+def test_public_dev_timeout_kills_ephemeral_container_and_keeps_only_digest(monkeypatch):
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        if command[1:3] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(command, 0, stdout=IMAGE_ID + "\n", stderr="")
+        if command[1] == "run":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], output=b"candidate secret",
+                                            stderr=b"trace secret")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(public_task_runner.subprocess, "run", fake_run)
+    with pytest.raises(PublicTaskRunnerError) as caught:
+        public_task_runner.run_public_task_dev(
+            "act-tensor-sparse-panel-imputation-r2", b"def impute(p, s): return p\n",
+            image="local-task:1.1.0", expected_image_id=IMAGE_ID,
+            timeout_seconds=30, docker_binary="docker-fake",
+        )
+    assert caught.value.failure_code == "PUBLIC_DEV_SCORER_CONTAINER_TIMEOUT"
+    assert "secret" not in repr(caught.value.diagnostic)
+    assert commands[-1][1] == "kill"
+    assert commands[-1][-1] == commands[1][commands[1].index("--name") + 1]
+    assert "--rm" in commands[1]
