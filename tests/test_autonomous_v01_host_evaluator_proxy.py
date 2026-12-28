@@ -669,7 +669,12 @@ def test_host_public_worker_reports_failure_class_and_cleanup_status(tmp_path, m
     from benchmarks.autoresearchexam import public_dev_cli
 
     _repo, candidate, source, _runtime, task, _arm = _pinned_inputs(tmp_path)
-    monkeypatch.setattr(public_dev_cli, "score", lambda **_kwargs: (_ for _ in ()).throw(RuntimeError()))
+    def fail_with_structured_code(**_kwargs):
+        error = RuntimeError("private detail is not forwarded")
+        error.failure_code = "PUBLIC_DEV_CPUDECODER_CONTAINER_TIMEOUT"
+        raise error
+
+    monkeypatch.setattr(public_dev_cli, "score", fail_with_structured_code)
     request = {"schema": "bananloop-autonomous-v01-host-public-dev-worker-v1",
                "task": task, "source_task_root": str(source),
                "candidate_base64": base64.b64encode(candidate.read_bytes()).decode("ascii"),
@@ -677,6 +682,7 @@ def test_host_public_worker_reports_failure_class_and_cleanup_status(tmp_path, m
     with pytest.raises(RuntimeError) as caught:
         host_evaluator_worker.score_request(request)
     assert getattr(caught.value, "_are_host_worker_cleanup_status") == "CLEAN"
+    assert caught.value.failure_code == "PUBLIC_DEV_CPUDECODER_CONTAINER_TIMEOUT"
 
 
 def test_host_public_worker_reports_unknown_when_private_scratch_cleanup_fails(

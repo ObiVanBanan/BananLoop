@@ -84,6 +84,45 @@ def test_unknown_direct_is_recorded_without_replaying_or_starting_engine(tmp_pat
     assert not (folder / "engine").exists()
 
 
+def test_prior_evaluator_unknown_is_bound_and_cannot_restart_engine(tmp_path):
+    folder = tmp_path / "cpu-decoder--attempt-2"
+    folder.mkdir()
+    manifest = series.record(folder / "manifest.json", {"attempt_id": "cpu-decoder--attempt-2"})
+    direct_path = folder / "direct" / "result.json"
+    direct_path.parent.mkdir()
+    series.record(direct_path, {"result": {
+        "status": "INTERRUPTED_UNKNOWN",
+        "host_evaluator": {"status": "UNKNOWN", "worker_cleanup_status": "CLEAN"},
+    }})
+    incomplete = series.record(folder / "incomplete.json", {
+        "status": "INCOMPLETE_PAIR",
+        "reason": "DIRECT_INTERRUPTED_UNKNOWN",
+        "direct_result_sha256": series.digest(direct_path),
+        "manifest": manifest,
+    })
+    assert incomplete == series.digest(folder / "incomplete.json")
+    refs = [
+        "cpu-decoder--attempt-2/direct/result.json",
+        "cpu-decoder--attempt-2/incomplete.json",
+        "cpu-decoder--attempt-2/manifest.json",
+    ]
+    item = {
+        "attempt_id": "cpu-decoder--attempt-2",
+        "task_id": "cpu-decoder-graph-executor",
+        "folder": str(folder),
+        "series_root": str(tmp_path),
+        "status": "INCOMPLETE_DIRECT_EVALUATOR_UNKNOWN",
+        "evidence": [
+            {"path": rel, "sha256": series.digest(tmp_path / rel)} for rel in refs
+        ],
+    }
+    series.validate_prior_attempts([item])
+    (folder / "engine").mkdir()
+    (folder / "engine" / "started.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="incomplete Direct evaluator evidence changed"):
+        series.validate_prior_attempts([item])
+
+
 def test_unknown_score_cannot_be_replayed(tmp_path, monkeypatch):
     calls = []
     rows = fixtures(tmp_path)

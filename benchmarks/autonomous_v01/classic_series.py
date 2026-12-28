@@ -153,6 +153,23 @@ def validate_prior_attempts(prior_attempts):
                 and not (folder / "engine/result.json").exists(),
                 "Engine timeout evidence changed",
             )
+        elif item["status"] == "INCOMPLETE_DIRECT_EVALUATOR_UNKNOWN":
+            folder = Path(item["folder"])
+            direct_path = folder / "direct/result.json"
+            incomplete_path = folder / "incomplete.json"
+            direct = read(direct_path)["result"]
+            incomplete = read(incomplete_path)
+            require(
+                direct.get("status") == "INTERRUPTED_UNKNOWN"
+                and direct.get("host_evaluator", {}).get("status") == "UNKNOWN"
+                and not (folder / "engine/started.json").exists()
+                and not (folder / "engine/result.json").exists()
+                and incomplete.get("status") == "INCOMPLETE_PAIR"
+                and incomplete.get("reason") == "DIRECT_INTERRUPTED_UNKNOWN"
+                and incomplete.get("direct_result_sha256") == digest(direct_path)
+                and incomplete.get("manifest") == digest(folder / "manifest.json"),
+                "incomplete Direct evaluator evidence changed",
+            )
         else:
             raise RuntimeError("unknown prior attempt status")
 

@@ -17,7 +17,14 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .public_devkit import _run_bounded_container
+from .public_devkit import (
+    PublicDevkitCleanupError,
+    PublicDevkitDispatchExpired,
+    PublicDevkitError,
+    PublicDevkitNonzeroExitError,
+    PublicDevkitTimeoutError,
+    _run_bounded_container,
+)
 
 TASK_ID = "cpu-decoder-graph-executor"
 TASK_VERSION = "1.1.0"
@@ -56,6 +63,10 @@ _PUBLIC_FILES = {
 class PublicCPUDecoderError(RuntimeError):
     """The public CPU-decoder inputs or DEV result failed validation."""
 
+    def __init__(self, message: str, *, failure_code: str = "PUBLIC_DEV_CPUDECODER_FAILURE"):
+        super().__init__(message)
+        self.failure_code = failure_code
+
 
 def _sha(path: Path) -> str:
     h = hashlib.sha256()
@@ -68,14 +79,23 @@ def _sha(path: Path) -> str:
 def verify_public_inputs(task_root: Path) -> dict[str, Any]:
     root = task_root.expanduser()
     if root.is_symlink() or not root.is_dir() or root.name != TASK_ID:
-        raise PublicCPUDecoderError("public CPU-decoder task root is missing or unsafe")
+        raise PublicCPUDecoderError(
+            "public CPU-decoder task root is missing or unsafe",
+            failure_code="PUBLIC_DEV_CPUDECODER_TASK_PIN_INVALID",
+        )
     root = root.resolve()
     for rel, expected in _PUBLIC_FILES.values():
         path = root / rel
         if path.is_symlink() or not path.is_file() or _sha(path) != expected:
-            raise PublicCPUDecoderError("public CPU-decoder source differs from its frozen digest")
+            raise PublicCPUDecoderError(
+                "public CPU-decoder source differs from its frozen digest",
+                failure_code="PUBLIC_DEV_CPUDECODER_TASK_PIN_INVALID",
+            )
     if (root / "environment/.dockerignore").read_text(encoding="utf-8").strip() != "are-grader-ctx":
-        raise PublicCPUDecoderError("public Docker context does not exclude the verifier directory")
+        raise PublicCPUDecoderError(
+            "public Docker context does not exclude the verifier directory",
+            failure_code="PUBLIC_DEV_CPUDECODER_TASK_PIN_INVALID",
+        )
     try:
         import tomllib
         task = tomllib.loads((root / "task.toml").read_text(encoding="utf-8"))
@@ -85,14 +105,20 @@ def verify_public_inputs(task_root: Path) -> dict[str, Any]:
         selection = json.loads(selection_path.read_text(encoding="utf-8"))
         matches = [item for item in selection["tasks"] if item.get("task_id") == TASK_ID]
     except (OSError, ValueError, KeyError, TypeError):
-        raise PublicCPUDecoderError("public task manifest or selected task pin is malformed") from None
+        raise PublicCPUDecoderError(
+            "public task manifest or selected task pin is malformed",
+            failure_code="PUBLIC_DEV_CPUDECODER_TASK_PIN_INVALID",
+        ) from None
     if (task.get("task", {}).get("version") != TASK_VERSION or len(matches) != 1
             or matches[0].get("version") != TASK_VERSION
             or matches[0].get("task_sha256") != TASK_SHA256
             or matches[0].get("instruction_sha256") != INSTRUCTION_SHA256
             or matches[0].get("resources", {}).get("cpus") != 8
             or matches[0].get("resources", {}).get("memory_mb") != 14336):
-        raise PublicCPUDecoderError("public task identity or frozen resource envelope changed")
+        raise PublicCPUDecoderError(
+            "public task identity or frozen resource envelope changed",
+            failure_code="PUBLIC_DEV_CPUDECODER_TASK_PIN_INVALID",
+        )
     return {"task_sha256": TASK_SHA256, "instruction_sha256": INSTRUCTION_SHA256,
             "public_files": len(_PUBLIC_FILES), "public_seeds": list(PUBLIC_SEEDS)}
 
@@ -102,20 +128,35 @@ def evaluate_candidate(candidate: bytes, *, image: str = DEFAULT_IMAGE,
                        timeout_seconds: int = 600,
                        docker_binary: str = "docker") -> dict[str, Any]:
     if not isinstance(candidate, bytes) or not candidate or len(candidate) > MAX_CANDIDATE_BYTES:
-        raise PublicCPUDecoderError("candidate is empty or exceeds the source size limit")
+        raise PublicCPUDecoderError(
+            "candidate is empty or exceeds the source size limit",
+            failure_code="PUBLIC_DEV_CPUDECODER_CANDIDATE_INVALID",
+        )
     if (not isinstance(image, str) or not image or image.startswith("-")
             or any(ch.isspace() for ch in image) or not _IMAGE_ID.fullmatch(expected_image_id)):
-        raise PublicCPUDecoderError("public CPU-decoder image pin is malformed")
+        raise PublicCPUDecoderError(
+            "public CPU-decoder image pin is malformed",
+            failure_code="PUBLIC_DEV_CPUDECODER_IMAGE_PIN_INVALID",
+        )
     if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 3600:
-        raise PublicCPUDecoderError("public CPU-decoder timeout must be between 1 and 3600 seconds")
+        raise PublicCPUDecoderError(
+            "public CPU-decoder timeout must be between 1 and 3600 seconds",
+            failure_code="PUBLIC_DEV_CPUDECODER_TIMEOUT_INVALID",
+        )
     started = time.monotonic()
     try:
         inspected = subprocess.run([docker_binary, "image", "inspect", "--format", "{{.Id}}", image],
                                    capture_output=True, text=True, timeout=min(20, timeout_seconds), check=False)
     except (OSError, subprocess.TimeoutExpired):
-        raise PublicCPUDecoderError("could not inspect pinned CPU-decoder image") from None
+        raise PublicCPUDecoderError(
+            "could not inspect pinned CPU-decoder image",
+            failure_code="PUBLIC_DEV_CPUDECODER_IMAGE_INSPECT_FAILED",
+        ) from None
     if inspected.returncode or inspected.stdout.strip() != expected_image_id:
-        raise PublicCPUDecoderError("public CPU-decoder image ID differs from the frozen pin")
+        raise PublicCPUDecoderError(
+            "public CPU-decoder image ID differs from the frozen pin",
+            failure_code="PUBLIC_DEV_CPUDECODER_IMAGE_PIN_MISMATCH",
+        )
     with tempfile.TemporaryDirectory(prefix="bananloop-cpudecoder-") as tmp_name:
         temp = Path(tmp_name)
         temp.chmod(0o755)
@@ -140,12 +181,32 @@ def evaluate_candidate(candidate: bytes, *, image: str = DEFAULT_IMAGE,
             stdout = _run_bounded_container(argv, docker_binary=docker_binary,
                                             container_name=cname, timeout_seconds=max(1, remaining))
         except Exception as exc:
-            raise PublicCPUDecoderError("public CPU-decoder DEV evaluation failed") from exc
+            if isinstance(exc, PublicDevkitTimeoutError):
+                failure_code = "PUBLIC_DEV_CPUDECODER_CONTAINER_TIMEOUT"
+            elif isinstance(exc, PublicDevkitCleanupError):
+                failure_code = "PUBLIC_DEV_CPUDECODER_CONTAINER_CLEANUP_UNKNOWN"
+            elif isinstance(exc, PublicDevkitDispatchExpired):
+                failure_code = "PUBLIC_DEV_CPUDECODER_DISPATCH_EXPIRED"
+            elif isinstance(exc, PublicDevkitNonzeroExitError):
+                failure_code = "PUBLIC_DEV_CPUDECODER_CONTAINER_NONZERO_EXIT"
+            elif isinstance(exc, PublicDevkitError):
+                failure_code = "PUBLIC_DEV_CPUDECODER_EVALUATOR_FAILURE"
+            else:
+                failure_code = "PUBLIC_DEV_CPUDECODER_EVALUATOR_EXCEPTION"
+            raise PublicCPUDecoderError(
+                "public CPU-decoder DEV evaluation failed", failure_code=failure_code
+            ) from exc
         if stdout is None:
-            raise PublicCPUDecoderError("public CPU-decoder container returned an error")
+            raise PublicCPUDecoderError(
+                "public CPU-decoder container returned an error",
+                failure_code="PUBLIC_DEV_CPUDECODER_CONTAINER_ERROR",
+            )
         lines = [line[len(_RESULT_PREFIX):] for line in stdout.splitlines() if line.startswith(_RESULT_PREFIX)]
         if len(lines) != 1:
-            raise PublicCPUDecoderError("public benchmark returned no unique aggregate")
+            raise PublicCPUDecoderError(
+                "public benchmark returned no unique aggregate",
+                failure_code="PUBLIC_DEV_CPUDECODER_AGGREGATE_MISSING",
+            )
         try:
             result = json.loads(lines[0])
             metric = result["metric"]
@@ -161,7 +222,10 @@ def evaluate_candidate(candidate: bytes, *, image: str = DEFAULT_IMAGE,
             if any(not item["equivalent"] for item in instances):
                 raise ValueError
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
-            raise PublicCPUDecoderError("public benchmark result is malformed or not equivalent") from None
+            raise PublicCPUDecoderError(
+                "public benchmark result is malformed or not equivalent",
+                failure_code="PUBLIC_DEV_CPUDECODER_AGGREGATE_INVALID",
+            ) from None
         return {"status": "GRADED", "metric": float(metric), "cell_count": len(instances),
                 "seeds": list(PUBLIC_SEEDS), "elapsed_seconds": round(time.monotonic() - started, 3),
                 "candidate_sha256": hashlib.sha256(candidate).hexdigest(),

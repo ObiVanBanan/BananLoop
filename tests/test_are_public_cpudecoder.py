@@ -61,6 +61,22 @@ def test_cpu_decoder_public_evaluator_rejects_non_equivalent_instance(monkeypatc
         dev.evaluate_candidate(b"candidate")
 
 
+def test_cpu_decoder_public_evaluator_preserves_bounded_container_failure_code(monkeypatch):
+    monkeypatch.setattr(
+        dev.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout=dev.DEFAULT_IMAGE_ID, stderr=""),
+    )
+
+    def timeout(*_args, **_kwargs):
+        raise dev.PublicDevkitTimeoutError()
+
+    monkeypatch.setattr(dev, "_run_bounded_container", timeout)
+    with pytest.raises(dev.PublicCPUDecoderError, match="DEV evaluation failed") as caught:
+        dev.evaluate_candidate(b"candidate")
+    assert caught.value.failure_code == "PUBLIC_DEV_CPUDECODER_CONTAINER_TIMEOUT"
+
+
 def test_cpu_decoder_aggregate_pins_identity_and_dev_seeds():
     payload = AREPublicCPUDecoderEvaluatorRunner.aggregate_case_input(
         tier="dev", task_id=TASK_ID, task_version=TASK_VERSION,
