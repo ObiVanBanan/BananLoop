@@ -133,3 +133,64 @@ def test_extended_series_keeps_prior_cost_and_prevents_replay(tmp_path):
         assert not ledger.reserve_pair(f"engine-{i}", **kwargs)["created"]
     assert ledger.snapshot()["used_seconds"] == 100 + 12 * 1980
     ledger.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "remaining", "evaluator_reserve", "expected"),
+    [
+        ("agent", 41, 32, True),
+        ("agent", 92, 32, True),
+        ("agent", 93, 32, False),
+        ("agent", 60, 0, True),
+        ("agent", 61, 0, False),
+        ("evaluator", 31, 32, True),
+        ("evaluator", 32, 32, True),
+        ("evaluator", 33, 32, False),
+    ],
+)
+def test_timed_engine_deadline_reserve(kind, remaining, evaluator_reserve, expected):
+    reserve = series.TimedEngine._deadline_reserve_seconds(kind, evaluator_reserve)
+    assert (remaining <= reserve) is expected
+
+
+def test_timed_engine_blocks_model_call_at_41_seconds_and_records_budget_stop(monkeypatch):
+    from bananloop.engine import Engine
+
+    monkeypatch.setattr(Engine, "_budget_or_stop", lambda self, kind, stage=None: False)
+    monkeypatch.setattr(series.time, "monotonic", lambda: 100.0)
+    engine = object.__new__(series.TimedEngine)
+    engine.deadline = 141.0
+    engine.minimum = 30
+    stopped = []
+    monkeypatch.setattr(engine, "_stop", lambda reason: stopped.append(reason))
+
+    blocked = engine._budget_or_stop("agent", "EXECUTE")
+
+    assert blocked is True
+    assert stopped == [series.StopReason.BUDGET_EXHAUSTED]
+
+
+def test_timed_engine_does_not_block_model_call_above_combined_reserve(monkeypatch):
+    from bananloop.engine import Engine
+
+    monkeypatch.setattr(Engine, "_budget_or_stop", lambda self, kind, stage=None: False)
+    monkeypatch.setattr(series.time, "monotonic", lambda: 100.0)
+    engine = object.__new__(series.TimedEngine)
+    engine.deadline = 193.0
+    engine.minimum = 30
+    stopped = []
+    monkeypatch.setattr(engine, "_stop", lambda reason: stopped.append(reason))
+
+    blocked = engine._budget_or_stop("agent", "EXECUTE")
+
+    assert blocked is False
+    assert stopped == []
+
+
+def test_timed_engine_agent_timeout_preserves_evaluator_reserve(monkeypatch):
+    monkeypatch.setattr(series.time, "monotonic", lambda: 100.0)
+    engine = object.__new__(series.TimedEngine)
+    engine.deadline = 193.0
+    engine.minimum = 30
+
+    assert engine._agent_timeout(900) == 61

@@ -32,6 +32,7 @@ from .runner import CARPS_TASK_ID, CodexDirectBackend, UsageLedger
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = "BL-043-12x2-600s-v1"
 DURATION = 600
+MODEL_CALL_RESERVE_SECONDS = 60
 MODEL = "gpt-6-luna"
 EFFORT = "medium"
 
@@ -163,12 +164,21 @@ class TimedEngine(Engine):
         self.usage_path = usage_path
 
     def _agent_timeout(self, default):
-        return max(1, min(default, int(self.deadline - time.monotonic())))
+        evaluator_reserve = self.minimum + 2
+        available = int(self.deadline - time.monotonic()) - evaluator_reserve
+        return max(1, min(default, available))
+
+    @staticmethod
+    def _deadline_reserve_seconds(kind, evaluator_reserve_seconds):
+        return evaluator_reserve_seconds + (
+            MODEL_CALL_RESERVE_SECONDS if kind == "agent" else 0
+        )
 
     def _budget_or_stop(self, kind, stage=None):
         if super()._budget_or_stop(kind, stage):
             return True
-        if self.deadline - time.monotonic() < self.minimum + 2:
+        reserve = self._deadline_reserve_seconds(kind, self.minimum + 2)
+        if self.deadline - time.monotonic() <= reserve:
             self._stop(StopReason.BUDGET_EXHAUSTED)
             return True
         return False
