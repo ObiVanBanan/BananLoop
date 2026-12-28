@@ -123,6 +123,51 @@ def test_prior_evaluator_unknown_is_bound_and_cannot_restart_engine(tmp_path):
         series.validate_prior_attempts([item])
 
 
+def test_prior_direct_timeout_with_unknown_usage_is_preserved_and_excluded(tmp_path):
+    folder = tmp_path / "label-risk--attempt-1"
+    (folder / "direct").mkdir(parents=True)
+    (folder / "engine").mkdir()
+    (folder / "direct/frozen-candidate.py").write_text("direct", encoding="utf-8")
+    (folder / "engine/frozen-candidate.py").write_text("engine", encoding="utf-8")
+    series.record(folder / "direct/result.json", {"result": {
+        "status": "TIMED_OUT",
+        "usage_unknown": True,
+        "usage": {"input_tokens": None, "output_tokens": None},
+    }})
+    series.record(folder / "pair-summary.json", {
+        "pair_eligibility": "DO_NOT_COUNT_AS_SUCCESSFUL_USAGE_COMPARISON: Direct timed out",
+        "direct": {"usage_unknown": True},
+        "engine": {"campaign_status": "STOPPED"},
+    })
+    series.record(folder / "frozen.json", {"hashes": {
+        "direct": series.digest(folder / "direct/frozen-candidate.py"),
+        "engine": series.digest(folder / "engine/frozen-candidate.py"),
+    }})
+    refs = [
+        "label-risk--attempt-1/direct/result.json",
+        "label-risk--attempt-1/pair-summary.json",
+        "label-risk--attempt-1/frozen.json",
+        "label-risk--attempt-1/direct/frozen-candidate.py",
+        "label-risk--attempt-1/engine/frozen-candidate.py",
+    ]
+    item = {
+        "attempt_id": "label-risk--attempt-1",
+        "task_id": "label-efficient-risk-estimator",
+        "folder": str(folder),
+        "series_root": str(tmp_path),
+        "status": "DIRECT_TIMEOUT_USAGE_UNKNOWN",
+        "evidence": [
+            {"path": rel, "sha256": series.digest(tmp_path / rel)} for rel in refs
+        ],
+    }
+    series.validate_prior_attempts([item])
+
+    changed = [dict(ref) for ref in item["evidence"]]
+    changed[0]["sha256"] = "0" * 64
+    with pytest.raises(RuntimeError, match="prior attempt evidence changed"):
+        series.validate_prior_attempts([dict(item, evidence=changed)])
+
+
 def test_unknown_score_cannot_be_replayed(tmp_path, monkeypatch):
     calls = []
     rows = fixtures(tmp_path)

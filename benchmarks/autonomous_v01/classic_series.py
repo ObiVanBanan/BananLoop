@@ -170,6 +170,30 @@ def validate_prior_attempts(prior_attempts):
                 and incomplete.get("manifest") == digest(folder / "manifest.json"),
                 "incomplete Direct evaluator evidence changed",
             )
+        elif item["status"] == "DIRECT_TIMEOUT_USAGE_UNKNOWN":
+            folder = Path(item["folder"])
+            direct_path = folder / "direct/result.json"
+            pair_summary_path = folder / "pair-summary.json"
+            frozen_path = folder / "frozen.json"
+            direct = read(direct_path)["result"]
+            pair_summary = read(pair_summary_path)
+            frozen = read(frozen_path)
+            require(
+                direct.get("status") == "TIMED_OUT"
+                and direct.get("usage_unknown") is True
+                and direct.get("usage", {}).get("input_tokens") is None
+                and direct.get("usage", {}).get("output_tokens") is None
+                and pair_summary.get("pair_eligibility", "").startswith(
+                    "DO_NOT_COUNT_AS_SUCCESSFUL_USAGE_COMPARISON"
+                )
+                and pair_summary.get("direct", {}).get("usage_unknown") is True
+                and pair_summary.get("engine", {}).get("campaign_status") == "STOPPED"
+                and frozen.get("hashes", {}).get("direct")
+                == digest(folder / "direct/frozen-candidate.py")
+                and frozen.get("hashes", {}).get("engine")
+                == digest(folder / "engine/frozen-candidate.py"),
+                "Direct timeout usage-unknown evidence changed",
+            )
         elif item["status"] == "ENGINE_RUN_FAILED_UNRESOLVED":
             folder = Path(item["folder"])
             direct_path = folder / "direct/result.json"
