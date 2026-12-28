@@ -36,8 +36,6 @@ HOST_EVALUATOR_STARTUP_MARGIN_SECONDS = 5
 PUBLIC_DEV_MIN_PANEL_SECONDS = {
     # Two pilot draws, each with a 60 second candidate execution floor.
     "cpu-llm-decode-throughput": 2 * 60 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
-    # Three fixed public seeds, each with one 120 second child-call window.
-    "cpu-decoder-graph-executor": 3 * 120 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
 }
 _REQUEST_ID = re.compile(r"^[0-9a-f]{32}$")
 

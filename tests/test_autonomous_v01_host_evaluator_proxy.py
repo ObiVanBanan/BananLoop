@@ -72,7 +72,6 @@ def test_host_worker_preserves_public_dev_timeout_category():
 
 @pytest.mark.parametrize(("task_id", "minimum"), [
     ("cpu-llm-decode-throughput", 125),
-    ("cpu-decoder-graph-executor", 365),
 ])
 @POSIX_QUEUE_ONLY
 def test_host_proxy_returns_budget_exhausted_before_short_cpu_panel_dispatch(
@@ -94,6 +93,41 @@ def test_host_proxy_returns_budget_exhausted_before_short_cpu_panel_dispatch(
     assert summary["status"] == "CLEAN"
     assert summary["budget_exhausted"] is True
     assert summary["failure_count"] == 0
+
+
+@POSIX_QUEUE_ONLY
+@pytest.mark.parametrize("task_id", ["shortest-valid-ci-l2-ece", "cpu-decoder-graph-executor"])
+def test_host_proxy_allows_shortest_ci_and_cpu_decoder_with_600s_and_owns_cleanup(tmp_path, task_id):
+    repo, _candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)
+    task["task_id"] = task_id
+    runtime["dev_command"][runtime["dev_command"].index(TASK_ID)] = task["task_id"]
+    runtime["dev_command"][runtime["dev_command"].index(str(source.resolve()))] = str(source.resolve())
+    calls = []
+    proxy = HostEvaluatorProxy(
+        task=task, repo=repo, arm_root=arm, runtime=runtime,
+        deadline=ArmDeadline.start(600),
+        score_callback=lambda candidate, timeout: calls.append((candidate, timeout)) or {
+            "status": "GRADED", "task_id": task["task_id"], "dev_score": 1.0,
+            "dev_cells": 24 if task_id == "shortest-valid-ci-l2-ece" else 3,
+        },
+    )
+    proxy.start()
+    try:
+        response = _run_wrapper(proxy, repo, runtime["dev_command"])
+        assert response.returncode == 0, response.stderr + response.stdout
+        assert json.loads(response.stdout) == {
+            "status": "GRADED", "task_id": task["task_id"], "dev_score": 1.0,
+            "dev_cells": 24 if task_id == "shortest-valid-ci-l2-ece" else 3,
+        }
+    finally:
+        summary = proxy.close()
+    assert summary["status"] == "CLEAN"
+    assert summary["evaluation_count"] == 1
+    assert len(calls) == 1
+    receipt = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
+    assert receipt["status"] == "GRADED"
+    assert 1 <= calls[0][1] <= 600
+    assert not proxy.scratch.exists()
 
 
 @POSIX_QUEUE_ONLY
