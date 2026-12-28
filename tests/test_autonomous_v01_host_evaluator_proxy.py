@@ -125,6 +125,36 @@ def test_host_proxy_returns_budget_exhausted_before_short_act_panel_dispatch(tmp
 
 
 @POSIX_QUEUE_ONLY
+def test_host_proxy_returns_budget_exhausted_before_short_hicard_panel_dispatch(tmp_path):
+    task_id = "hicard-latent-encoder"
+    repo, _candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)
+    task["task_id"] = task_id
+    runtime["dev_command"][runtime["dev_command"].index(TASK_ID)] = task_id
+    proxy = HostEvaluatorProxy(
+        task=task, repo=repo, arm_root=arm, runtime=runtime,
+        deadline=ArmDeadline.start(45), binding=TEST_BINDING,
+        arm_id=f"{task_id}--codex_direct",
+        score_callback=lambda *_args: pytest.fail("short HiCard panel must not dispatch"),
+    )
+    proxy.start()
+    response = _run_wrapper(proxy, repo, runtime["dev_command"])
+    summary = proxy.close()
+    assert response.returncode == 0
+    assert json.loads(response.stdout) == {
+        "status": "BUDGET_EXHAUSTED", "task_id": task_id,
+        "reason": "PUBLIC_DEV_PANEL_BUDGET_TOO_SMALL",
+        "last_graded_candidate_sha256": None,
+    }
+    assert summary["status"] == "CLEAN"
+    assert summary["budget_exhausted"] is True
+    assert summary["failure_count"] == 0
+    record = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
+    assert record["status"] == "BUDGET_EXHAUSTED"
+    assert record["required_timeout_seconds"] == 50
+    assert record["available_timeout_seconds"] < 50
+
+
+@POSIX_QUEUE_ONLY
 @pytest.mark.parametrize("task_id", ["shortest-valid-ci-l2-ece", "cpu-decoder-graph-executor"])
 def test_host_proxy_allows_shortest_ci_and_cpu_decoder_with_600s_and_owns_cleanup(tmp_path, task_id):
     repo, _candidate, source, runtime, task, arm = _pinned_inputs(tmp_path)

@@ -38,6 +38,8 @@ PUBLIC_DEV_MIN_PANEL_SECONDS = {
     "cpu-llm-decode-throughput": 2 * 60 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
     # ACT's pinned eight-case scorer took up to 24 seconds in the recorded arm.
     "act-tensor-sparse-panel-imputation-r2": 25 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
+    # HiCard's pinned 24-case scorer used up to 46 seconds in the recorded arm.
+    "hicard-latent-encoder": 45 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
 }
 _REQUEST_ID = re.compile(r"^[0-9a-f]{32}$")
 
