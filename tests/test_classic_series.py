@@ -96,7 +96,7 @@ def test_unknown_score_cannot_be_replayed(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "score_request", interrupted)
     with pytest.raises(TimeoutError):
         series.assess(tmp_path, rows, "plan")
-    with pytest.raises(FileExistsError):
+    with pytest.raises(RuntimeError, match="started score cannot be replayed"):
         series.assess(tmp_path, rows, "plan")
     assert len(calls) == 1
 
@@ -194,3 +194,124 @@ def test_timed_engine_agent_timeout_preserves_evaluator_reserve(monkeypatch):
     engine.minimum = 30
 
     assert engine._agent_timeout(900) == 61
+
+
+def test_distinct_attempt_ids_have_separate_paths_and_reservations(tmp_path):
+    task = dict(task_id="same-task")
+    first = dict(task=task, attempt_id="same-task--attempt-1")
+    second = dict(task=task, attempt_id="same-task--attempt-2")
+
+    first_folder = series.claim_attempt_folder(tmp_path, first)
+    second_folder = series.claim_attempt_folder(tmp_path, second)
+
+    assert first_folder != second_folder
+    assert series.reservation_id("plan", first) != series.reservation_id("plan", second)
+    with pytest.raises(FileExistsError):
+        series.claim_attempt_folder(tmp_path, first)
+
+
+def test_direct_attempt_id_does_not_replace_scorer_task_id(tmp_path, monkeypatch):
+    task = series.read(Path(series.__file__).with_name("task-catalogue.json"))["tasks"][0]
+    tid = task["task_id"]
+    row = dict(task=task, attempt_id="same-task--attempt-2", source_task_root="source")
+    folder = tmp_path / row["attempt_id"]
+    folder.mkdir()
+    (folder / f"{tid}.json").write_text('{"dev_command": []}')
+    calls = []
+
+    class Usage:
+        def summary(self):
+            return {"input_tokens": 9, "output_tokens": 2}
+
+    class Backend:
+        def run(self, arm_id, received_task, arm, deadline, usage):
+            calls.append((arm_id, received_task["task_id"]))
+            output = arm / "final-artifacts" / Path(
+                received_task["adapter"]["candidate_path"]
+            ).name
+            output.parent.mkdir()
+            output.write_bytes(b"candidate")
+            return dict(
+                status="COMPLETED",
+                host_evaluator=dict(status="CLEAN", cleanup_status="CLEAN"),
+                final_artifact=dict(
+                    status="CAPTURED", entrypoint_sha256=series.digest(output)
+                ),
+            )
+
+    monkeypatch.setattr(series, "CodexDirectBackend", lambda **kwargs: Backend())
+    monkeypatch.setattr(series, "UsageLedger", lambda path: Usage())
+    monkeypatch.setattr(series, "_active_processes", lambda: [])
+    monkeypatch.setattr(series, "_active_containers", lambda: [])
+
+    result = series.run_direct(folder, row, "manifest", "preflight", "base")
+    descriptor = series.runtime(task, Path("source"))
+
+    assert result == b"candidate"
+    assert calls == [("same-task--attempt-2--codex_direct", tid)]
+    assert descriptor["dev_command"][descriptor["dev_command"].index("--task-id") + 1] == tid
+
+
+def test_saved_frozen_pair_digest_is_bound_once(tmp_path):
+    catalogue = series.read(Path(series.__file__).with_name("task-catalogue.json"))["tasks"]
+    task = catalogue[0]
+    tid = task["task_id"]
+    old_series = tmp_path / "old-series"
+    old_folder = old_series / tid
+    (old_folder / "direct").mkdir(parents=True)
+    (old_folder / "engine").mkdir()
+    hashes = {}
+    for side in ("direct", "engine"):
+        candidate = old_folder / side / "frozen-candidate.py"
+        candidate.write_bytes(side.encode())
+        hashes[side] = series.digest(candidate)
+    manifest = series.record(
+        old_folder / "manifest.json", dict(series="old-plan", task_id=tid)
+    )
+    frozen_sha = series.record(
+        old_folder / "frozen.json", dict(manifest=manifest, hashes=hashes)
+    )
+    prior_plan = tmp_path / "old-plan.json"
+    prior_plan.write_text(
+        json.dumps(dict(rows=[dict(task=task, source_task_root="public-source")]))
+    )
+    saved = dict(
+        attempt_id=tid + "--legacy-1",
+        task_id=tid,
+        folder=str(old_folder),
+        frozen_sha256=frozen_sha,
+        plan_path=str(prior_plan),
+    )
+    new_series = tmp_path / "new-series"
+    new_series.mkdir()
+    row = dict(
+        task=task,
+        attempt_id=tid + "--attempt-2",
+        source_task_root="public-source",
+        starter_sha256="starter",
+    )
+    new_folder = series.attempt_folder(new_series, row)
+    new_folder.mkdir()
+    (new_folder / "direct").mkdir()
+    series.record(
+        new_folder / "manifest.json", dict(series="new-plan", task_id=tid, attempt_id=row["attempt_id"])
+    )
+    result_sha = series.record(
+        new_folder / "direct/result.json", dict(result=dict(status="INTERRUPTED_UNKNOWN"))
+    )
+    series.record(
+        new_folder / "incomplete.json",
+        dict(
+            status="INCOMPLETE_PAIR",
+            manifest=series.digest(new_folder / "manifest.json"),
+            direct_result_sha256=result_sha,
+        ),
+    )
+    (new_series / "plan.json").write_text(json.dumps(dict(saved_pairs=[saved])))
+
+    refs = series.freeze_all(new_series, [row], "new-plan")["saved_pairs"]
+
+    assert list(refs) == [saved["attempt_id"]]
+    assert refs[saved["attempt_id"]]["frozen_sha256"] == frozen_sha
+    with pytest.raises(RuntimeError, match="duplicate saved pair attempt_id"):
+        series.validate_saved_pairs([saved, saved])

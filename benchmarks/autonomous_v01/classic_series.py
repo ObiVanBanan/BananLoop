@@ -50,6 +50,113 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def attempt_id(row):
+    value = row.get("attempt_id")
+    if value is None:
+        value = row["task"]["task_id"]
+    require(
+        isinstance(value, str)
+        and value not in {"", ".", ".."}
+        and Path(value).name == value
+        and "\\" not in value,
+        "invalid attempt_id",
+    )
+    return value
+
+
+def attempt_folder(series, row):
+    return series / attempt_id(row)
+
+
+def claim_attempt_folder(series, row):
+    folder = attempt_folder(series, row)
+    folder.mkdir(mode=0o700)
+    return folder
+
+
+def reservation_id(plan, row):
+    return "engine-" + plan + "-" + attempt_id(row)
+
+
+def validate_rows(rows, catalogue):
+    require(isinstance(rows, list) and rows, "plan has no rows")
+    ids = [attempt_id(row) for row in rows]
+    require(len(ids) == len(set(ids)), "duplicate attempt_id")
+    require(all(row.get("task") in catalogue for row in rows), "catalogue drift")
+
+
+def validate_saved_pairs(saved_pairs):
+    require(isinstance(saved_pairs, list), "saved_pairs must be a list")
+    ids = [attempt_id(row) for row in saved_pairs]
+    require(len(ids) == len(set(ids)), "duplicate saved pair attempt_id")
+    refs = {}
+    catalogue = read(Path(__file__).with_name("task-catalogue.json"))["tasks"]
+    by_id = {task["task_id"]: task for task in catalogue}
+    for saved in saved_pairs:
+        aid = attempt_id(saved)
+        tid = saved["task_id"]
+        require(tid in by_id, "saved pair task missing from catalogue")
+        folder = Path(saved["folder"])
+        frozen_path = folder / "frozen.json"
+        require(digest(frozen_path) == saved["frozen_sha256"], "saved pair digest mismatch")
+        frozen = read(frozen_path)
+        manifest_path = folder / "manifest.json"
+        require(frozen["manifest"] == digest(manifest_path), "saved pair manifest mismatch")
+        manifest = read(manifest_path)
+        require(manifest["task_id"] == tid, "saved pair task binding mismatch")
+        for side in ("direct", "engine"):
+            candidate = folder / side / "frozen-candidate.py"
+            require(
+                frozen["hashes"][side] == digest(candidate), "saved pair candidate digest mismatch"
+            )
+        prior = read(Path(saved["plan_path"]))
+        source_row, = [row for row in prior["rows"] if row["task"]["task_id"] == tid]
+        require(source_row["task"] == by_id[tid], "saved pair task definition changed")
+        refs[aid] = dict(
+            task_id=tid,
+            folder=str(folder),
+            source_task_root=source_row["source_task_root"],
+            frozen_sha256=saved["frozen_sha256"],
+        )
+    return refs
+
+
+def validate_prior_attempts(prior_attempts):
+    require(isinstance(prior_attempts, list), "prior_attempts must be a list")
+    ids = [attempt_id(item) for item in prior_attempts]
+    require(len(ids) == len(set(ids)), "duplicate prior attempt_id")
+    for item in prior_attempts:
+        root = Path(item["series_root"])
+        evidence = item["evidence"]
+        require(isinstance(evidence, list) and evidence, "prior attempt evidence missing")
+        for ref in evidence:
+            path = root / ref["path"]
+            require(digest(path) == ref["sha256"], "prior attempt evidence changed")
+        if item["status"] == "INCOMPLETE_DIRECT_UNKNOWN":
+            folder = Path(item["folder"])
+            require(
+                not (folder / "engine/started.json").exists()
+                and not (folder / "engine/result.json").exists(),
+                "unknown Direct attempt unexpectedly has Engine artifacts",
+            )
+            require(
+                (folder / "direct/started.json").is_file()
+                and not (folder / "direct/result.json").exists(),
+                "unknown Direct attempt has a terminal result",
+            )
+        elif item["status"] == "ENGINE_EXECUTE_TIMEOUT_UNRESOLVED":
+            folder = Path(item["folder"])
+            failure = read(folder / "engine/failure.json")
+            require(
+                failure["status"] == item["status"]
+                and read(folder / "direct/result.json")["result"]["status"] == "COMPLETED"
+                and not (folder / "engine/result.json").exists(),
+                "Engine timeout evidence changed",
+            )
+        else:
+            raise RuntimeError("unknown prior attempt status")
+
+
 def record(path, value):
     data = json.dumps(value, sort_keys=True, indent=2, allow_nan=False).encode()
     with path.open("xb") as stream:
@@ -322,6 +429,7 @@ def run_engine(folder, row, manifest):
 def run_direct(folder, row, manifest, preflight, base):
     task = row["task"]
     tid = task["task_id"]
+    aid = attempt_id(row)
     source = Path(row["source_task_root"])
     desc = folder / (tid + ".json")
     arm = folder / "direct"
@@ -348,7 +456,7 @@ def run_direct(folder, row, manifest, preflight, base):
     usage = UsageLedger(arm / "usage.sqlite3")
     start = time.time()
     record(arm / "started.json", dict(start=start, deadline=start + DURATION, binding=binding))
-    result = backend.run(tid + "--codex_direct", task, arm, start + DURATION, usage)
+    result = backend.run(aid + "--codex_direct", task, arm, start + DURATION, usage)
     record(
         arm / "result.json",
         dict(
@@ -380,21 +488,30 @@ def run_direct(folder, row, manifest, preflight, base):
 def run_pair(series, plan, row):
     task = row["task"]
     tid = task["task_id"]
-    folder = series / tid
+    aid = attempt_id(row)
+    folder = attempt_folder(series, row)
     current = inventory(task, Path(row["source_task_root"]).parent)
-    require(current == row, "input drift")
+    require(
+        current["task"] == task
+        and current["starter_sha256"] == row["starter_sha256"]
+        and current["source_task_root"] == row["source_task_root"],
+        "input drift",
+    )
     ram = capacity(series, task)
-    folder.mkdir(mode=0o700)
+    folder = claim_attempt_folder(series, row)
     base = baseline(folder / "initial", row)
     desc = record(folder / (tid + ".json"), runtime(task, Path(row["source_task_root"])))
-    mh = record(folder / "manifest.json", dict(series=plan, base=base, runtime=desc, task_id=tid))
+    mh = record(
+        folder / "manifest.json",
+        dict(series=plan, base=base, runtime=desc, task_id=tid, attempt_id=aid),
+    )
     pre = record(folder / "preflight.json", dict(manifest=mh, ram_mib=ram, checked_at=time.time()))
     ledger = DailyBudgetLedger(
         resolve_daily_ledger_path(), limit_seconds=CLASSIC_SERIES_LIMIT_SECONDS
     )
     try:
         reservation = ledger.reserve_pair(
-            "engine-" + plan + "-" + tid,
+            reservation_id(plan, row),
             profile_id=PROFILE,
             cleanup_reserve_seconds=180,
             scoring_reserve_seconds=600,
@@ -403,7 +520,7 @@ def run_pair(series, plan, row):
         record(folder / "reservation.json", reservation)
     finally:
         ledger.close()
-    print("Starting Direct", tid, flush=True)
+    print("Starting Direct", aid, "for task", tid, flush=True)
     direct = run_direct(folder, row, mh, pre, base)
     if direct is None:
         outcome = read(folder / "direct" / "result.json")
@@ -416,6 +533,8 @@ def run_pair(series, plan, row):
             folder / "incomplete.json",
             dict(
                 status="INCOMPLETE_PAIR",
+                attempt_id=aid,
+                task_id=tid,
                 reason="DIRECT_INTERRUPTED_UNKNOWN",
                 direct_result_sha256=digest(folder / "direct" / "result.json"),
                 engine_status="NOT_STARTED",
@@ -423,7 +542,7 @@ def run_pair(series, plan, row):
                 at=time.time(),
             ),
         )
-    print("Starting Engine", tid, flush=True)
+    print("Starting Engine", aid, "for task", tid, flush=True)
     engine = run_engine(folder, row, mh)
     hashes = {}
     for system, data in [("direct", direct), ("engine", engine)]:
@@ -442,8 +561,8 @@ def freeze_all(series, rows, plan):
     refs = {}
     incomplete = {}
     for row in rows:
-        tid = row["task"]["task_id"]
-        folder = series / tid
+        aid = attempt_id(row)
+        folder = attempt_folder(series, row)
         require(read(folder / "manifest.json")["series"] == plan, "series binding mismatch")
         if not (folder / "frozen.json").exists():
             item = read(folder / "incomplete.json")
@@ -453,7 +572,7 @@ def freeze_all(series, rows, plan):
                 and item["direct_result_sha256"] == digest(folder / "direct" / "result.json"),
                 "incomplete pair binding mismatch",
             )
-            incomplete[tid] = digest(folder / "incomplete.json")
+            incomplete[aid] = digest(folder / "incomplete.json")
             continue
         item = read(folder / "frozen.json")
         require(item["manifest"] == digest(folder / "manifest.json"), "pair binding mismatch")
@@ -462,16 +581,18 @@ def freeze_all(series, rows, plan):
                 item["hashes"][side] == digest(folder / side / "frozen-candidate.py"),
                 "candidate changed",
             )
-        refs[tid] = digest(folder / "frozen.json")
+        refs[aid] = digest(folder / "frozen.json")
     require(len(refs) + len(incomplete) == len(rows), "unaccounted series row")
-    return dict(plan=plan, pairs=refs, incomplete=incomplete)
+    plan_path = series / "plan.json"
+    saved = (
+        validate_saved_pairs(read(plan_path).get("saved_pairs", []))
+        if plan_path.is_file()
+        else {}
+    )
+    return dict(plan=plan, pairs=refs, incomplete=incomplete, saved_pairs=saved)
 
 
 def assess(series, rows, plan):
-    from .engine_dev import engine_result
-    from .host_evaluator_worker import score_request
-    import base64
-
     bound = freeze_all(series, rows, plan)
     freeze = series / "global-freeze.json"
     if not freeze.exists():
@@ -481,52 +602,47 @@ def assess(series, rows, plan):
     for row in rows:
         task = row["task"]
         tid = task["task_id"]
-        folder = series / tid
-        if tid in bound["incomplete"]:
+        aid = attempt_id(row)
+        folder = attempt_folder(series, row)
+        if aid in bound["incomplete"]:
             continue
-        result = {}
-        for side in ("direct", "engine"):
-            arm = folder / side
-            data = (arm / "frozen-candidate.py").read_bytes()
-            checksum = hashlib.sha256(data).hexdigest()
-            require(
-                checksum == read(folder / "frozen.json")["hashes"][side]
-                and digest(folder / "frozen.json") == bound["pairs"][tid],
-                "frozen artifact changed",
-            )
-            pin = dict(candidate=checksum, freeze=digest(freeze), side=side, task_id=tid)
-            path = arm / "score.json"
-            if not path.exists():
-                capacity(series, task)
-                record(arm / "score-started.json", dict(pin=pin, at=time.time()))
-                grade = score_request(
-                    dict(
-                        schema="bananloop-autonomous-v01-host-public-dev-worker-v1",
-                        task=task,
-                        candidate_base64=base64.b64encode(data).decode(),
-                        source_task_root=row["source_task_root"],
-                        timeout_seconds=300,
-                    )
-                )
-                engine_result(grade, tid)
-                require(not _active_containers(), "scorer container remains")
-                record(path, dict(pin=pin, grade=grade, at=time.time()))
-            item = read(path)
-            require(item["pin"] == pin, "grade binding mismatch")
-            engine_result(item["grade"], tid)
-            result[side] = item["grade"]["dev_score"]
-        delta = result["engine"] - result["direct"]
-        result["gain"] = delta if task["adapter"]["direction"] == "MAXIMIZE" else -delta
-        scores[tid] = result
+        scores[aid] = score_frozen_pair(
+            series=series,
+            attempt=aid,
+            task=task,
+            source_task_root=row["source_task_root"],
+            source_folder=folder,
+            score_folder=folder,
+            frozen_sha256=bound["pairs"][aid],
+            freeze_sha256=digest(freeze),
+            capacity_folder=series,
+        )
+    catalogue = {task["task_id"]: task for task in read(
+        Path(__file__).with_name("task-catalogue.json")
+    )["tasks"]}
+    for aid, ref in bound["saved_pairs"].items():
+        task = catalogue[ref["task_id"]]
+        folder = Path(ref["folder"])
+        scores[aid] = score_frozen_pair(
+            series=series,
+            attempt=aid,
+            task=task,
+            source_task_root=ref["source_task_root"],
+            source_folder=folder,
+            score_folder=series / "saved-pair-scores" / aid,
+            frozen_sha256=ref["frozen_sha256"],
+            freeze_sha256=digest(freeze),
+            capacity_folder=series,
+        )
     result = dict(scores)
     result.update(
         schema="bl043-comparison-v2",
         plan=plan,
         planned_tasks=len(rows),
+        planned_attempts=len(rows) + len(bound["saved_pairs"]),
         complete_pairs=len(scores),
         incomplete_pairs={
-            tid: read(series / tid / "incomplete.json")
-            for tid in bound["incomplete"]
+            aid: read(series / aid / "incomplete.json") for aid in bound["incomplete"]
         },
         historical_records=(
             read(series / "plan.json").get("continuation", {}).get("historical_records", [])
@@ -535,6 +651,68 @@ def assess(series, rows, plan):
         ),
     )
     record(series / "comparison.json", result)
+
+
+def score_frozen_pair(
+    *,
+    series,
+    attempt,
+    task,
+    source_task_root,
+    source_folder,
+    score_folder,
+    frozen_sha256,
+    freeze_sha256,
+    capacity_folder,
+):
+    import base64
+
+    from .engine_dev import engine_result
+    from .host_evaluator_worker import score_request
+
+    tid = task["task_id"]
+    frozen_path = source_folder / "frozen.json"
+    require(digest(frozen_path) == frozen_sha256, "frozen pair changed")
+    frozen = read(frozen_path)
+    result = {"task_id": tid}
+    for side in ("direct", "engine"):
+        arm = source_folder / side
+        data = (arm / "frozen-candidate.py").read_bytes()
+        checksum = hashlib.sha256(data).hexdigest()
+        require(checksum == frozen["hashes"][side], "frozen candidate changed")
+        pin = dict(
+            attempt_id=attempt,
+            candidate=checksum,
+            freeze=freeze_sha256,
+            side=side,
+            task_id=tid,
+        )
+        out_arm = score_folder / side
+        out_arm.mkdir(parents=True, exist_ok=True)
+        path = out_arm / "score.json"
+        if not path.exists():
+            require(not (out_arm / "score-started.json").exists(), "started score cannot be replayed")
+            capacity(capacity_folder, task)
+            record(out_arm / "score-started.json", dict(pin=pin, at=time.time()))
+            grade = score_request(
+                dict(
+                    schema="bananloop-autonomous-v01-host-public-dev-worker-v1",
+                    task=task,
+                    candidate_base64=base64.b64encode(data).decode(),
+                    source_task_root=source_task_root,
+                    timeout_seconds=300,
+                )
+            )
+            engine_result(grade, tid)
+            require(not _active_containers(), "scorer container remains")
+            record(path, dict(pin=pin, grade=grade, at=time.time()))
+        item = read(path)
+        require(item["pin"] == pin, "grade binding mismatch")
+        engine_result(item["grade"], tid)
+        result[side] = item["grade"]["dev_score"]
+    delta = result["engine"] - result["direct"]
+    result["gain"] = delta if task["adapter"]["direction"] == "MAXIMIZE" else -delta
+    return result
 
 
 def main():
@@ -614,13 +792,11 @@ def main():
         and config["global_freeze"] is True,
         "configuration drift",
     )
-    configured = [r["task"] for r in config["rows"]]
-    require(
-        1 <= len(configured) <= len(catalogue)
-        and len({task["task_id"] for task in configured}) == len(configured)
-        and all(task in catalogue for task in configured),
-        "catalogue drift",
-    )
+    validate_rows(config["rows"], catalogue)
+    attempt_ids = {attempt_id(row) for row in config["rows"]}
+    saved = validate_saved_pairs(config.get("saved_pairs", []))
+    require(not (attempt_ids & set(saved)), "attempt_id collides with saved pair")
+    validate_prior_attempts(config.get("prior_attempts", []))
     continuation = config.get("continuation")
     require(
         isinstance(continuation, dict)
@@ -659,10 +835,13 @@ def main():
     with (resolve_daily_ledger_path().parent / "classic.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for row in config["rows"]:
-            folder = series / row["task"]["task_id"]
+            folder = attempt_folder(series, row)
             if folder.exists():
                 require(
-                    read(folder / "manifest.json")["series"] == args.plan_sha256,
+                    (folder / "manifest.json").is_file()
+                    and read(folder / "manifest.json")["series"] == args.plan_sha256
+                    and read(folder / "manifest.json").get("attempt_id", attempt_id(row))
+                    == attempt_id(row),
                     "unexpected series",
                 )
                 if not (folder / "frozen.json").exists() and not (folder / "incomplete.json").exists():
@@ -695,7 +874,8 @@ def main():
                 if (folder / "incomplete.json").exists():
                     item = read(folder / "incomplete.json")
                     require(
-                        item["direct_result_sha256"] == digest(folder / "direct" / "result.json"),
+                        item.get("direct_result_sha256")
+                        == digest(folder / "direct" / "result.json"),
                         "incomplete Direct evidence changed",
                     )
                 continue
