@@ -190,6 +190,26 @@ def validate_prior_attempts(prior_attempts):
                 and not (folder / "frozen.json").exists(),
                 "unresolved Engine failure evidence changed",
             )
+        elif item["status"] == "NOT_DISPATCHED_BUDGET_CUTOFF":
+            folder = Path(item["folder"])
+            record_path = folder / "pre-dispatch-abort.json"
+            record_data = read(record_path)
+            require(
+                record_data.get("status") == item["status"]
+                and record_data.get("attempt_id") == attempt_id(item)
+                and record_data.get("pair_reservation_created") is False
+                and record_data.get("direct_started") is False
+                and record_data.get("engine_started") is False
+                and record_data.get("model_calls") == 0
+                and record_data.get("manifest_sha256") == digest(folder / "manifest.json")
+                and record_data.get("preflight_sha256") == digest(folder / "preflight.json")
+                and record_data.get("runtime_descriptor_sha256")
+                == digest(folder / f"{item['task_id']}.json")
+                and not (folder / "reservation.json").exists()
+                and not (folder / "direct/started.json").exists()
+                and not (folder / "engine/started.json").exists(),
+                "pre-dispatch budget cutoff evidence changed",
+            )
         else:
             raise RuntimeError("unknown prior attempt status")
 

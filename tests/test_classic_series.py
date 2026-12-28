@@ -448,6 +448,49 @@ def test_validate_prior_engine_failure_preserves_terminal_evidence(tmp_path):
         series.validate_prior_attempts(prior)
 
 
+def test_validate_prior_pre_dispatch_budget_cutoff_has_no_arm_or_reservation(tmp_path):
+    import hashlib
+
+    root = tmp_path / "series"
+    folder = root / "task--attempt-1"
+    folder.mkdir(parents=True)
+    for name in ["manifest.json", "preflight.json", "task.json"]:
+        (folder / name).write_text("{}")
+    abort = {
+        "status": "NOT_DISPATCHED_BUDGET_CUTOFF", "attempt_id": "task--attempt-1",
+        "pair_reservation_created": False, "direct_started": False,
+        "engine_started": False, "model_calls": 0,
+        "manifest_sha256": series.digest(folder / "manifest.json"),
+        "preflight_sha256": series.digest(folder / "preflight.json"),
+        "runtime_descriptor_sha256": series.digest(folder / "task.json"),
+    }
+    (folder / "pre-dispatch-abort.json").write_text(json.dumps(abort))
+    evidence = []
+    for name in ["manifest.json", "preflight.json", "task.json", "pre-dispatch-abort.json"]:
+        item = folder / name
+        evidence.append({
+            "path": f"task--attempt-1/{name}",
+            "sha256": hashlib.sha256(item.read_bytes()).hexdigest(),
+        })
+    prior = [{
+        "attempt_id": "task--attempt-1", "task_id": "task",
+        "status": "NOT_DISPATCHED_BUDGET_CUTOFF", "folder": str(folder),
+        "series_root": str(root), "evidence": evidence,
+    }]
+
+    series.validate_prior_attempts(prior)
+
+    (folder / "direct").mkdir()
+    (folder / "direct/started.json").write_text("{}")
+    evidence.append({
+        "path": "task--attempt-1/direct/started.json",
+        "sha256": series.digest(folder / "direct/started.json"),
+    })
+    prior[0]["evidence"] = evidence
+    with pytest.raises(RuntimeError, match="pre-dispatch budget cutoff evidence changed"):
+        series.validate_prior_attempts(prior)
+
+
 def test_timed_out_direct_artifact_is_kept_but_engine_timeout_blocks_pair_freeze(
     tmp_path, monkeypatch
 ):
