@@ -1318,10 +1318,17 @@ def parse_codex_jsonl_usage(path: Path) -> dict[str, Any]:
         event_type = event.get("type")
         if event_type == "turn.started":
             started_turns += 1
-        elif event_type in {"error", "turn.failed"}:
+        elif event_type == "turn.failed":
             # A failed/incomplete provider turn may have incurred usage even
             # when Codex emitted no terminal token-usage receipt.
             unknown = True
+        elif event_type == "error":
+            # Codex can emit transport reconnect notices while streaming a
+            # turn that later completes with a usage receipt. An unmatched
+            # turn.started below catches an actually incomplete turn; a
+            # generic error before any turn remains conservatively unknown.
+            if started_turns == 0:
+                unknown = True
         elif event_type == "turn.completed":
             turns += 1
             usage = event.get("usage") or event.get("token_usage")

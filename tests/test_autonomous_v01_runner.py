@@ -984,6 +984,26 @@ def test_codex_jsonl_marks_malformed_tail_as_unknown(tmp_path):
     assert usage["usage"] is None
 
 
+def test_codex_jsonl_keeps_completed_usage_after_reconnect_notice(tmp_path):
+    path = tmp_path / "events.jsonl"
+    path.write_text("\n".join([
+        json.dumps({"type": "turn.started"}),
+        json.dumps({"type": "error", "message": "Reconnecting... 2/5"}),
+        json.dumps({"type": "error", "message": "stream disconnected before completion"}),
+        json.dumps({"type": "turn.completed", "usage": {
+            "input_tokens": 370278,
+            "cached_input_tokens": 346283,
+            "cache_write_input_tokens": 0,
+            "output_tokens": 5226,
+            "reasoning_output_tokens": 2625,
+        }}),
+    ]) + "\n", encoding="utf-8")
+    usage = parse_codex_jsonl_usage(path)
+    assert usage == {"model_turns_observed": 1,
+                     "usage": {"input_tokens": 370278, "output_tokens": 5226},
+                     "usage_unknown": False}
+
+
 def test_codex_jsonl_marks_failed_or_unclosed_turn_usage_unknown(tmp_path):
     path = tmp_path / "events.jsonl"
     path.write_text("\n".join([
