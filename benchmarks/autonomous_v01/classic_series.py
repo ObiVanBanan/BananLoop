@@ -289,7 +289,11 @@ class TimedEngine(Engine):
 
     def _agent_timeout(self, default):
         evaluator_reserve = self.minimum + 2
-        available = int(self.deadline - time.monotonic()) - evaluator_reserve
+        available = (
+            int(self.deadline - time.monotonic())
+            - evaluator_reserve
+            - MODEL_CALL_RESERVE_SECONDS
+        )
         return max(1, min(default, available))
 
     @staticmethod
@@ -423,7 +427,49 @@ def run_engine(folder, row, manifest):
                 minimum=minimum,
                 usage_path=arm / "usage.jsonl",
             )
-            result = engine.run()
+            try:
+                result = engine.run()
+            except Exception as exc:
+                store.conn.commit()
+                campaign = store.campaign()
+                attempt_id_value = campaign.get("active_attempt_id")
+                attempted_stage = "unknown"
+                if attempt_id_value is not None:
+                    active_attempt = store.attempt(attempt_id_value)
+                    attempted_stage = (
+                        f"experiment_{active_attempt['experiment_id']}_"
+                        f"{active_attempt['stage'].lower()}"
+                    )
+                error_text = str(exc)
+                failure_class = (
+                    "process_timeout" if "process timed out after " in error_text
+                    else "engine_error"
+                )
+                usage_path = arm / "usage.jsonl"
+                status = (
+                    "ENGINE_PROPOSE_TIMEOUT_UNRESOLVED"
+                    if failure_class == "process_timeout" and attempted_stage.endswith("_propose")
+                    else "ENGINE_RUN_FAILED_UNRESOLVED"
+                )
+                record(
+                    arm / "failure.json",
+                    dict(
+                        schema="bl043-engine-arm-failure-v1",
+                        status=status,
+                        failure_class=failure_class,
+                        attempted_stage=attempted_stage,
+                        campaign_status=campaign.get("status"),
+                        at=time.time(),
+                        retry="PROHIBITED",
+                        error_type=type(exc).__name__,
+                        error=error_text[:1000],
+                        evidence=dict(
+                            campaign_db_sha256=digest(paths.db),
+                            usage_sha256=(digest(usage_path) if usage_path.is_file() else None),
+                        ),
+                    ),
+                )
+                raise
             record(
                 arm / "result.json",
                 dict(
@@ -560,7 +606,46 @@ def run_pair(series, plan, row):
             ),
         )
     print("Starting Engine", aid, "for task", tid, flush=True)
-    engine = run_engine(folder, row, mh)
+    try:
+        engine = run_engine(folder, row, mh)
+    except Exception:
+        failure_path = folder / "engine" / "failure.json"
+        if not failure_path.exists():
+            record(
+                failure_path,
+                dict(
+                    schema="bl043-engine-arm-failure-v1",
+                    status="ENGINE_RUN_FAILED_UNRESOLVED",
+                    failure_class="engine_error",
+                    attempted_stage="unknown",
+                    campaign_status="UNKNOWN",
+                    at=time.time(),
+                    retry="PROHIBITED",
+                    evidence=dict(
+                        usage_sha256=(
+                            digest(folder / "engine" / "usage.jsonl")
+                            if (folder / "engine" / "usage.jsonl").is_file()
+                            else None
+                        ),
+                    ),
+                ),
+            )
+        failure = read(failure_path)
+        direct_result = folder / "direct" / "result.json"
+        return record(
+            folder / "incomplete.json",
+            dict(
+                status="INCOMPLETE_PAIR",
+                attempt_id=aid,
+                task_id=tid,
+                reason=failure["status"],
+                engine_status=failure.get("campaign_status", "UNKNOWN"),
+                engine_failure_sha256=digest(failure_path),
+                direct_result_sha256=digest(direct_result),
+                manifest=mh,
+                at=time.time(),
+            ),
+        )
     hashes = {}
     for system, data in [("direct", direct), ("engine", engine)]:
         path = folder / system / "frozen-candidate.py"

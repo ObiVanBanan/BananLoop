@@ -232,7 +232,166 @@ def test_timed_engine_agent_timeout_preserves_evaluator_reserve(monkeypatch):
     engine.deadline = 193.0
     engine.minimum = 30
 
-    assert engine._agent_timeout(900) == 61
+    assert engine._agent_timeout(900) == 1
+
+
+def test_timed_engine_agent_timeout_preserves_model_and_evaluator_reserves(monkeypatch):
+    monkeypatch.setattr(series.time, "monotonic", lambda: 100.0)
+    engine = object.__new__(series.TimedEngine)
+    engine.deadline = 218.0  # 118 seconds remain; evaluator needs 32, reserve is 60.
+    engine.minimum = 30
+
+    assert engine._agent_timeout(900) == 26
+
+
+def test_run_engine_records_propose_timeout_as_unresolved_without_retry(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    folder = tmp_path / "attempt"
+    repo = folder / "initial"
+    repo.mkdir(parents=True)
+    (repo / "candidate.py").write_text("baseline")
+    task = dict(task_id="test-task", adapter=dict(
+        candidate_path="candidate.py", direction="MAXIMIZE", metric_field="score"
+    ))
+    row = dict(task=task, source_task_root=str(tmp_path / "source"), starter_sha256=series.digest(repo / "candidate.py"))
+    state = folder / "engine" / "state"
+    db = state / "campaign.sqlite3"
+    usage = folder / "engine" / "usage.jsonl"
+
+    class Store:
+        def __init__(self, path):
+            self.conn = SimpleNamespace(commit=lambda: None)
+
+        def campaign(self):
+            return {"status": "PAUSED_INFRA", "active_attempt_id": 4}
+
+        def attempt(self, attempt_id):
+            assert attempt_id == 4
+            return {"experiment_id": 4, "stage": "PROPOSE"}
+
+        def close(self):
+            pass
+
+    class Lock:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class TimedOutEngine:
+        def __init__(self, *args, usage_path, **kwargs):
+            Path(usage_path).write_text('{"role":"propose","usage":null}\\n')
+
+        def run(self):
+            raise RuntimeError("propose failed: process timed out after 85s")
+
+    monkeypatch.setattr(series, "capacity", lambda *args: 16000)
+    monkeypatch.setattr(series, "command", lambda *args: "")
+    def fake_init(*args, **kwargs):
+        db.parent.mkdir(parents=True)
+        db.write_bytes(b"offline fake campaign db")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(series.subprocess, "run", fake_init)
+    monkeypatch.setattr(series, "RuntimePaths", SimpleNamespace(for_repo=lambda *args: SimpleNamespace(root=state, db=db, workspace=repo)))
+    monkeypatch.setattr(series, "CampaignLock", Lock)
+    monkeypatch.setattr(series, "CampaignStore", Store)
+    monkeypatch.setattr(series, "WorkspaceManager", lambda *args: object())
+    monkeypatch.setattr(series, "TimedEngine", TimedOutEngine)
+    monkeypatch.setattr(series, "_active_processes", lambda: [])
+    monkeypatch.setattr(series, "_active_containers", lambda: [])
+
+    with pytest.raises(RuntimeError, match="process timed out after 85s"):
+        series.run_engine(folder, row, "manifest")
+
+    failure = json.loads((folder / "engine" / "failure.json").read_text())
+    assert failure["status"] == "ENGINE_PROPOSE_TIMEOUT_UNRESOLVED"
+    assert failure["failure_class"] == "process_timeout"
+    assert failure["attempted_stage"] == "experiment_4_propose"
+    assert failure["retry"] == "PROHIBITED"
+    assert failure["evidence"]["usage_sha256"] == series.digest(usage)
+    assert not (folder / "engine" / "result.json").exists()
+
+
+def test_timed_out_direct_artifact_is_kept_but_engine_timeout_blocks_pair_freeze(
+    tmp_path, monkeypatch
+):
+    task = dict(task_id="test-task", adapter={})
+    row = dict(
+        task=task,
+        attempt_id="test-task--attempt-1",
+        source_task_root="source",
+        starter_sha256="starter",
+    )
+    monkeypatch.setattr(
+        series, "inventory",
+        lambda task, source: dict(task=task, starter_sha256="starter", source_task_root="source"),
+    )
+    monkeypatch.setattr(series, "capacity", lambda *args: 16000)
+    monkeypatch.setattr(series, "baseline", lambda *args: "base")
+    monkeypatch.setattr(series, "runtime", lambda *args: {"dev_command": []})
+
+    class Ledger:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def reserve_pair(self, *args, **kwargs):
+            return {"created": True}
+
+        def close(self):
+            pass
+
+    def direct(folder, row, manifest, preflight, base):
+        arm = folder / "direct"
+        artifact = arm / "final-artifacts" / "candidate.py"
+        artifact.parent.mkdir(parents=True)
+        artifact.write_bytes(b"captured direct candidate")
+        series.record(arm / "result.json", {"result": {
+            "status": "TIMED_OUT",
+            "usage_unknown": True,
+            "final_artifact": {
+                "status": "CAPTURED", "entrypoint_sha256": series.digest(artifact)
+            },
+        }})
+        return artifact.read_bytes()
+
+    def engine(folder, row, manifest):
+        arm = folder / "engine"
+        arm.mkdir()
+        usage = arm / "usage.jsonl"
+        usage.write_text('{"role":"propose","usage":null}\n')
+        series.record(arm / "failure.json", {
+            "schema": "bl043-engine-arm-failure-v1",
+            "status": "ENGINE_PROPOSE_TIMEOUT_UNRESOLVED",
+            "failure_class": "process_timeout",
+            "attempted_stage": "experiment_4_propose",
+            "campaign_status": "PAUSED_INFRA",
+            "retry": "PROHIBITED",
+            "evidence": {"usage_sha256": series.digest(usage)},
+        })
+        raise RuntimeError("process timed out after 85s")
+
+    monkeypatch.setattr(series, "DailyBudgetLedger", Ledger)
+    monkeypatch.setattr(series, "resolve_daily_ledger_path", lambda: tmp_path / "ledger")
+    monkeypatch.setattr(series, "run_direct", direct)
+    monkeypatch.setattr(series, "run_engine", engine)
+
+    result = series.run_pair(tmp_path, "plan", row)
+
+    folder = tmp_path / row["attempt_id"]
+    artifact = folder / "direct" / "final-artifacts" / "candidate.py"
+    incomplete = json.loads((folder / "incomplete.json").read_text())
+    assert artifact.read_bytes() == b"captured direct candidate"
+    assert incomplete["reason"] == "ENGINE_PROPOSE_TIMEOUT_UNRESOLVED"
+    assert incomplete["direct_result_sha256"] == series.digest(folder / "direct" / "result.json")
+    assert not (folder / "frozen.json").exists()
+    assert not (folder / "engine" / "frozen-candidate.py").exists()
+    assert result == series.digest(folder / "incomplete.json")
 
 
 def test_distinct_attempt_ids_have_separate_paths_and_reservations(tmp_path):
