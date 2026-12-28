@@ -36,6 +36,8 @@ HOST_EVALUATOR_STARTUP_MARGIN_SECONDS = 5
 PUBLIC_DEV_MIN_PANEL_SECONDS = {
     # Two pilot draws, each with a 60 second candidate execution floor.
     "cpu-llm-decode-throughput": 2 * 60 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
+    # ACT's pinned eight-case scorer took up to 24 seconds in the recorded arm.
+    "act-tensor-sparse-panel-imputation-r2": 25 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
 }
 _REQUEST_ID = re.compile(r"^[0-9a-f]{32}$")
 
