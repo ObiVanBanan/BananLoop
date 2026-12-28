@@ -329,6 +329,112 @@ class TimedEngine(Engine):
                 )
 
 
+def verified_timeout_champion_candidate(engine, store, paths, task, *, processes, containers):
+    """Export only a clean, receipt-backed champion after a timed-out agent call."""
+    require(not processes and not containers, "timeout cleanup is not confirmed")
+    campaign = store.campaign()
+    snapshot = campaign.get("champion_snapshot")
+    require(
+        isinstance(snapshot, str) and len(snapshot) in {40, 64}
+        and all(char in "0123456789abcdef" for char in snapshot),
+        "no valid persisted champion snapshot",
+    )
+    workspace = Path(paths.workspace)
+    require(workspace.is_dir() and not workspace.is_symlink(), "champion workspace is unsafe")
+    require(
+        command("git", "-C", str(workspace), "rev-parse", "--verify", f"{snapshot}^{{commit}}")
+        == snapshot,
+        "champion commit is missing",
+    )
+    require(
+        not command("git", "-C", str(workspace), "status", "--porcelain", "--untracked-files=all"),
+        "champion workspace is dirty",
+    )
+    champion = json.loads(campaign.get("champion_json") or "{}")
+    metric_name = engine.spec.primary_metric.name
+    metric_value = champion.get("metrics", {}).get(metric_name, {}).get("value")
+    champion_sha = champion.get("diagnostics", {}).get("candidate_sha256")
+    editable = Path(task["adapter"]["candidate_path"])
+    require(
+        not editable.is_absolute() and ".." not in editable.parts,
+        "candidate path is unsafe",
+    )
+
+    from bananloop.evaluator_binding import canonical_hash
+
+    candidates = [
+        item for item in store.experiments()
+        if item.get("candidate_snapshot") == snapshot and item.get("status") == "ACCEPTED"
+    ]
+    for experiment in reversed(candidates):
+        evaluation = json.loads(experiment.get("evaluation_json") or "{}")
+        decision = json.loads(experiment.get("decision_json") or "{}")
+        if evaluation.get("status") != "ok" or decision.get("accepted") is not True:
+            continue
+        action_id = f"exp:{experiment['id']}:evaluate"
+        action = store.action(action_id)
+        stored = store.evaluation_receipt(action_id)
+        if not action or action.get("status") != "COMPLETED" or not stored:
+            continue
+        engine._verify_completed_receipt(action_id)
+        receipt = stored["receipt"]
+        require(
+            receipt.get("action_id") == action_id
+            and receipt.get("candidate_snapshot") == snapshot
+            and receipt.get("tier") == "dev"
+            and receipt.get("exit_code") == 0
+            and stored.get("receipt_hash") == receipt.get("receipt_hash"),
+            "champion evaluation receipt does not bind the accepted snapshot",
+        )
+        require(
+            receipt.get("result_hash") == canonical_hash(evaluation),
+            "champion receipt does not bind the stored evaluation",
+        )
+        proof = engine.workspace.snapshot_proof(experiment["parent_snapshot"], snapshot)
+        require(
+            receipt.get("candidate_proof_sha256") == canonical_hash(proof),
+            "champion receipt does not bind the current snapshot proof",
+        )
+        candidate = subprocess.check_output(
+            ["git", "-C", str(workspace), "show", f"{snapshot}:{editable.as_posix()}"],
+            timeout=30,
+        )
+        candidate_sha = hashlib.sha256(candidate).hexdigest()
+        evaluation_sha = evaluation.get("diagnostics", {}).get("candidate_sha256")
+        evaluation_value = evaluation.get("metrics", {}).get(metric_name, {}).get("value")
+        require(
+            candidate_sha == evaluation_sha == champion_sha,
+            "champion candidate SHA does not match its stored evaluator result",
+        )
+        require(
+            metric_value is not None and evaluation_value == metric_value,
+            "champion metric does not match its accepted evaluator result",
+        )
+        return candidate, dict(
+            snapshot=snapshot,
+            candidate_sha256=candidate_sha,
+            evaluation_action_id=action_id,
+            evaluation_receipt_sha256=stored["receipt_hash"],
+            metric_name=metric_name,
+            metric_value=metric_value,
+            proof_sha256=canonical_hash(proof),
+        )
+    raise RuntimeError("no accepted champion with a completed evaluator receipt")
+
+
+def unknown_usage_event_count(path):
+    path = Path(path)
+    if not path.is_file():
+        return None
+    try:
+        events = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return None
+    if not events:
+        return None
+    return sum(not isinstance(event.get("usage"), dict) for event in events)
+
+
 def run_engine(folder, row, manifest):
     repo = folder / "initial"
     arm = folder / "engine"
@@ -451,7 +557,31 @@ def run_engine(folder, row, manifest):
                     if failure_class == "process_timeout" and attempted_stage.endswith("_propose")
                     else "ENGINE_RUN_FAILED_UNRESOLVED"
                 )
-                record(
+                processes = _active_processes()
+                containers = _active_containers()
+                cleanup_status = (
+                    "CLEAN" if failure_class == "process_timeout" and not processes and not containers
+                    else "UNKNOWN"
+                )
+                candidate = None
+                champion_proof = None
+                champion_rejection = None
+                if cleanup_status == "CLEAN":
+                    try:
+                        candidate, champion_proof = verified_timeout_champion_candidate(
+                            engine,
+                            store,
+                            paths,
+                            task,
+                            processes=processes,
+                            containers=containers,
+                        )
+                    except Exception as proof_error:
+                        champion_rejection = str(proof_error)[:1000]
+                elif failure_class == "process_timeout":
+                    champion_rejection = "timeout cleanup is not confirmed"
+                unknown_events = unknown_usage_event_count(usage_path)
+                failure_sha = record(
                     arm / "failure.json",
                     dict(
                         schema="bl043-engine-arm-failure-v1",
@@ -461,14 +591,42 @@ def run_engine(folder, row, manifest):
                         campaign_status=campaign.get("status"),
                         at=time.time(),
                         retry="PROHIBITED",
+                        usage_status="UNKNOWN",
+                        cleanup_status=cleanup_status,
+                        unknown_usage_events=unknown_events,
+                        processes=processes,
+                        containers=containers,
                         error_type=type(exc).__name__,
                         error=error_text[:1000],
+                        champion_verification=(
+                            {"status": "VERIFIED", **champion_proof}
+                            if champion_proof is not None
+                            else {"status": "REJECTED", "reason": champion_rejection}
+                        ),
                         evidence=dict(
                             campaign_db_sha256=digest(paths.db),
                             usage_sha256=(digest(usage_path) if usage_path.is_file() else None),
                         ),
                     ),
                 )
+                if candidate is not None and champion_proof is not None:
+                    record(
+                        arm / "result.json",
+                        dict(
+                            campaign=campaign,
+                            finish=time.time(),
+                            processes=processes,
+                            containers=containers,
+                            disposition="STOPPED_AFTER_AGENT_TIMEOUT_WITH_VERIFIED_CHAMPION",
+                            completed_normally=False,
+                            reliability_status="ENGINE_AGENT_TIMEOUT",
+                            usage_status="UNKNOWN",
+                            unknown_usage_events=unknown_events,
+                            failure_sha256=failure_sha,
+                            verified_champion=champion_proof,
+                        ),
+                    )
+                    return candidate
                 raise
             record(
                 arm / "result.json",
@@ -656,7 +814,29 @@ def run_pair(series, plan, row):
         outcome = read(folder / system / "result.json")
         require(not outcome["processes"] and not outcome["containers"], "cleanup incomplete")
     require(not _active_containers() and not _active_processes(), "post-run resources present")
-    return record(folder / "frozen.json", dict(hashes=hashes, manifest=mh, at=time.time()))
+    frozen = dict(hashes=hashes, manifest=mh, at=time.time())
+    engine_outcome = read(folder / "engine" / "result.json")
+    if engine_outcome.get("disposition") == "STOPPED_AFTER_AGENT_TIMEOUT_WITH_VERIFIED_CHAMPION":
+        direct_outcome = read(folder / "direct" / "result.json")["result"]
+        failure_path = folder / "engine" / "failure.json"
+        require(
+            engine_outcome.get("completed_normally") is False
+            and engine_outcome.get("usage_status") == "UNKNOWN"
+            and engine_outcome.get("failure_sha256") == digest(failure_path)
+            and engine_outcome.get("verified_champion", {}).get("candidate_sha256") == hashes["engine"],
+            "verified-champion timeout disposition changed before pair freeze",
+        )
+        frozen.update(
+            pair_disposition="QUALITY_ONLY_TIMEOUT_CHAMPION",
+            reliability_status="ENGINE_AGENT_TIMEOUT",
+            cost_usage_status="UNKNOWN",
+            usage_unknown_events=engine_outcome.get("unknown_usage_events"),
+            direct_status=direct_outcome.get("status"),
+            direct_usage_unknown=direct_outcome.get("usage_unknown"),
+            engine_failure_sha256=digest(failure_path),
+            verified_engine_champion=engine_outcome["verified_champion"],
+        )
+    return record(folder / "frozen.json", frozen)
 
 
 def freeze_all(series, rows, plan):
