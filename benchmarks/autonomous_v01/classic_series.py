@@ -302,6 +302,23 @@ class TimedEngine(Engine):
             MODEL_CALL_RESERVE_SECONDS if kind == "agent" else 0
         )
 
+    def _pivot_budget_or_pause(self):
+        if self.deadline - time.monotonic() <= self._deadline_reserve_seconds(
+            "agent", self.minimum + 2
+        ):
+            trigger = max(
+                (int(row["ordinal"]) for row in self.store.experiments()), default=0,
+            )
+            self.store.event("PIVOT_PROPOSAL_BLOCKED", {
+                "trigger_experiment_ordinal": trigger,
+                "reason": StopReason.BUDGET_EXHAUSTED.value,
+                "agent_call_started": False,
+            })
+            self.store.conn.commit()
+            self._stop(StopReason.PAUSED_NEEDS_INPUT)
+            return True
+        return super()._pivot_budget_or_pause()
+
     def _budget_or_stop(self, kind, stage=None):
         if super()._budget_or_stop(kind, stage):
             return True
@@ -639,7 +656,10 @@ def run_engine(folder, row, manifest):
             )
         finally:
             store.close()
-    require(result["status"] in {"GOAL_MET", "STOPPED"}, "Engine did not finish normally")
+    require(
+        result["status"] in {"GOAL_MET", "STOPPED", "PAUSED_NEEDS_INPUT"},
+        "Engine did not finish normally",
+    )
     snapshot = result["champion_snapshot"]
     require(snapshot is not None, "no verified Engine champion")
     return subprocess.check_output(

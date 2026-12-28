@@ -235,6 +235,31 @@ def test_timed_engine_agent_timeout_preserves_evaluator_reserve(monkeypatch):
     assert engine._agent_timeout(900) == 1
 
 
+def test_timed_engine_pivot_budget_gate_blocks_before_reserved_tail(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(series.time, "monotonic", lambda: 100.0)
+    engine = object.__new__(series.TimedEngine)
+    engine.deadline = 185.0
+    engine.minimum = 30
+    engine.store = SimpleNamespace(
+        experiments=lambda: [{"ordinal": 5}],
+        event=lambda name, payload: events.append((name, payload)),
+        conn=SimpleNamespace(commit=lambda: None),
+    )
+    events = []
+    stopped = []
+    monkeypatch.setattr(engine, "_stop", lambda reason: stopped.append(reason))
+
+    assert engine._pivot_budget_or_pause() is True
+    assert events == [("PIVOT_PROPOSAL_BLOCKED", {
+        "trigger_experiment_ordinal": 5,
+        "reason": series.StopReason.BUDGET_EXHAUSTED.value,
+        "agent_call_started": False,
+    })]
+    assert stopped == [series.StopReason.PAUSED_NEEDS_INPUT]
+
+
 def test_timed_engine_agent_timeout_preserves_model_and_evaluator_reserves(monkeypatch):
     monkeypatch.setattr(series.time, "monotonic", lambda: 100.0)
     engine = object.__new__(series.TimedEngine)
@@ -316,6 +341,66 @@ def test_run_engine_records_propose_timeout_as_unresolved_without_retry(tmp_path
     assert failure["retry"] == "PROHIBITED"
     assert failure["evidence"]["usage_sha256"] == series.digest(usage)
     assert not (folder / "engine" / "result.json").exists()
+
+
+def test_run_engine_exports_champion_after_clean_needs_input_pause(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    folder = tmp_path / "attempt"
+    repo = folder / "initial"
+    repo.mkdir(parents=True)
+    candidate_path = "candidate.py"
+    (repo / candidate_path).write_text("baseline")
+    task = dict(task_id="test-task", adapter=dict(
+        candidate_path=candidate_path, direction="MAXIMIZE", metric_field="score"
+    ))
+    row = dict(task=task, source_task_root=str(tmp_path / "source"),
+               starter_sha256=series.digest(repo / candidate_path))
+    state = folder / "engine" / "state"
+    workspace = state / "workspace"
+
+    class Store:
+        def __init__(self, path):
+            self.conn = SimpleNamespace(commit=lambda: None)
+
+        def close(self):
+            pass
+
+    class Lock:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class PausedEngine:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self):
+            return {"status": "PAUSED_NEEDS_INPUT", "champion_snapshot": "snapshot"}
+
+    monkeypatch.setattr(series, "capacity", lambda *args: 16000)
+    monkeypatch.setattr(series, "command", lambda *args: "")
+    monkeypatch.setattr(series.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(series.subprocess, "check_output", lambda *args, **kwargs: b"champion")
+    monkeypatch.setattr(
+        series, "RuntimePaths",
+        SimpleNamespace(for_repo=lambda *args: SimpleNamespace(root=state, db=state / "db", workspace=workspace)),
+    )
+    monkeypatch.setattr(series, "CampaignLock", Lock)
+    monkeypatch.setattr(series, "CampaignStore", Store)
+    monkeypatch.setattr(series, "WorkspaceManager", lambda *args: object())
+    monkeypatch.setattr(series, "TimedEngine", PausedEngine)
+    monkeypatch.setattr(series, "_active_processes", lambda: [])
+    monkeypatch.setattr(series, "_active_containers", lambda: [])
+
+    assert series.run_engine(folder, row, "manifest") == b"champion"
+    result = json.loads((folder / "engine" / "result.json").read_text())
+    assert result["campaign"]["status"] == "PAUSED_NEEDS_INPUT"
 
 
 def test_timed_out_direct_artifact_is_kept_but_engine_timeout_blocks_pair_freeze(
