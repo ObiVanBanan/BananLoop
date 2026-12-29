@@ -64,8 +64,41 @@ class PublicCPUDecoderError(RuntimeError):
     """The public CPU-decoder inputs or DEV result failed validation."""
 
     def __init__(self, message: str, *, failure_code: str = "PUBLIC_DEV_CPUDECODER_FAILURE"):
-        super().__init__(message)
         self.failure_code = failure_code
+        # A stable code survives subprocess traceback truncation without
+        # copying candidate output or arbitrary container text into the error.
+        super().__init__(f"{failure_code}: {message}")
+
+
+def _aggregate_failure_code(result: Any, expected_seeds: tuple[int, ...]) -> str | None:
+    """Classify a rejected public aggregate without retaining candidate values."""
+    if not isinstance(result, dict):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_NOT_OBJECT"
+    metric = result.get("metric")
+    if (not isinstance(metric, (int, float)) or isinstance(metric, bool)
+            or not math.isfinite(metric)):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_METRIC_INVALID"
+    instances = result.get("per_instance")
+    if not isinstance(instances, list) or len(instances) != len(expected_seeds):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_INSTANCE_COUNT_INVALID"
+    if result.get("n_instances") != len(expected_seeds):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_INSTANCE_COUNT_INVALID"
+    if result.get("failure") not in (None, ""):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_REPORTED_FAILURE"
+    try:
+        seeds = [item["seed"] for item in instances]
+    except (KeyError, TypeError):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_INSTANCE_SHAPE_INVALID"
+    if seeds != list(expected_seeds):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_SEED_ORDER_INVALID"
+    try:
+        if any(not item["equivalent"] for item in instances):
+            return "PUBLIC_DEV_CPUDECODER_AGGREGATE_NON_EQUIVALENT"
+    except (KeyError, TypeError):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_INSTANCE_SHAPE_INVALID"
+    if result.get("n_equivalent") != len(expected_seeds):
+        return "PUBLIC_DEV_CPUDECODER_AGGREGATE_EQUIVALENCE_COUNT_INVALID"
+    return None
 
 
 def _sha(path: Path) -> str:
@@ -209,23 +242,19 @@ def evaluate_candidate(candidate: bytes, *, image: str = DEFAULT_IMAGE,
             )
         try:
             result = json.loads(lines[0])
-            metric = result["metric"]
-            instances = result["per_instance"]
-            if (not isinstance(metric, (int, float)) or isinstance(metric, bool)
-                    or not math.isfinite(metric) or len(instances) != len(PUBLIC_SEEDS)
-                    or result.get("n_instances") != len(PUBLIC_SEEDS)
-                    or result.get("n_equivalent") != len(PUBLIC_SEEDS)
-                    or result.get("failure") not in (None, "")):
-                raise ValueError
-            if [item["seed"] for item in instances] != list(PUBLIC_SEEDS):
-                raise ValueError
-            if any(not item["equivalent"] for item in instances):
-                raise ValueError
-        except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+        except (ValueError, TypeError, json.JSONDecodeError):
             raise PublicCPUDecoderError(
-                "public benchmark result is malformed or not equivalent",
-                failure_code="PUBLIC_DEV_CPUDECODER_AGGREGATE_INVALID",
+                "public benchmark aggregate is not valid JSON",
+                failure_code="PUBLIC_DEV_CPUDECODER_AGGREGATE_JSON_INVALID",
             ) from None
+        failure_code = _aggregate_failure_code(result, PUBLIC_SEEDS)
+        if failure_code is not None:
+            raise PublicCPUDecoderError(
+                "public benchmark aggregate failed its pinned schema or equivalence checks",
+                failure_code=failure_code,
+            )
+        metric = result["metric"]
+        instances = result["per_instance"]
         return {"status": "GRADED", "metric": float(metric), "cell_count": len(instances),
                 "seeds": list(PUBLIC_SEEDS), "elapsed_seconds": round(time.monotonic() - started, 3),
                 "candidate_sha256": hashlib.sha256(candidate).hexdigest(),

@@ -57,8 +57,21 @@ def test_cpu_decoder_public_evaluator_rejects_non_equivalent_instance(monkeypatc
         "_run_bounded_container",
         lambda *args, **kwargs: dev._RESULT_PREFIX + json.dumps(_record(equivalent=2)),
     )
-    with pytest.raises(dev.PublicCPUDecoderError, match="not equivalent"):
+    with pytest.raises(dev.PublicCPUDecoderError, match="schema or equivalence") as caught:
         dev.evaluate_candidate(b"candidate")
+    assert caught.value.failure_code == "PUBLIC_DEV_CPUDECODER_AGGREGATE_NON_EQUIVALENT"
+    assert str(caught.value).startswith(caught.value.failure_code + ":")
+
+
+def test_cpu_decoder_aggregate_failure_codes_are_structured_and_value_free():
+    record = _record(equivalent=2)
+    assert dev._aggregate_failure_code(record, dev.PUBLIC_SEEDS) == (
+        "PUBLIC_DEV_CPUDECODER_AGGREGATE_NON_EQUIVALENT"
+    )
+    record["metric"] = float("nan")
+    assert dev._aggregate_failure_code(record, dev.PUBLIC_SEEDS) == (
+        "PUBLIC_DEV_CPUDECODER_AGGREGATE_METRIC_INVALID"
+    )
 
 
 def test_cpu_decoder_public_evaluator_preserves_bounded_container_failure_code(monkeypatch):

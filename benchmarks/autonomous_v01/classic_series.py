@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -35,6 +36,7 @@ DURATION = 600
 MODEL_CALL_RESERVE_SECONDS = 60
 MODEL = "gpt-6-luna"
 EFFORT = "medium"
+PUBLIC_DEV_FAILURE_CODE = re.compile(r"PUBLIC_DEV_[A-Z0-9_]{1,72}")
 
 
 def require(condition, explanation):
@@ -48,6 +50,13 @@ def read(path):
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def safe_public_dev_failure_codes(error_text):
+    """Keep only fixed-format public evaluator codes from subprocess errors."""
+    if not isinstance(error_text, str):
+        return []
+    return sorted(set(PUBLIC_DEV_FAILURE_CODE.findall(error_text)))
 
 
 def attempt_id(row):
@@ -678,6 +687,7 @@ def run_engine(folder, row, manifest):
                         containers=containers,
                         error_type=type(exc).__name__,
                         error=error_text[:1000],
+                        public_dev_failure_codes=safe_public_dev_failure_codes(error_text),
                         champion_verification=(
                             {"status": "VERIFIED", **champion_proof}
                             if champion_proof is not None

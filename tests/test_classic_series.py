@@ -6,6 +6,14 @@ import pytest
 from benchmarks.autonomous_v01 import classic_series as series, host_evaluator_worker as worker
 
 
+def test_safe_public_dev_failure_codes_survive_truncated_traceback():
+    error = "traceback " + ("x" * 4000) + " PUBLIC_DEV_CPUDECODER_AGGREGATE_NON_EQUIVALENT"
+    assert series.safe_public_dev_failure_codes(error) == [
+        "PUBLIC_DEV_CPUDECODER_AGGREGATE_NON_EQUIVALENT"
+    ]
+    assert series.safe_public_dev_failure_codes("Bearer do-not-copy") == []
+
+
 def fixtures(tmp_path):
     rows = []
     for i in range(12):
