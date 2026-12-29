@@ -264,6 +264,66 @@ def validate_prior_attempts(prior_attempts):
             raise RuntimeError("unknown prior attempt status")
 
 
+def validate_continuation(parent, continuation):
+    require(
+        isinstance(continuation, dict)
+        and continuation.get("schema") == "bl043-continuation-v2"
+        and continuation.get("historical_records"),
+        "continuation history missing",
+    )
+    parent_root = Path(parent).resolve(strict=True)
+    require(
+        digest(parent_root / "plan.json") == continuation["parent_plan_sha256"],
+        "parent plan changed",
+    )
+    for history in continuation["historical_records"]:
+        relative_folder = Path(history.get("folder", history["task_id"]))
+        require(
+            not relative_folder.is_absolute() and ".." not in relative_folder.parts,
+            "historical folder escaped parent series",
+        )
+        historic_task = parent_root / relative_folder
+        require(
+            not historic_task.is_symlink()
+            and historic_task.is_dir()
+            and historic_task.resolve(strict=True).is_relative_to(parent_root),
+            "historical folder is missing or unsafe",
+        )
+        evidence_name = Path(history["evidence_file"])
+        require(
+            not evidence_name.is_absolute() and ".." not in evidence_name.parts,
+            "historical evidence path is unsafe",
+        )
+        evidence = historic_task / evidence_name
+        require(
+            not evidence.is_symlink()
+            and evidence.is_file()
+            and digest(evidence) == history["evidence_sha256"],
+            "historical evidence changed",
+        )
+        if history["status"] == "FROZEN_PAIR_LEGACY_PLAN":
+            frozen = read(evidence)
+            require(
+                frozen["manifest"] == digest(historic_task / "manifest.json")
+                and frozen["hashes"]["direct"]
+                == digest(historic_task / "direct" / "frozen-candidate.py")
+                and frozen["hashes"]["engine"]
+                == digest(historic_task / "engine" / "frozen-candidate.py"),
+                "historical frozen pair binding mismatch",
+            )
+        elif history["status"] == "DIRECT_INTERRUPTED_UNKNOWN_ENGINE_NOT_STARTED":
+            interrupted = read(evidence)["result"]
+            require(
+                interrupted["status"] == "INTERRUPTED_UNKNOWN"
+                and interrupted["host_evaluator"]["status"] == "UNKNOWN"
+                and not (historic_task / "engine" / "started.json").exists()
+                and not (historic_task / "engine" / "result.json").exists(),
+                "historical unknown Direct evidence changed",
+            )
+        else:
+            raise RuntimeError("unknown historical record status")
+
+
 def record(path, value):
     data = json.dumps(value, sort_keys=True, indent=2, allow_nan=False).encode()
     with path.open("xb") as stream:
@@ -1266,40 +1326,9 @@ def main():
     require(not (attempt_ids & set(saved)), "attempt_id collides with saved pair")
     validate_prior_attempts(config.get("prior_attempts", []))
     continuation = config.get("continuation")
-    require(
-        isinstance(continuation, dict)
-        and continuation.get("schema") == "bl043-continuation-v2"
-        and continuation.get("parent_series")
-        and continuation.get("historical_records"),
-        "continuation history missing",
-    )
-    parent = Path(continuation["parent_series"])
-    require(digest(parent / "plan.json") == continuation["parent_plan_sha256"], "parent plan changed")
-    for history in continuation["historical_records"]:
-        historic_task = parent / history["task_id"]
-        evidence = historic_task / history["evidence_file"]
-        require(digest(evidence) == history["evidence_sha256"], "historical evidence changed")
-        if history["status"] == "FROZEN_PAIR_LEGACY_PLAN":
-            frozen = read(evidence)
-            require(
-                frozen["manifest"] == digest(historic_task / "manifest.json")
-                and frozen["hashes"]["direct"]
-                == digest(historic_task / "direct" / "frozen-candidate.py")
-                and frozen["hashes"]["engine"]
-                == digest(historic_task / "engine" / "frozen-candidate.py"),
-                "legacy frozen pair binding mismatch",
-            )
-        elif history["status"] == "DIRECT_INTERRUPTED_UNKNOWN_ENGINE_NOT_STARTED":
-            interrupted = read(evidence)["result"]
-            require(
-                interrupted["status"] == "INTERRUPTED_UNKNOWN"
-                and interrupted["host_evaluator"]["status"] == "UNKNOWN"
-                and not (historic_task / "engine" / "started.json").exists()
-                and not (historic_task / "engine" / "result.json").exists(),
-                "legacy unknown arm was not preserved",
-            )
-        else:
-            raise RuntimeError("unknown historical record status")
+    require(isinstance(continuation, dict), "continuation history missing")
+    require(continuation.get("parent_series"), "continuation parent missing")
+    validate_continuation(continuation["parent_series"], continuation)
     with (resolve_daily_ledger_path().parent / "classic.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for row in config["rows"]:

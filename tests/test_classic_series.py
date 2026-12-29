@@ -79,6 +79,41 @@ def test_engine_arm_rechecks_cate_floor_before_creating_arm(tmp_path, monkeypatc
     assert not (folder / "engine").exists()
 
 
+def test_continuation_history_supports_attempt_scoped_folders(tmp_path):
+    parent = tmp_path / "parent-series"
+    parent.mkdir()
+    plan = parent / "plan.json"
+    plan.write_text("{}")
+    attempt = parent / "task--attempt-4"
+    direct = attempt / "direct" / "result.json"
+    direct.parent.mkdir(parents=True)
+    direct.write_text(json.dumps({
+        "result": {
+            "status": "INTERRUPTED_UNKNOWN",
+            "host_evaluator": {"status": "UNKNOWN"},
+        }
+    }))
+    continuation = {
+        "schema": "bl043-continuation-v2",
+        "parent_series": str(parent),
+        "parent_plan_sha256": series.digest(plan),
+        "historical_records": [{
+            "task_id": "task",
+            "attempt_id": "task--attempt-4",
+            "folder": "task--attempt-4",
+            "evidence_file": "direct/result.json",
+            "evidence_sha256": series.digest(direct),
+            "status": "DIRECT_INTERRUPTED_UNKNOWN_ENGINE_NOT_STARTED",
+        }],
+    }
+
+    series.validate_continuation(parent, continuation)
+
+    continuation["historical_records"][0]["folder"] = "../outside"
+    with pytest.raises(RuntimeError, match="escaped parent series"):
+        series.validate_continuation(parent, continuation)
+
+
 def fixtures(tmp_path):
     rows = []
     for i in range(12):
