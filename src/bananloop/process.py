@@ -235,17 +235,31 @@ def run_process(
         raise ProcessError(f"cannot start process: {argv!r}: {exc}") from exc
     deadline = time.monotonic() + timeout
     pending_input = input_bytes if binary else input_text
+    partial_stdout: str | bytes = b"" if binary else ""
+    partial_stderr: str | bytes = b"" if binary else ""
+    timed_out = False
     try:
         while True:
             check_process_control()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ProcessError(f"process timed out after {timeout}s: {argv!r}")
+                timed_out = True
+                break
             try:
                 stdout, stderr = proc.communicate(input=pending_input, timeout=min(0.1, remaining))
                 check_process_control()
                 break
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as exc:
+                # communicate() retains captured output on timeout. Keep it so
+                # callers can parse complete terminal receipts that arrived
+                # before a wrapper stalled; absent/incomplete receipts remain
+                # unknown to the caller's parser.
+                output = exc.output
+                error = exc.stderr
+                if output is not None:
+                    partial_stdout = output
+                if error is not None:
+                    partial_stderr = error
                 pending_input = None
     finally:
         # Also clean children left behind after a successful parent exit.
@@ -253,6 +267,14 @@ def run_process(
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream is not None:
                 stream.close()
+    if timed_out:
+        if not binary:
+            if isinstance(partial_stdout, bytes):
+                partial_stdout = partial_stdout.decode("utf-8", "replace")
+            if isinstance(partial_stderr, bytes):
+                partial_stderr = partial_stderr.decode("utf-8", "replace")
+        result = ProcessResult(proc.returncode, partial_stdout, partial_stderr)
+        raise ProcessError(f"process timed out after {timeout}s: {argv!r}", result)
     result = ProcessResult(proc.returncode, stdout, stderr)
     if check and result.returncode != 0:
         details: list[str] = []

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from bananloop.process import ProcessCancelled, ProcessError, process_control, run_process
+from bananloop.token_budget import parse_codex_usage
 
 
 def test_process_error_includes_stdout_and_stderr(tmp_path: Path):
@@ -72,3 +73,39 @@ def test_cancellation_stops_child_work(tmp_path: Path, reason):
     assert ready.exists()
     time.sleep(2.1)
     assert not escaped.exists(), "child kept running after its action was cancelled"
+
+
+def test_timeout_preserves_partial_jsonl_terminal_usage_receipt(tmp_path: Path):
+    script = tmp_path / "receipt_then_stall.py"
+    script.write_text(
+        "import json,time\n"
+        "print(json.dumps({'type':'turn.completed','usage':{"
+        "'input_tokens':17,'output_tokens':5,'cached_input_tokens':9}}),flush=True)\n"
+        "time.sleep(10)\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ProcessError, match="process timed out") as excinfo:
+        run_process([sys.executable, str(script)], cwd=tmp_path, timeout=0.3)
+
+    assert excinfo.value.result is not None
+    assert parse_codex_usage(excinfo.value.result.stdout) == {
+        "input_tokens": 17,
+        "output_tokens": 5,
+        "cached_input_tokens": 9,
+    }
+
+
+def test_timeout_without_terminal_receipt_remains_usage_unknown(tmp_path: Path):
+    script = tmp_path / "incomplete_turn_then_stall.py"
+    script.write_text(
+        "import time\nprint('{\"type\":\"turn.started\"}',flush=True)\n"
+        "time.sleep(10)\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ProcessError, match="process timed out") as excinfo:
+        run_process([sys.executable, str(script)], cwd=tmp_path, timeout=0.3)
+
+    assert excinfo.value.result is not None
+    assert parse_codex_usage(excinfo.value.result.stdout) is None

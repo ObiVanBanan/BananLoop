@@ -248,7 +248,7 @@ def test_real_controlled_process_timeout_keeps_only_verified_champion(tmp_path, 
     monkeypatch.setattr(series, "_active_processes", lambda: [])
     monkeypatch.setattr(series, "_active_containers", lambda: [])
 
-    task = {"task_id": "controlled-timeout", "adapter": {
+    task = {"task_id": "controlled-timeout", "resources": {"memory_mb": 1024, "cpus": 1}, "adapter": {
         "candidate_path": "candidate.py", "direction": "MAXIMIZE", "metric_field": "dev_score"
     }}
     row = {"task": task, "source_task_root": str(tmp_path), "starter_sha256": starter_sha}
@@ -269,7 +269,7 @@ def test_real_controlled_process_timeout_keeps_only_verified_champion(tmp_path, 
 
 
 def test_pair_freeze_marks_verified_timeout_as_quality_only(tmp_path, monkeypatch):
-    task = {"task_id": "controlled-timeout", "adapter": {
+    task = {"task_id": "controlled-timeout", "resources": {"memory_mb": 1024, "cpus": 1}, "adapter": {
         "candidate_path": "candidate.py", "direction": "MAXIMIZE", "metric_field": "dev_score"
     }}
     row = {

@@ -10,6 +10,7 @@ from bananloop.contracts import (
     AgentConfig, AgentRoleOverride, BudgetSpec, CampaignSpec, Direction, MetricSpec,
 )
 from bananloop.agents.codex import CodexAdapter
+from bananloop.process import ProcessError, ProcessResult
 from bananloop.token_budget import parse_codex_usage, model_tokens
 
 
@@ -112,3 +113,25 @@ def test_codex_jsonl_missing_usage_fails_closed(tmp_path: Path, monkeypatch):
     monkeypatch.setattr("bananloop.agents.codex.run_process", fake_run)
     with pytest.raises(AgentError, match="usage receipt"):
         adapter.execute({"role": "implement"}, tmp_path, timeout=30)
+
+
+def test_codex_adapter_recovers_terminal_usage_from_timed_out_process(tmp_path: Path, monkeypatch):
+    from bananloop.agents.base import AgentError
+
+    adapter = CodexAdapter()
+    adapter.meter_tokens = True
+    payload = json.dumps({"type": "turn.completed", "usage": {
+        "input_tokens": 31, "output_tokens": 7, "cached_input_tokens": 19,
+    }}) + "\n"
+    monkeypatch.setattr(adapter, "_resolved_command", lambda: ["codex"])
+
+    def fake_run(*args, **kwargs):
+        raise ProcessError("process timed out after 1s", ProcessResult(-15, payload, ""))
+
+    monkeypatch.setattr("bananloop.agents.codex.run_process", fake_run)
+    with pytest.raises(AgentError, match="timed out"):
+        adapter.execute({"role": "implement"}, tmp_path, timeout=1)
+
+    assert adapter.last_token_usage == {
+        "input_tokens": 31, "output_tokens": 7, "cached_input_tokens": 19,
+    }
