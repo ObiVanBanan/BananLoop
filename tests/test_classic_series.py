@@ -20,17 +20,18 @@ def test_cate_memory_admission_uses_evidence_scoped_eight_gib_floor():
         "resources": {"cpus": 8, "memory_mb": 14336},
     }
     with pytest.raises(RuntimeError, match="insufficient RAM"):
-        series.memory_admission(task, 8191, swap_total_mib=0, swap_free_mib=0)
+        series.memory_admission(task, 6143, swap_total_mib=0, swap_free_mib=0)
 
-    admitted = series.memory_admission(task, 8192, swap_total_mib=0, swap_free_mib=0)
+    admitted = series.memory_admission(task, 6144, swap_total_mib=0, swap_free_mib=0)
     assert admitted["policy"] == series.CATE_ADMISSION_POLICY
-    assert admitted["host_mem_floor_mib"] == 8192
+    assert admitted["host_mem_floor_mib"] == 6144
     assert admitted["task_container_memory_cap_mib"] == 14336
     assert admitted["cpus_required"] == 8
     assert admitted["baseline_cgroup_peak_bytes"] == 69_201_920
     assert admitted["candidate_may_use_more_than_baseline"] is True
     assert admitted["swap_total_mib"] == admitted["swap_free_mib"] == 0
-    assert series.CATE_ADMISSION_PLAN["host_available_floor_mib"] == 8192
+    assert "OOM" in admitted["candidate_memory_risk"]
+    assert series.CATE_ADMISSION_PLAN["host_available_floor_mib"] == 6144
     assert series.CATE_ADMISSION_PLAN["container_memory_cap_mib"] == 14336
     assert series.CATE_ADMISSION_PLAN["cpus"] == 8
     assert series.CATE_ADMISSION_PLAN["smoke_assessment_sha256"] == (
@@ -47,7 +48,7 @@ def test_non_cate_memory_admission_keeps_pinned_task_requirement():
         "resources": {"cpus": 8, "memory_mb": 14336},
     }
     with pytest.raises(RuntimeError, match="insufficient RAM"):
-        series.memory_admission(task, 8192, swap_total_mib=0, swap_free_mib=0)
+        series.memory_admission(task, 6143, swap_total_mib=0, swap_free_mib=0)
 
     admitted = series.memory_admission(task, 14336, swap_total_mib=0, swap_free_mib=0)
     assert admitted["policy"] == "pinned-task-resource-envelope-v1"
@@ -68,7 +69,7 @@ def test_engine_arm_rechecks_cate_floor_before_creating_arm(tmp_path, monkeypatc
     monkeypatch.setattr(
         series,
         "capacity",
-        lambda *args: series.memory_admission(task, 8191, swap_total_mib=0, swap_free_mib=0)[
+        lambda *args: series.memory_admission(task, 6143, swap_total_mib=0, swap_free_mib=0)[
             "host_mem_available_mib"
         ],
     )

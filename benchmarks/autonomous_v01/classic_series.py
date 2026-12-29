@@ -37,10 +37,10 @@ MODEL_CALL_RESERVE_SECONDS = 60
 MODEL = "gpt-6-luna"
 EFFORT = "medium"
 CATE_TASK_ID = "causalpfn-cate-pehe-ihdp-surfaceb"
-CATE_MEMORY_FLOOR_MIB = 8 * 1024
+CATE_MEMORY_FLOOR_MIB = 6 * 1024
 # Pinned baseline smoke only; this is not a bound for generated candidates.
 CATE_BASELINE_CGROUP_PEAK_BYTES = 69_201_920
-CATE_ADMISSION_POLICY = "bl043-cate-baseline-measured-8g-v1"
+CATE_ADMISSION_POLICY = "bl043-cate-baseline-measured-6g-v2"
 CATE_ADMISSION_PLAN = {
     "schema": "bl043-profile-memory-admission-v1",
     "task_id": CATE_TASK_ID,
@@ -50,8 +50,9 @@ CATE_ADMISSION_PLAN = {
     "measured_baseline_cgroup_peak_bytes": CATE_BASELINE_CGROUP_PEAK_BYTES,
     "smoke_assessment_sha256": "4061872dcfbbec063cf779955472b473059eefef4ba1b013bc914385202a4ee2",
     "candidate_memory_risk": (
-        "Generated candidates may use substantially more memory than the measured baseline; "
-        "the 14 GiB container limit remains unchanged."
+        "Generated candidates may use substantially more memory than the measured baseline. "
+        "With 6 GiB host MemAvailable and the unchanged 14 GiB container cap, a heavier "
+        "candidate can cause host memory pressure or OOM; do not retry an OOM or UNKNOWN outcome."
     ),
 }
 PUBLIC_DEV_FAILURE_CODE = re.compile(r"PUBLIC_DEV_[A-Z0-9_]{1,72}")
