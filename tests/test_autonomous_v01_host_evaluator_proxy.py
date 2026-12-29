@@ -103,7 +103,8 @@ def test_host_proxy_returns_budget_exhausted_before_short_act_panel_dispatch(tmp
     runtime["dev_command"][runtime["dev_command"].index(TASK_ID)] = task_id
     proxy = HostEvaluatorProxy(
         task=task, repo=repo, arm_root=arm, runtime=runtime,
-        deadline=ArmDeadline.start(75), binding=TEST_BINDING,
+        # About 262 seconds remains after cleanup reserve, matching the failed arm.
+        deadline=ArmDeadline.start(322), binding=TEST_BINDING,
         arm_id=f"{task_id}--codex_direct",
     )
     proxy.start()
@@ -120,8 +121,8 @@ def test_host_proxy_returns_budget_exhausted_before_short_act_panel_dispatch(tmp
     assert summary["failure_count"] == 0
     record = json.loads((arm / "host-evaluator-feedback.jsonl").read_text().splitlines()[0])
     assert record["status"] == "BUDGET_EXHAUSTED"
-    assert record["required_timeout_seconds"] == 30
-    assert record["available_timeout_seconds"] < 30
+    assert record["required_timeout_seconds"] == 305
+    assert record["available_timeout_seconds"] < 305
 
 
 @POSIX_QUEUE_ONLY

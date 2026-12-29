@@ -36,8 +36,10 @@ HOST_EVALUATOR_STARTUP_MARGIN_SECONDS = 5
 PUBLIC_DEV_MIN_PANEL_SECONDS = {
     # Two pilot draws, each with a 60 second candidate execution floor.
     "cpu-llm-decode-throughput": 2 * 60 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
-    # ACT's pinned eight-case scorer took up to 24 seconds in the recorded arm.
-    "act-tensor-sparse-panel-imputation-r2": 25 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
+    # ACT's latest pinned panel hit its arm-capped timeout at 261 seconds.
+    # This is an admission floor, not a completion guarantee; later overruns
+    # remain unresolved because candidate and infrastructure time are not separable.
+    "act-tensor-sparse-panel-imputation-r2": 300 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
     # HiCard's pinned 24-case scorer used up to 46 seconds in the recorded arm.
     "hicard-latent-encoder": 45 + HOST_EVALUATOR_STARTUP_MARGIN_SECONDS,
 }
