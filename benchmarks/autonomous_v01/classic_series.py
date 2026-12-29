@@ -36,6 +36,24 @@ DURATION = 600
 MODEL_CALL_RESERVE_SECONDS = 60
 MODEL = "gpt-6-luna"
 EFFORT = "medium"
+CATE_TASK_ID = "causalpfn-cate-pehe-ihdp-surfaceb"
+CATE_MEMORY_FLOOR_MIB = 8 * 1024
+# Pinned baseline smoke only; this is not a bound for generated candidates.
+CATE_BASELINE_CGROUP_PEAK_BYTES = 69_201_920
+CATE_ADMISSION_POLICY = "bl043-cate-baseline-measured-8g-v1"
+CATE_ADMISSION_PLAN = {
+    "schema": "bl043-profile-memory-admission-v1",
+    "task_id": CATE_TASK_ID,
+    "host_available_floor_mib": CATE_MEMORY_FLOOR_MIB,
+    "container_memory_cap_mib": 14336,
+    "cpus": 8,
+    "measured_baseline_cgroup_peak_bytes": CATE_BASELINE_CGROUP_PEAK_BYTES,
+    "smoke_assessment_sha256": "4061872dcfbbec063cf779955472b473059eefef4ba1b013bc914385202a4ee2",
+    "candidate_memory_risk": (
+        "Generated candidates may use substantially more memory than the measured baseline; "
+        "the 14 GiB container limit remains unchanged."
+    ),
+}
 PUBLIC_DEV_FAILURE_CODE = re.compile(r"PUBLIC_DEV_[A-Z0-9_]{1,72}")
 
 
@@ -278,10 +296,55 @@ def inventory(task, source):
     return {"task": task, "starter_sha256": digest(code), "source_task_root": str(src)}
 
 
-def capacity(folder, task):
-    mem = int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]) // 1024
+def memory_admission(task, available_mib, swap_total_mib=None, swap_free_mib=None):
+    if swap_total_mib is None or swap_free_mib is None:
+        meminfo = Path("/proc/meminfo").read_text()
+        values = {
+            name: int(meminfo.split(f"{name}:")[1].split()[0]) // 1024
+            for name in ("SwapTotal", "SwapFree")
+        }
+        swap_total_mib = values["SwapTotal"]
+        swap_free_mib = values["SwapFree"]
     resources = task["resources"]
-    require(mem >= resources["memory_mb"], "insufficient RAM")
+    task_id = task["task_id"]
+    is_cate = task_id == CATE_TASK_ID
+    if is_cate:
+        require(
+            resources["memory_mb"] == CATE_ADMISSION_PLAN["container_memory_cap_mib"]
+            and resources["cpus"] == CATE_ADMISSION_PLAN["cpus"],
+            "CausalPFN resource pins changed",
+        )
+    floor = CATE_MEMORY_FLOOR_MIB if is_cate else resources["memory_mb"]
+    require(available_mib >= floor, "insufficient RAM")
+    return {
+        "policy": CATE_ADMISSION_POLICY if is_cate else "pinned-task-resource-envelope-v1",
+        "task_id": task_id,
+        "host_mem_available_mib": available_mib,
+        "host_mem_floor_mib": floor,
+        "task_container_memory_cap_mib": resources["memory_mb"],
+        "cpus_required": resources["cpus"],
+        "swap_total_mib": swap_total_mib,
+        "swap_free_mib": swap_free_mib,
+        "baseline_cgroup_peak_bytes": CATE_BASELINE_CGROUP_PEAK_BYTES if is_cate else None,
+        "candidate_may_use_more_than_baseline": is_cate,
+        "candidate_memory_risk": CATE_ADMISSION_PLAN["candidate_memory_risk"] if is_cate else None,
+    }
+
+
+def capacity(folder, task):
+    meminfo = Path("/proc/meminfo").read_text()
+    meminfo_values = {
+        name: int(meminfo.split(f"{name}:")[1].split()[0]) // 1024
+        for name in ("MemAvailable", "SwapTotal", "SwapFree")
+    }
+    mem = meminfo_values["MemAvailable"]
+    memory_admission(
+        task,
+        mem,
+        swap_total_mib=meminfo_values["SwapTotal"],
+        swap_free_mib=meminfo_values["SwapFree"],
+    )
+    resources = task["resources"]
     require(len(os.sched_getaffinity(0)) >= resources["cpus"], "insufficient CPU")
     require(
         shutil.disk_usage(folder).free // 2**20 >= resources["storage_mb"], "insufficient storage"
@@ -546,7 +609,13 @@ def run_engine(folder, row, manifest):
     deadline = time.monotonic() + DURATION
     record(
         arm / "started.json",
-        dict(start=start, deadline=start + DURATION, manifest=manifest, ram_mib=pre),
+        dict(
+            start=start,
+            deadline=start + DURATION,
+            manifest=manifest,
+            ram_mib=pre,
+            memory_admission=memory_admission(task, pre),
+        ),
     )
     evaluator = shlex.join(
         [
@@ -747,6 +816,7 @@ def run_direct(folder, row, manifest, preflight, base):
     source = Path(row["source_task_root"])
     desc = folder / (tid + ".json")
     arm = folder / "direct"
+    pre = capacity(folder, task)
     arm.mkdir()
     binding = dict(
         candidate_source_sha=base,
@@ -769,7 +839,16 @@ def run_direct(folder, row, manifest, preflight, base):
     )
     usage = UsageLedger(arm / "usage.sqlite3")
     start = time.time()
-    record(arm / "started.json", dict(start=start, deadline=start + DURATION, binding=binding))
+    record(
+        arm / "started.json",
+        dict(
+            start=start,
+            deadline=start + DURATION,
+            binding=binding,
+            ram_mib=pre,
+            memory_admission=memory_admission(task, pre),
+        ),
+    )
     result = backend.run(aid + "--codex_direct", task, arm, start + DURATION, usage)
     record(
         arm / "result.json",
@@ -819,7 +898,15 @@ def run_pair(series, plan, row):
         folder / "manifest.json",
         dict(series=plan, base=base, runtime=desc, task_id=tid, attempt_id=aid),
     )
-    pre = record(folder / "preflight.json", dict(manifest=mh, ram_mib=ram, checked_at=time.time()))
+    pre = record(
+        folder / "preflight.json",
+        dict(
+            manifest=mh,
+            ram_mib=ram,
+            memory_admission=memory_admission(task, ram),
+            checked_at=time.time(),
+        ),
+    )
     ledger = DailyBudgetLedger(
         resolve_daily_ledger_path(), limit_seconds=CLASSIC_SERIES_LIMIT_SECONDS
     )
@@ -1155,6 +1242,12 @@ def main():
         return
     require(digest(plan) == args.plan_sha256, "supply exact plan digest to execute")
     config = read(plan)
+    has_cate = any(row["task"]["task_id"] == CATE_TASK_ID for row in config.get("rows", []))
+    if has_cate:
+        require(
+            config.get("memory_admission") == CATE_ADMISSION_PLAN,
+            "CausalPFN memory admission pin changed",
+        )
     require(
         config["source"] == source_sha
         and config["seconds"] == DURATION

@@ -14,6 +14,71 @@ def test_safe_public_dev_failure_codes_survive_truncated_traceback():
     assert series.safe_public_dev_failure_codes("Bearer do-not-copy") == []
 
 
+def test_cate_memory_admission_uses_evidence_scoped_eight_gib_floor():
+    task = {
+        "task_id": series.CATE_TASK_ID,
+        "resources": {"cpus": 8, "memory_mb": 14336},
+    }
+    with pytest.raises(RuntimeError, match="insufficient RAM"):
+        series.memory_admission(task, 8191, swap_total_mib=0, swap_free_mib=0)
+
+    admitted = series.memory_admission(task, 8192, swap_total_mib=0, swap_free_mib=0)
+    assert admitted["policy"] == series.CATE_ADMISSION_POLICY
+    assert admitted["host_mem_floor_mib"] == 8192
+    assert admitted["task_container_memory_cap_mib"] == 14336
+    assert admitted["cpus_required"] == 8
+    assert admitted["baseline_cgroup_peak_bytes"] == 69_201_920
+    assert admitted["candidate_may_use_more_than_baseline"] is True
+    assert admitted["swap_total_mib"] == admitted["swap_free_mib"] == 0
+    assert series.CATE_ADMISSION_PLAN["host_available_floor_mib"] == 8192
+    assert series.CATE_ADMISSION_PLAN["container_memory_cap_mib"] == 14336
+    assert series.CATE_ADMISSION_PLAN["cpus"] == 8
+    assert series.CATE_ADMISSION_PLAN["smoke_assessment_sha256"] == (
+        "4061872dcfbbec063cf779955472b473059eefef4ba1b013bc914385202a4ee2"
+    )
+    changed_resources = {**task, "resources": {"cpus": 8, "memory_mb": 8192}}
+    with pytest.raises(RuntimeError, match="resource pins changed"):
+        series.memory_admission(changed_resources, 8192, swap_total_mib=0, swap_free_mib=0)
+
+
+def test_non_cate_memory_admission_keeps_pinned_task_requirement():
+    task = {
+        "task_id": "hicard-latent-encoder",
+        "resources": {"cpus": 8, "memory_mb": 14336},
+    }
+    with pytest.raises(RuntimeError, match="insufficient RAM"):
+        series.memory_admission(task, 8192, swap_total_mib=0, swap_free_mib=0)
+
+    admitted = series.memory_admission(task, 14336, swap_total_mib=0, swap_free_mib=0)
+    assert admitted["policy"] == "pinned-task-resource-envelope-v1"
+    assert admitted["host_mem_floor_mib"] == 14336
+    assert admitted["task_container_memory_cap_mib"] == 14336
+    assert admitted["baseline_cgroup_peak_bytes"] is None
+    assert admitted["candidate_may_use_more_than_baseline"] is False
+
+
+def test_engine_arm_rechecks_cate_floor_before_creating_arm(tmp_path, monkeypatch):
+    task = {
+        "task_id": series.CATE_TASK_ID,
+        "resources": {"cpus": 8, "memory_mb": 14336},
+        "adapter": {"candidate_path": "estimator.py", "direction": "MINIMIZE"},
+    }
+    folder = tmp_path / "attempt"
+    folder.mkdir()
+    monkeypatch.setattr(
+        series,
+        "capacity",
+        lambda *args: series.memory_admission(task, 8191, swap_total_mib=0, swap_free_mib=0)[
+            "host_mem_available_mib"
+        ],
+    )
+
+    with pytest.raises(RuntimeError, match="insufficient RAM"):
+        series.run_engine(folder, {"task": task, "source_task_root": str(tmp_path)}, "manifest")
+
+    assert not (folder / "engine").exists()
+
+
 def fixtures(tmp_path):
     rows = []
     for i in range(12):
@@ -62,12 +127,17 @@ def test_freeze_is_required_and_score_direction_preserved(tmp_path, monkeypatch)
 
 
 def test_unknown_direct_is_recorded_without_replaying_or_starting_engine(tmp_path, monkeypatch):
-    task = dict(task_id="carps-test", adapter=dict(candidate_path="candidate.py"))
+    task = dict(
+        task_id="carps-test",
+        resources={"cpus": 8, "memory_mb": 14336},
+        adapter=dict(candidate_path="candidate.py"),
+    )
     row = dict(task=task, source_task_root="public")
     folder = tmp_path / task["task_id"]
     folder.mkdir()
     (folder / "carps-test.json").write_text('{"dev_command": []}')
     calls = []
+    admission_checks = []
 
     class Usage:
         def summary(self):
@@ -83,12 +153,14 @@ def test_unknown_direct_is_recorded_without_replaying_or_starting_engine(tmp_pat
 
     monkeypatch.setattr(series, "CodexDirectBackend", lambda **kwargs: Backend())
     monkeypatch.setattr(series, "UsageLedger", lambda path: Usage())
+    monkeypatch.setattr(series, "capacity", lambda *args: admission_checks.append(args) or 16000)
     monkeypatch.setattr(series, "_active_processes", lambda: [])
     monkeypatch.setattr(series, "_active_containers", lambda: [])
     assert series.run_direct(folder, row, "manifest", "preflight", "base") is None
     result = json.loads((folder / "direct/result.json").read_text())
     assert result["result"]["status"] == "INTERRUPTED_UNKNOWN"
     assert calls == ["carps-test--codex_direct"]
+    assert admission_checks == [(folder, task)]
     assert not (folder / "engine").exists()
 
 
@@ -329,7 +401,7 @@ def test_run_engine_records_propose_timeout_as_unresolved_without_retry(tmp_path
     repo = folder / "initial"
     repo.mkdir(parents=True)
     (repo / "candidate.py").write_text("baseline")
-    task = dict(task_id="test-task", adapter=dict(
+    task = dict(task_id="test-task", resources={"cpus": 8, "memory_mb": 14336}, adapter=dict(
         candidate_path="candidate.py", direction="MAXIMIZE", metric_field="score"
     ))
     row = dict(task=task, source_task_root=str(tmp_path / "source"), starter_sha256=series.digest(repo / "candidate.py"))
@@ -404,7 +476,7 @@ def test_run_engine_exports_champion_after_clean_needs_input_pause(tmp_path, mon
     repo.mkdir(parents=True)
     candidate_path = "candidate.py"
     (repo / candidate_path).write_text("baseline")
-    task = dict(task_id="test-task", adapter=dict(
+    task = dict(task_id="test-task", resources={"cpus": 8, "memory_mb": 14336}, adapter=dict(
         candidate_path=candidate_path, direction="MAXIMIZE", metric_field="score"
     ))
     row = dict(task=task, source_task_root=str(tmp_path / "source"),
@@ -436,7 +508,8 @@ def test_run_engine_exports_champion_after_clean_needs_input_pause(tmp_path, mon
         def run(self):
             return {"status": "PAUSED_NEEDS_INPUT", "champion_snapshot": "snapshot"}
 
-    monkeypatch.setattr(series, "capacity", lambda *args: 16000)
+    admission_checks = []
+    monkeypatch.setattr(series, "capacity", lambda *args: admission_checks.append(args) or 16000)
     monkeypatch.setattr(series, "command", lambda *args: "")
     monkeypatch.setattr(series.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0))
     monkeypatch.setattr(series.subprocess, "check_output", lambda *args, **kwargs: b"champion")
@@ -454,6 +527,7 @@ def test_run_engine_exports_champion_after_clean_needs_input_pause(tmp_path, mon
     assert series.run_engine(folder, row, "manifest") == b"champion"
     result = json.loads((folder / "engine" / "result.json").read_text())
     assert result["campaign"]["status"] == "PAUSED_NEEDS_INPUT"
+    assert admission_checks == [(folder, task)]
 
 
 def test_validate_prior_engine_failure_preserves_terminal_evidence(tmp_path):
@@ -547,7 +621,7 @@ def test_validate_prior_pre_dispatch_budget_cutoff_has_no_arm_or_reservation(tmp
 def test_timed_out_direct_artifact_is_kept_but_engine_timeout_blocks_pair_freeze(
     tmp_path, monkeypatch
 ):
-    task = dict(task_id="test-task", adapter={})
+    task = dict(task_id="test-task", resources={"cpus": 8, "memory_mb": 14336}, adapter={})
     row = dict(
         task=task,
         attempt_id="test-task--attempt-1",
@@ -665,6 +739,7 @@ def test_direct_attempt_id_does_not_replace_scorer_task_id(tmp_path, monkeypatch
 
     monkeypatch.setattr(series, "CodexDirectBackend", lambda **kwargs: Backend())
     monkeypatch.setattr(series, "UsageLedger", lambda path: Usage())
+    monkeypatch.setattr(series, "capacity", lambda *args: 16000)
     monkeypatch.setattr(series, "_active_processes", lambda: [])
     monkeypatch.setattr(series, "_active_containers", lambda: [])
 
