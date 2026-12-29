@@ -38,6 +38,25 @@ MODEL = "gpt-6-luna"
 EFFORT = "medium"
 CATE_TASK_ID = "causalpfn-cate-pehe-ihdp-surfaceb"
 CATE_MEMORY_FLOOR_MIB = 6 * 1024
+ACT_TASK_ID = "act-tensor-sparse-panel-imputation-r2"
+ACT_MEMORY_FLOOR_MIB = 12 * 1024
+# Pinned baseline smoke only; this is not a bound for generated candidates.
+ACT_BASELINE_CGROUP_PEAK_BYTES = 126_078_976
+ACT_ADMISSION_POLICY = "bl043-act-baseline-measured-12g-v1"
+ACT_ADMISSION_PLAN = {
+    "schema": "bl043-profile-memory-admission-v1",
+    "task_id": ACT_TASK_ID,
+    "host_available_floor_mib": ACT_MEMORY_FLOOR_MIB,
+    "container_memory_cap_mib": 14336,
+    "cpus": 8,
+    "measured_baseline_cgroup_peak_bytes": ACT_BASELINE_CGROUP_PEAK_BYTES,
+    "baseline_smoke_result_sha256": "921cfac0fa72e46b7b831b79df2237d37f45236c965b178161de4a208fabf2d4",
+    "candidate_memory_risk": (
+        "Generated ACT candidates may use substantially more memory than the measured baseline. "
+        "With a 12 GiB host MemAvailable floor and the unchanged 14 GiB container cap, a heavier "
+        "candidate can cause host memory pressure or OOM; do not retry an OOM or UNKNOWN outcome."
+    ),
+}
 # Pinned baseline smoke only; this is not a bound for generated candidates.
 CATE_BASELINE_CGROUP_PEAK_BYTES = 69_201_920
 CATE_ADMISSION_POLICY = "bl043-cate-baseline-measured-6g-v2"
@@ -369,16 +388,32 @@ def memory_admission(task, available_mib, swap_total_mib=None, swap_free_mib=Non
     resources = task["resources"]
     task_id = task["task_id"]
     is_cate = task_id == CATE_TASK_ID
+    is_act = task_id == ACT_TASK_ID
     if is_cate:
         require(
             resources["memory_mb"] == CATE_ADMISSION_PLAN["container_memory_cap_mib"]
             and resources["cpus"] == CATE_ADMISSION_PLAN["cpus"],
             "CausalPFN resource pins changed",
         )
-    floor = CATE_MEMORY_FLOOR_MIB if is_cate else resources["memory_mb"]
+    if is_act:
+        require(
+            resources["memory_mb"] == ACT_ADMISSION_PLAN["container_memory_cap_mib"]
+            and resources["cpus"] == ACT_ADMISSION_PLAN["cpus"],
+            "ACT resource pins changed",
+        )
+    floor = (
+        CATE_MEMORY_FLOOR_MIB if is_cate else
+        ACT_MEMORY_FLOOR_MIB if is_act else
+        resources["memory_mb"]
+    )
     require(available_mib >= floor, "insufficient RAM")
+    profile = CATE_ADMISSION_PLAN if is_cate else ACT_ADMISSION_PLAN if is_act else None
     return {
-        "policy": CATE_ADMISSION_POLICY if is_cate else "pinned-task-resource-envelope-v1",
+        "policy": (
+            CATE_ADMISSION_POLICY if is_cate else
+            ACT_ADMISSION_POLICY if is_act else
+            "pinned-task-resource-envelope-v1"
+        ),
         "task_id": task_id,
         "host_mem_available_mib": available_mib,
         "host_mem_floor_mib": floor,
@@ -386,9 +421,9 @@ def memory_admission(task, available_mib, swap_total_mib=None, swap_free_mib=Non
         "cpus_required": resources["cpus"],
         "swap_total_mib": swap_total_mib,
         "swap_free_mib": swap_free_mib,
-        "baseline_cgroup_peak_bytes": CATE_BASELINE_CGROUP_PEAK_BYTES if is_cate else None,
-        "candidate_may_use_more_than_baseline": is_cate,
-        "candidate_memory_risk": CATE_ADMISSION_PLAN["candidate_memory_risk"] if is_cate else None,
+        "baseline_cgroup_peak_bytes": profile["measured_baseline_cgroup_peak_bytes"] if profile else None,
+        "candidate_may_use_more_than_baseline": profile is not None,
+        "candidate_memory_risk": profile["candidate_memory_risk"] if profile else None,
     }
 
 
@@ -1308,6 +1343,12 @@ def main():
         require(
             config.get("memory_admission") == CATE_ADMISSION_PLAN,
             "CausalPFN memory admission pin changed",
+        )
+    has_act = any(row["task"]["task_id"] == ACT_TASK_ID for row in config.get("rows", []))
+    if has_act:
+        require(
+            config.get("memory_admission") == ACT_ADMISSION_PLAN,
+            "ACT memory admission pin changed",
         )
     require(
         config["source"] == source_sha

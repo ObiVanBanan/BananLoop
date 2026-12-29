@@ -42,6 +42,34 @@ def test_cate_memory_admission_uses_evidence_scoped_eight_gib_floor():
         series.memory_admission(changed_resources, 8192, swap_total_mib=0, swap_free_mib=0)
 
 
+def test_act_memory_admission_uses_measured_twelve_gib_floor():
+    task = {
+        "task_id": series.ACT_TASK_ID,
+        "resources": {"cpus": 8, "memory_mb": 14336},
+    }
+    with pytest.raises(RuntimeError, match="insufficient RAM"):
+        series.memory_admission(task, 12287, swap_total_mib=0, swap_free_mib=0)
+
+    admitted = series.memory_admission(task, 12288, swap_total_mib=0, swap_free_mib=0)
+    assert admitted["policy"] == series.ACT_ADMISSION_POLICY
+    assert admitted["host_mem_floor_mib"] == 12288
+    assert admitted["task_container_memory_cap_mib"] == 14336
+    assert admitted["cpus_required"] == 8
+    assert admitted["baseline_cgroup_peak_bytes"] == 126_078_976
+    assert admitted["candidate_may_use_more_than_baseline"] is True
+    assert admitted["swap_total_mib"] == admitted["swap_free_mib"] == 0
+    assert "OOM" in admitted["candidate_memory_risk"]
+    assert series.ACT_ADMISSION_PLAN["host_available_floor_mib"] == 12288
+    assert series.ACT_ADMISSION_PLAN["container_memory_cap_mib"] == 14336
+    assert series.ACT_ADMISSION_PLAN["cpus"] == 8
+    assert series.ACT_ADMISSION_PLAN["baseline_smoke_result_sha256"] == (
+        "921cfac0fa72e46b7b831b79df2237d37f45236c965b178161de4a208fabf2d4"
+    )
+    changed_resources = {**task, "resources": {"cpus": 4, "memory_mb": 14336}}
+    with pytest.raises(RuntimeError, match="ACT resource pins changed"):
+        series.memory_admission(changed_resources, 12288, swap_total_mib=0, swap_free_mib=0)
+
+
 def test_non_cate_memory_admission_keeps_pinned_task_requirement():
     task = {
         "task_id": "hicard-latent-encoder",
