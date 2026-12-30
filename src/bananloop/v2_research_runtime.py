@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
@@ -148,6 +149,502 @@ def _registered_experiment_decision_trace(
             "decision": {"stance": stance, "statement": row["statement"]},
         })
     return trace
+
+
+def _validate_child_verified_evaluation_refs(
+    *, database: Path, child_id: str, record: dict[str, Any],
+) -> None:
+    """Resolve persisted child receipts without opening a writable graph store."""
+    if not database.is_file():
+        raise V2RuntimeError("parent verified evaluation child campaign database is missing")
+    connection: Any = None
+    try:
+        uri = database.resolve().as_uri() + "?mode=ro"
+        connection = sqlite3.connect(uri, uri=True, timeout=10)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA query_only=ON")
+        if int(connection.execute("PRAGMA user_version").fetchone()[0]) != 5:
+            raise V2RuntimeError("parent verified evaluation child campaign database is incompatible")
+        tables = {
+            row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'",
+            ).fetchall()
+        }
+        if "graph_campaign_identity" not in tables:
+            raise V2RuntimeError("parent verified evaluation child campaign identity is unavailable")
+        identity = connection.execute(
+            "SELECT campaign_id FROM graph_campaign_identity WHERE id=1",
+        ).fetchone()
+        if identity is None or identity["campaign_id"] != child_id:
+            raise V2RuntimeError("parent verified evaluation child campaign identity is mismatched")
+        if not {
+            "evaluator_integration_receipts", "evaluator_integration_evidence",
+            "evaluator_run_receipts",
+        } <= tables:
+            raise V2RuntimeError("parent verified evaluation child receipts are unavailable")
+        child_receipt = connection.execute(
+            "SELECT decision,candidate_snapshot_id,core_evidence_digest "
+            "FROM evaluator_integration_receipts WHERE receipt_digest=? AND campaign_id=?",
+            (record["verifier_receipt_digest"], child_id),
+        ).fetchone()
+        if (child_receipt is None or child_receipt["decision"] != record["decision"]
+                or child_receipt["candidate_snapshot_id"] != record.get("candidate_snapshot_id")
+                or not isinstance(child_receipt["core_evidence_digest"], str)
+                or connection.execute(
+                    "SELECT 1 FROM evaluator_integration_evidence WHERE evidence_digest=?",
+                    (child_receipt["core_evidence_digest"],),
+                ).fetchone() is None):
+            raise V2RuntimeError("parent verified evaluation child integration receipt is unresolved")
+        for key in ("baseline_receipt_digest", "candidate_receipt_digest"):
+            if (not isinstance(record.get(key), str)
+                    or connection.execute(
+                        "SELECT 1 FROM evaluator_run_receipts "
+                        "WHERE receipt_digest=? AND campaign_id=?",
+                        (record[key], child_id),
+                    ).fetchone() is None):
+                raise V2RuntimeError("parent verified evaluation child run receipt is unresolved")
+    except V2RuntimeError:
+        raise
+    except (OSError, sqlite3.Error, ValueError, TypeError) as exc:
+        raise V2RuntimeError("parent verified evaluation child campaign database is missing or damaged") from exc
+    finally:
+        if connection is not None:
+            connection.close()
+
+
+def _parent_campaign_decision_trace(
+    *, conn: Any, campaign_id: str, source_repo: str,
+    queue: DurableWorkerQueue,
+) -> dict[str, Any]:
+    """Project parent decision records and distinguish them from evidence.
+
+    This trace is deliberately additive to the registered-experiment trace:
+    completion receipts and research findings are evidence, while proposals,
+    approvals, verifier verdicts, and persisted verified evaluations carry a
+    decision. Missing record families are reported as UNKNOWN/UNAVAILABLE
+    without attributing a reason.
+    """
+    table_names = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'",
+        ).fetchall()
+    }
+    events: dict[str, list[dict[str, Any]]] = {}
+    for row in conn.execute(
+        "SELECT seq,event_type,payload_json FROM events ORDER BY seq",
+    ).fetchall() if "events" in table_names else ():
+        try:
+            payload = json.loads(row["payload_json"])
+        except (TypeError, ValueError) as exc:
+            raise V2RuntimeError("parent decision trace event is malformed") from exc
+        if not isinstance(payload, dict):
+            raise V2RuntimeError("parent decision trace event is malformed")
+        # SQLite owns the durable cursor; an untrusted/stale payload cannot
+        # replace the primary key used in the report reference.
+        events.setdefault(row["event_type"], []).append({**payload, "seq": row["seq"]})
+
+    records: list[dict[str, Any]] = []
+    coverage: dict[str, dict[str, Any]] = {}
+
+    def add_coverage(name: str, count: int) -> None:
+        coverage[name] = {
+            "trace_status": "AVAILABLE" if count else "UNAVAILABLE",
+            "decision_status": "UNKNOWN" if not count else "RECORDED",
+            "record_count": count,
+        }
+
+    # A completion event is durable evidence of an action and its output, not
+    # itself an accept/reject decision.
+    node_rows = conn.execute(
+        "SELECT node_id,phase,status,payload_json FROM research_nodes ORDER BY node_id",
+    ).fetchall() if "research_nodes" in table_names else ()
+    nodes: dict[str, dict[str, Any]] = {}
+    for node_row in node_rows:
+        try:
+            payload = json.loads(node_row["payload_json"])
+        except (TypeError, ValueError) as exc:
+            raise V2RuntimeError("parent decision trace node is malformed") from exc
+        if not isinstance(payload, dict):
+            raise V2RuntimeError("parent decision trace node is malformed")
+        nodes[node_row["node_id"]] = {
+            "phase": node_row["phase"], "status": node_row["status"], "payload": payload,
+        }
+    completion_events = events.get("EXPLORATION_COMPLETED", [])
+    durable_completion_nodes: dict[str, dict[str, Any]] = {}
+    legacy_completion_nodes: list[str] = []
+    for node_id, node in nodes.items():
+        if node["status"] != "COMPLETED" or node["phase"] not in {"EXPLORATION", "CONSOLIDATION"}:
+            continue
+        completion = node["payload"].get("completion_evidence")
+        if not isinstance(completion, dict):
+            legacy_completion_nodes.append(node_id)
+            records.append({
+                "record_type": "EXPLORATION_COMPLETION",
+                "record_class": "EVIDENCE",
+                "trace_status": "UNAVAILABLE_LEGACY_FIELDS",
+                "decision_status": "UNKNOWN",
+                "primary_refs": [{"type": "research_node", "node_id": node_id}],
+            })
+            continue
+        modern_markers = {
+            "worker_fence", "source_request_hash", "output_digest", "spec_hash",
+        } & completion.keys()
+        if not modern_markers:
+            legacy_completion_nodes.append(node_id)
+            records.append({
+                "record_type": "EXPLORATION_COMPLETION",
+                "record_class": "EVIDENCE",
+                "trace_status": "UNAVAILABLE_LEGACY_FIELDS",
+                "decision_status": "UNKNOWN",
+                "primary_refs": [{"type": "research_node", "node_id": node_id}],
+            })
+            continue
+        if not all(key in completion for key in (
+            "job_id", "worker_fence", "source_request_hash", "output_digest", "spec_hash",
+            "evidence_refs", "artifact_digests",
+        )):
+            raise V2RuntimeError("parent exploration completion provenance is incomplete")
+        if (not isinstance(completion["job_id"], str) or not completion["job_id"]
+                or isinstance(completion["worker_fence"], bool)
+                or not isinstance(completion["worker_fence"], int)
+                or completion["worker_fence"] < 1
+                or any(not isinstance(completion[key], str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", completion[key])
+                       for key in ("source_request_hash", "output_digest", "spec_hash"))
+                or not isinstance(completion["evidence_refs"], list)
+                or any(not isinstance(ref, str) or not ref for ref in completion["evidence_refs"])
+                or not isinstance(completion["artifact_digests"], list)
+                or any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                       for digest in completion["artifact_digests"])):
+            raise V2RuntimeError("parent exploration completion provenance is malformed")
+        durable_completion_nodes[node_id] = completion
+
+    event_by_node: dict[str, list[dict[str, Any]]] = {}
+    for event in completion_events:
+        node_id = event.get("node_id")
+        completion = durable_completion_nodes.get(node_id) if isinstance(node_id, str) else None
+        if completion is None:
+            raise V2RuntimeError("parent exploration completion is detached from its durable node")
+        if (completion.get("job_id") != event.get("job_id")
+                or completion.get("worker_fence") != event.get("worker_fence")
+                or completion.get("source_request_hash") != event.get("source_request_hash")
+                or completion.get("output_digest") != event.get("output_digest")
+                or completion.get("spec_hash") != event.get("spec_hash")
+                or completion.get("evidence_refs") != event.get("evidence_refs")
+                or completion.get("artifact_digests") != event.get("artifact_digests")):
+            raise V2RuntimeError("parent exploration completion is detached from its durable node")
+        event_by_node.setdefault(node_id, []).append(event)
+
+    for node_id in durable_completion_nodes:
+        if len(event_by_node.get(node_id, [])) != 1:
+            raise V2RuntimeError("parent exploration completion event coverage is incomplete")
+    if any(len(node_events) != 1 for node_events in event_by_node.values()):
+        raise V2RuntimeError("parent exploration completion event coverage is duplicated")
+
+    for event in completion_events:
+        node_id = event["node_id"]
+        records.append({
+            "record_type": "EXPLORATION_COMPLETION",
+            "record_class": "EVIDENCE",
+            "trace_status": "AVAILABLE",
+            "decision_status": "NOT_A_DECISION",
+            "primary_refs": [
+                {"type": "event", "seq": event["seq"]},
+                {"type": "research_node", "node_id": node_id},
+                {"type": "job", "job_id": event["job_id"]},
+                {"type": "output", "sha256": event["output_digest"]},
+            ],
+            "evidence_refs": event.get("evidence_refs", []),
+        })
+    available_completion_count = len(durable_completion_nodes)
+    legacy_completion_count = len(legacy_completion_nodes)
+    completed_node_count = available_completion_count + legacy_completion_count
+    if completed_node_count == 0:
+        completion_trace_status = "UNAVAILABLE"
+        completion_decision_status = "UNKNOWN"
+    elif legacy_completion_count == 0:
+        completion_trace_status = "AVAILABLE"
+        completion_decision_status = "RECORDED"
+    elif available_completion_count == 0:
+        completion_trace_status = "UNAVAILABLE_LEGACY_FIELDS"
+        completion_decision_status = "UNKNOWN"
+    else:
+        completion_trace_status = "PARTIAL_LEGACY_FIELDS"
+        completion_decision_status = "UNKNOWN"
+    coverage["exploration_completion"] = {
+        "trace_status": completion_trace_status,
+        "decision_status": completion_decision_status,
+        "record_count": available_completion_count,
+        "durable_completed_node_count": completed_node_count,
+        "legacy_unavailable_count": legacy_completion_count,
+    }
+
+    # Researcher protocol proposals and independent protocol-verifier verdicts
+    # are distinct decisions from the later owner pivot decision.
+    protocol_proposals: dict[str, dict[str, Any]] = {}
+    if "evaluator_protocol_proposals" in table_names:
+        for row in conn.execute(
+            "SELECT proposal_digest,campaign_id,source_snapshot_id,source_job_id,"
+            "protocol_digest,proposal_json FROM evaluator_protocol_proposals ORDER BY proposal_digest",
+        ).fetchall():
+            if row["campaign_id"] != campaign_id:
+                raise V2RuntimeError("parent protocol proposal belongs to another campaign")
+            try:
+                proposal = json.loads(row["proposal_json"])
+            except (TypeError, ValueError) as exc:
+                raise V2RuntimeError("parent protocol proposal is malformed") from exc
+            if (not isinstance(proposal, dict)
+                    or proposal.get("proposal_digest") != row["proposal_digest"]):
+                raise V2RuntimeError("parent protocol proposal reference is mismatched")
+            protocol_proposals[row["proposal_digest"]] = dict(row)
+            records.append({
+                "record_type": "PROTOCOL_PROPOSAL",
+                "record_class": "DECISION",
+                "trace_status": "AVAILABLE",
+                "decision_status": "PROPOSED",
+                "primary_refs": [
+                    {"type": "protocol_proposal", "sha256": row["proposal_digest"]},
+                    {"type": "protocol", "sha256": row["protocol_digest"]},
+                    {"type": "job", "job_id": row["source_job_id"]},
+                ],
+            })
+    add_coverage("protocol_proposal", len(protocol_proposals))
+
+    protocol_verifications = 0
+    if "evaluator_verifier_receipts" in table_names:
+        for row in conn.execute(
+            "SELECT receipt_digest,proposal_digest,campaign_id,decision,approval_digest,"
+            "protocol_digest FROM evaluator_verifier_receipts ORDER BY receipt_digest",
+        ).fetchall():
+            proposal = protocol_proposals.get(row["proposal_digest"])
+            if (row["campaign_id"] != campaign_id or proposal is None
+                    or proposal["protocol_digest"] != row["protocol_digest"]
+                    or row["decision"] not in {"APPROVE", "REJECT"}):
+                raise V2RuntimeError("parent protocol verifier receipt is detached")
+            protocol_verifications += 1
+            records.append({
+                "record_type": "PROTOCOL_VERIFICATION",
+                "record_class": "DECISION",
+                "trace_status": "AVAILABLE",
+                "decision_status": row["decision"],
+                "primary_refs": [
+                    {"type": "protocol_verifier_receipt", "sha256": row["receipt_digest"]},
+                    {"type": "protocol_proposal", "sha256": row["proposal_digest"]},
+                    {"type": "approval", "sha256": row["approval_digest"]},
+                ],
+            })
+    add_coverage("protocol_verification", protocol_verifications)
+
+    pivot_proposals: dict[str, dict[str, Any]] = {}
+    if "v2_pivot_proposals" in table_names:
+        for row in conn.execute(
+            "SELECT proposal_id,digest,spec_hash,status FROM v2_pivot_proposals ORDER BY proposal_id",
+        ).fetchall():
+            related = [item for item in events.get("V2_PIVOT_PROPOSAL_RECORDED", [])
+                       if item.get("proposal_id") == row["proposal_id"]]
+            if (len(related) != 1 or related[0].get("campaign_id") != campaign_id
+                    or related[0].get("digest") != row["digest"]
+                    or related[0].get("spec_hash") != row["spec_hash"]):
+                raise V2RuntimeError("parent pivot proposal event reference is missing or mismatched")
+            pivot_proposals[row["proposal_id"]] = dict(row)
+            records.append({
+                "record_type": "PIVOT_PROPOSAL",
+                "record_class": "DECISION",
+                "trace_status": "AVAILABLE",
+                "decision_status": "PROPOSED",
+                "proposal_status": row["status"],
+                "primary_refs": [
+                    {"type": "event", "seq": related[0]["seq"]},
+                    {"type": "pivot_proposal", "proposal_id": row["proposal_id"],
+                     "sha256": row["digest"]},
+                ],
+            })
+    if len(events.get("V2_PIVOT_PROPOSAL_RECORDED", [])) != len(pivot_proposals):
+        raise V2RuntimeError("parent pivot proposal event coverage is incomplete")
+    add_coverage("pivot_proposal", len(pivot_proposals))
+
+    pivot_review_requests = events.get("V2_PIVOT_REVIEW_REQUIRED", [])
+    for event in pivot_review_requests:
+        proposal = pivot_proposals.get(event.get("proposal_id"))
+        if (event.get("campaign_id") != campaign_id or proposal is None
+                or proposal["digest"] != event.get("proposal_digest")):
+            raise V2RuntimeError("parent pivot review request reference is missing or mismatched")
+        records.append({
+            "record_type": "PIVOT_REVIEW_REQUEST",
+            "record_class": "EVIDENCE",
+            "trace_status": "AVAILABLE",
+            "decision_status": "NOT_A_DECISION",
+            "primary_refs": [
+                {"type": "event", "seq": event["seq"]},
+                {"type": "pivot_proposal", "proposal_id": event["proposal_id"],
+                 "sha256": event["proposal_digest"]},
+            ],
+        })
+    add_coverage("pivot_review_request", len(pivot_review_requests))
+
+    owner_decisions = 0
+    if "v2_pivot_decisions" in table_names:
+        for row in conn.execute(
+            "SELECT request_id,campaign_id,proposal_id,digest,decision,status "
+            "FROM v2_pivot_decisions ORDER BY request_id",
+        ).fetchall():
+            proposal = pivot_proposals.get(row["proposal_id"])
+            related = [item for item in events.get("V2_PIVOT_DECISION_RECORDED", [])
+                       if item.get("request_id") == row["request_id"]]
+            if (row["campaign_id"] != campaign_id or proposal is None
+                    or proposal["digest"] != row["digest"] or len(related) != 1
+                    or related[0].get("campaign_id") != campaign_id
+                    or related[0].get("proposal_id") != row["proposal_id"]
+                    or related[0].get("digest") != row["digest"]
+                    or related[0].get("decision") != row["decision"]
+                    or related[0].get("status") != row["status"]):
+                raise V2RuntimeError("parent owner pivot decision reference is missing or mismatched")
+            if row["decision"] not in {"approve", "reject"}:
+                raise V2RuntimeError("parent owner pivot decision is invalid")
+            owner_decisions += 1
+            records.append({
+                "record_type": "OWNER_PIVOT_DECISION",
+                "record_class": "DECISION",
+                "trace_status": "AVAILABLE",
+                "decision_status": row["status"],
+                "decision": row["decision"],
+                "primary_refs": [
+                    {"type": "event", "seq": related[0]["seq"]},
+                    {"type": "pivot_decision", "request_id": row["request_id"]},
+                    {"type": "pivot_proposal", "proposal_id": row["proposal_id"],
+                     "sha256": row["digest"]},
+                ],
+            })
+    if len(events.get("V2_PIVOT_DECISION_RECORDED", [])) != owner_decisions:
+        raise V2RuntimeError("parent owner pivot decision event coverage is incomplete")
+    add_coverage("owner_pivot_decision", owner_decisions)
+
+    verified_evaluations = 0
+    if "research_verified_evaluations" in table_names:
+        from .contracts import RuntimePaths
+        from .registry import CampaignRegistry
+
+        repo = Path(source_repo)
+        registry = CampaignRegistry(repo, RuntimePaths.for_repo(repo, Path(queue.path).parent))
+        for row in conn.execute(
+            "SELECT digest,node_id,child_id,receipt_digest,record_json "
+            "FROM research_verified_evaluations ORDER BY digest",
+        ).fetchall():
+            try:
+                body = json.loads(row["record_json"])
+                encoded = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            except (TypeError, ValueError) as exc:
+                raise V2RuntimeError("parent verified evaluation record is malformed") from exc
+            if (hashlib.sha256(encoded.encode()).hexdigest() != row["digest"]
+                    or not isinstance(body, dict)
+                    or body.get("research_campaign_id") != campaign_id
+                    or body.get("research_node_id") != row["node_id"]
+                    or body.get("optimization_campaign_id") != row["child_id"]
+                    or body.get("verifier_receipt_digest") != row["receipt_digest"]
+                    or body.get("decision") not in {"PASS", "FAIL"}):
+                raise V2RuntimeError("parent verified evaluation record reference is mismatched")
+            try:
+                child_state, resolved_child_id = registry.resolve_readonly(row["child_id"])
+                child_db_path = child_state / "campaign.sqlite3"
+                if resolved_child_id != row["child_id"]:
+                    raise V2RuntimeError("parent verified evaluation child campaign identity is mismatched")
+                _validate_child_verified_evaluation_refs(
+                    database=child_db_path, child_id=row["child_id"], record=body,
+                )
+            except V2RuntimeError:
+                raise
+            except Exception as exc:
+                raise V2RuntimeError("parent verified evaluation child receipt is unresolved") from exc
+            verified_evaluations += 1
+            records.append({
+                "record_type": "VERIFIED_EVALUATION",
+                "record_class": "DECISION",
+                "trace_status": "AVAILABLE",
+                "decision_status": body["decision"],
+                "primary_refs": [
+                    {"type": "research_verified_evaluation", "sha256": row["digest"]},
+                    {"type": "evaluator_receipt", "uri": "evaluator://receipt/" + row["receipt_digest"]},
+                    {"type": "child_campaign", "campaign_id": row["child_id"]},
+                    {"type": "candidate_run_receipt", "sha256": body["candidate_receipt_digest"]},
+                    {"type": "baseline_run_receipt", "sha256": body["baseline_receipt_digest"]},
+                ],
+            })
+    add_coverage("verified_evaluation", verified_evaluations)
+
+    handoff_events = [
+        (event_type, event) for event_type, items in events.items()
+        if event_type.startswith("PIVOT_CHILD_")
+        for event in items
+    ]
+    for event_type, event in handoff_events:
+        proposal_id = event.get("proposal_id")
+        if (event.get("campaign_id") != campaign_id
+                or not isinstance(event.get("allocation_id"), str)
+                or (proposal_id is not None
+                    and (proposal_id not in pivot_proposals
+                         or pivot_proposals[proposal_id]["digest"] != event.get("proposal_digest")))):
+            raise V2RuntimeError("parent pivot child handoff reference is missing or mismatched")
+        refs = [
+            {"type": "event", "seq": event["seq"]},
+            {"type": "campaign", "campaign_id": campaign_id},
+            {"type": "pivot_allocation", "allocation_id": event["allocation_id"]},
+        ]
+        if proposal_id is not None:
+            refs.append({"type": "pivot_proposal", "proposal_id": proposal_id,
+                         "sha256": event["proposal_digest"]})
+        if isinstance(event.get("child_id"), str):
+            refs.append({"type": "child_campaign", "campaign_id": event["child_id"]})
+        records.append({
+            "record_type": "PIVOT_CHILD_HANDOFF_EVIDENCE",
+            "record_class": "EVIDENCE",
+            "trace_status": "AVAILABLE",
+            "decision_status": "NOT_A_DECISION",
+            "event_type": event_type,
+            "primary_refs": refs,
+        })
+    add_coverage("pivot_child_handoff", len(handoff_events))
+
+    # Findings can be durable evidence without being verified decisions.
+    research_findings = 0
+    if "research_evidence" in table_names:
+        for row in conn.execute(
+            "SELECT evidence_id,node_id,claim_key,source_job_id,stance,verification_status,"
+            "evidence_refs_json FROM research_evidence WHERE campaign_id=? "
+            "AND claim_key NOT LIKE 'core_experiment.%' ORDER BY event_cursor,evidence_id",
+            (campaign_id,),
+        ).fetchall():
+            try:
+                refs = json.loads(row["evidence_refs_json"])
+            except (TypeError, ValueError) as exc:
+                raise V2RuntimeError("parent research evidence references are malformed") from exc
+            if not isinstance(refs, list) or any(not isinstance(ref, str) for ref in refs):
+                raise V2RuntimeError("parent research evidence references are malformed")
+            records.append({
+                "record_type": "RESEARCH_FINDING",
+                "record_class": "EVIDENCE",
+                "trace_status": "AVAILABLE",
+                "decision_status": "UNKNOWN",
+                "verification_status": row["verification_status"],
+                "primary_refs": [
+                    {"type": "research_evidence", "sha256": row["evidence_id"]},
+                    {"type": "research_node", "node_id": row["node_id"]},
+                    {"type": "job", "job_id": row["source_job_id"]},
+                ],
+                "evidence_refs": refs,
+            })
+            research_findings += 1
+    add_coverage("research_finding", research_findings)
+
+    records.sort(key=lambda item: (
+        item["record_type"],
+        json.dumps(item.get("primary_refs", []), sort_keys=True, separators=(",", ":")),
+    ))
+    return {
+        "schema": "bananloop.parent-research-decision-trace.v1",
+        "campaign_id": campaign_id,
+        "records": records,
+        "coverage": coverage,
+    }
 
 
 class ResearchHypothesisV1(BaseModel):
@@ -1107,6 +1604,10 @@ class V2ResearchRuntime:
             "decision_trace": _registered_experiment_decision_trace(
                 nodes=snapshot["nodes"], conn=self.graph.conn,
                 state_root=self.state_root, campaign_id=self.campaign_id,
+            ),
+            "parent_decision_trace": _parent_campaign_decision_trace(
+                conn=self.graph.conn, campaign_id=self.campaign_id,
+                source_repo=spec.source_repo, queue=self.queue,
             ),
             "research_branch_stops": branch_stops,
             "research_strategy_events": strategy_events,

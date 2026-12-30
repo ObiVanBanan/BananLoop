@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import shutil
 import subprocess
 import threading
 import urllib.request
@@ -1434,6 +1435,68 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
             assert verified["decision"] == "PASS"
             assert verified["research_job_id"] == task.source_job_id
             assert tree.record_evaluation(task.source_node_id, child_id, receipt_row[0]) == verified
+
+            from bananloop.v2_research_runtime import (
+                V2ResearchRuntime, V2RuntimeError, _parent_campaign_decision_trace,
+            )
+
+            parent_runtime = V2ResearchRuntime(
+                graph=graph, queue=queue, campaign_id=entry.campaign_id,
+                state_root=state_root, role_registry=roles,
+            )
+            parent_result = parent_runtime._finish_campaign_run("ITERATION_LIMIT", [])
+            parent_report = json.loads(Path(parent_result["report_path"]).read_text())
+            parent_trace = parent_report["parent_decision_trace"]
+            parent_records = parent_trace["records"]
+
+            def records_of_type(kind):
+                return [item for item in parent_records if item["record_type"] == kind]
+            assert len(records_of_type("EXPLORATION_COMPLETION")) == 1
+            assert len(records_of_type("PIVOT_REVIEW_REQUEST")) == 1
+            assert len(records_of_type("PIVOT_CHILD_HANDOFF_EVIDENCE")) == 6
+            assert len(records_of_type("PROTOCOL_PROPOSAL")) == 1
+            assert [item["decision_status"] for item in records_of_type("PROTOCOL_VERIFICATION")] == [
+                "APPROVE",
+            ]
+            assert [item["decision_status"] for item in records_of_type("PIVOT_PROPOSAL")] == [
+                "PROPOSED",
+            ]
+            assert [item["proposal_status"] for item in records_of_type("PIVOT_PROPOSAL")] == [
+                "APPROVED",
+            ]
+            assert [item["decision"] for item in records_of_type("OWNER_PIVOT_DECISION")] == [
+                "approve",
+            ]
+            assert sorted(item["decision_status"] for item in records_of_type("VERIFIED_EVALUATION")) == [
+                "FAIL", "FAIL", "PASS",
+            ]
+            assert parent_trace["coverage"]["verified_evaluation"]["record_count"] == 3
+
+            # The report builder fails closed when the durable event points at
+            # a different proposal digest than the parent proposal table.
+            tampered_db = tmp_path / "parent-tampered.sqlite3"
+            shutil.copy2(database, tampered_db)
+            with sqlite3.connect(tampered_db) as conn:
+                event_row = conn.execute(
+                    "SELECT seq,payload_json FROM events "
+                    "WHERE event_type='V2_PIVOT_DECISION_RECORDED' LIMIT 1",
+                ).fetchone()
+                event_payload = json.loads(event_row[1])
+                event_payload["digest"] = "0" * 64
+                conn.execute(
+                    "UPDATE events SET payload_json=? WHERE seq=?",
+                    (json.dumps(event_payload, sort_keys=True, separators=(",", ":")), event_row[0]),
+                )
+            tampered_graph = GraphRepository.open(str(tampered_db), campaign_id=entry.campaign_id)
+            try:
+                with pytest.raises(V2RuntimeError, match="owner pivot decision reference is missing or mismatched"):
+                    _parent_campaign_decision_trace(
+                        conn=tampered_graph.conn, campaign_id=entry.campaign_id,
+                        source_repo=str(repo), queue=queue,
+                    )
+            finally:
+                tampered_graph.close()
+
             with pytest.raises(ResearchTreeError):
                 tree.record_evaluation(task.source_node_id, child_id, "0" * 64)
             with pytest.raises(ResearchTreeError):
