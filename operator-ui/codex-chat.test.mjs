@@ -36,9 +36,10 @@ class FakeChild extends EventEmitter {
       features: { apps: false, shell_tool: this.mode === 'unsafe' ? true : false, unified_exec: false, multi_agent: false,
         remote_plugin: false, browser_use: false, computer_use: false, shell_snapshot: false,
         memories: false, goals: false, hooks: false },
+      ...(['profile', 'profile-wrong-root', 'profile-unsafe-network'].includes(this.mode) ? {permissions: {bananloop_studio: {filesystem: {':workspace_roots': 'read'}, network: {enabled: this.mode === 'profile-unsafe-network'}}}} : {}),
     } } });
     else if (message.method === 'thread/start') {
-      this.emitJson({ id: message.id, result: { thread: { id: 'thread-ephemeral', ephemeral: true }, instructionSources: [] } });
+      this.emitJson({ id: message.id, result: { thread: { id: 'thread-ephemeral', ephemeral: true }, instructionSources: [], ...(['profile', 'profile-wrong-root'].includes(this.mode) ? { activePermissionProfile: {id: 'bananloop_studio', extends: null}, approvalPolicy: 'never', runtimeWorkspaceRoots: [this.mode === 'profile-wrong-root' ? '/wrong' : message.params.cwd] } : {}) } });
       this.emitJson({ method: 'thread/started', params: { thread: { id: 'thread-ephemeral', ephemeral: true } } });
     }
     else if (message.method === 'turn/start') {
@@ -50,7 +51,7 @@ class FakeChild extends EventEmitter {
           : this.mode === 'structured' ? '{"intent":"pause","message":"Proposal only."}'
             : 'Hello\u001b[31m there\u001b[0m';
         this.emitJson({ method: 'item/agentMessage/delta', params: { delta } });
-        this.emitJson({ method: 'turn/completed', params: { turn: { id: 'turn-fake', status: ['complete', 'tool', 'oversize', 'structured', 'legacy-tools-config', 'legacy-null-tools', 'unsafe-image'].includes(this.mode) ? 'completed' : this.mode } } });
+        this.emitJson({ method: 'turn/completed', params: { turn: { id: 'turn-fake', status: ['complete', 'profile', 'tool', 'oversize', 'structured', 'legacy-tools-config', 'legacy-null-tools', 'unsafe-image'].includes(this.mode) ? 'completed' : this.mode } } });
       }, 15);
     } else if (message.method === 'turn/interrupt') this.emitJson({ id: message.id, result: {} });
   }
@@ -74,6 +75,30 @@ function fixture(mode = 'complete', env, mcpServers = [{ name: 'disabled', enabl
   });
   return { client, launches, get child() { return child; } };
 }
+
+test('uses the verified restricted permission profile on modern app-server', async () => {
+  const f = fixture('profile');
+  await f.client.connect();
+  assert.equal((await f.client.sendMessage('hello')).status, 'completed');
+  const thread = f.child.requests.find(request => request.method === 'thread/start');
+  const turn = f.child.requests.find(request => request.method === 'turn/start');
+  assert.equal(thread.params.permissions, 'bananloop_studio');
+  assert.equal(turn.params.permissions, 'bananloop_studio');
+  assert.equal(turn.params.sandboxPolicy, undefined);
+  f.client.close();
+});
+
+test('rejects a mismatched runtime root and never selects a network-enabled profile', async () => {
+  const wrongRoot = fixture('profile-wrong-root');
+  await assert.rejects(wrongRoot.client.connect(), /safety configuration/);
+  wrongRoot.client.close();
+  const network = fixture('profile-unsafe-network');
+  await network.client.connect();
+  const thread = network.child.requests.find(request => request.method === 'thread/start');
+  assert.equal(thread.params.permissions, undefined);
+  assert.equal(thread.params.sandbox, 'read-only');
+  network.client.close();
+});
 
 test('uses documented JSONL handshake and streams a sanitized completed turn', async () => {
   const f = fixture();
@@ -255,4 +280,30 @@ test('cleans its temporary directory if app-server launch throws synchronously',
   assert.equal(client.state, 'failed');
   assert.deepEqual(readdirSync(tmpdir()).filter(name => name.startsWith('bananloop-operator-chat-') && !before.has(name)), []);
   client.close();
+});
+
+test('Studio permits a globally configured MCP only if the ephemeral effective config disables it', async () => {
+  let calledInventory = false;
+  const safe = createCodexChat({
+    command: 'codex-test',
+    listMcpServers: () => { calledInventory = true; throw new Error('global list should not be consulted'); },
+    requireGlobalMcpOff: false,
+    spawnProcess: () => new FakeChild('complete'),
+    requestTimeoutMs: 500, turnTimeoutMs: 1000,
+  });
+  await safe.connect();
+  assert.equal(calledInventory, false);
+  assert.equal((await safe.sendMessage('research objective')).status,'completed');
+  safe.close();
+
+  // This choice does not weaken the actual effective runtime check.
+  const unsafe = createCodexChat({
+    command: 'codex-test',
+    listMcpServers: () => [{name:'global-private',enabled:true}],
+    requireGlobalMcpOff: false,
+    spawnProcess: () => new FakeChild('unsafe-mcp'),
+    requestTimeoutMs: 500, turnTimeoutMs: 1000,
+  });
+  await assert.rejects(unsafe.connect(), /safety configuration/);
+  unsafe.close();
 });

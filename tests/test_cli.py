@@ -1,7 +1,19 @@
 import json
 import pytest
 
-from bananloop.cli import MAX_FROZEN_PORTFOLIO_BYTES, _agent_config, _read_frozen_portfolio, parser
+from bananloop.cli import (
+    MAX_FROZEN_PORTFOLIO_BYTES, _agent_config, _read_frozen_portfolio,
+    _start_should_resume, parser,
+)
+
+
+def test_studio_prepared_campaign_starts_engine_without_resume():
+    # `start --prepare-only` has already initialized the database as READY;
+    # explicit Studio confirmation must enter the first Engine run.
+    assert _start_should_resume(True, "READY") is False
+    assert _start_should_resume(True, "PAUSED_USER") is True
+    assert _start_should_resume(True, "RUNNING") is True
+    assert _start_should_resume(False, None) is False
 
 
 def test_goal_uses_profile_default_backend(tmp_path):
@@ -225,7 +237,9 @@ def test_status_of_reserved_campaign_does_not_create_campaign_db(tmp_path, capsy
     assert cmd_status(args) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload["status"] == "RESERVED"
+    # An uninitialized reservation without a durable bootstrap receipt may
+    # have been interrupted after dispatch, so its outcome is unknown.
+    assert payload["status"] == "UNKNOWN"
     assert payload["campaign_id"] == entry.campaign_id
     assert payload["initialized"] is False
     assert not paths.db.exists()

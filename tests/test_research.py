@@ -428,6 +428,13 @@ def test_portfolio_parser_records_malformed_candidate_fields_without_leaking_val
     assert "private-GOLD-42" not in json.dumps(portfolio.model_dump(mode="json"))
 
 
+def test_portfolio_parser_normalizes_nullable_strict_schema_composite_steps():
+    raw = _portfolio_candidate("simple", "simple-mechanism").model_dump(mode="json")
+    raw["composite_steps"] = None
+    portfolio = normalize_portfolio({"candidates": [raw]})
+    assert portfolio.candidates[0].composite_steps == []
+
+
 def test_legacy_hypothesis_normalizes_to_stable_single_candidate():
     old = {
         "hypothesis": "cache immutable objects", "rationale": "avoid repeated parse",

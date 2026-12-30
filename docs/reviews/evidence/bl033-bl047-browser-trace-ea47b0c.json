@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "campaign_source_sha": "ea47b0c0a109a4e6346d6e1c58bbe75ff15c105c",
+  "ui_error_fix_sha": "cdf4dae044c9ce3238ca446dcf20b555f861610f",
+  "campaign_id": "c-2d3419c51ebb8a5217e289393a76dbbf",
+  "request_id": "ui-d4936f4012f9452391055d830529fadb",
+  "browser": "Orca embedded browser; live localhost Vite + local Studio API",
+  "interaction_trace": [
+    {
+      "step": 1,
+      "action": "Opened New Campaign and selected Supervised."
+    },
+    {
+      "step": 2,
+      "action": "Sent a real authenticated Codex planning turn for add_ints with the workspace evaluator."
+    },
+    {
+      "step": 3,
+      "action": "Reviewed the plan in Studio and prepared the campaign."
+    },
+    {
+      "step": 4,
+      "action": "Waited for PREPARING to reach AWAITING_CONFIRMATION; confirmed through the Studio UI."
+    },
+    {
+      "step": 5,
+      "action": "Observed BOOTSTRAPPING_OR_RUNNING, then opened Mission Control for the same campaign ID."
+    },
+    {
+      "step": 6,
+      "action": "Mission Control and API both reported GOAL_MET, quality 1.0, baseline 0.25, revision 45, 45 events."
+    }
+  ],
+  "observed_browser_network": [
+    {
+      "method": "GET",
+      "path": "/v1/campaigns/{campaign_id}/view",
+      "status": 200,
+      "observed_count": 22
+    },
+    {
+      "method": "GET",
+      "path": "/v1/campaigns/{campaign_id}/snapshot",
+      "status": 200,
+      "observed_count": 24
+    },
+    {
+      "method": "GET",
+      "path": "/v1/studio/launch/status?request_id={request_id}",
+      "status": 200,
+      "observed_count": 1
+    },
+    {
+      "method": "GET",
+      "path": "/v1/campaigns",
+      "status": 200,
+      "observed_count": 3
+    }
+  ],
+  "network_capture_note": "Orca retained the latest 50 entries and reported truncation; counts are within that retained tail, not total requests.",
+  "api_terminal": {
+    "status": "GOAL_MET",
+    "launcher_exit_code": 0,
+    "revision": 45,
+    "committed_events": 45,
+    "baseline_quality": 0.25,
+    "champion_quality": 1.0,
+    "accepted_experiments": 1,
+    "agent_calls": 2,
+    "evaluator_calls": 2
+  },
+  "evaluator_sha256_before_and_after": "54edf62595680d88ac2da02d646933e2ef60f2f2d1b345aab966389fcc95ef98",
+  "screenshots": [
+    {
+      "path": "studio-supervised-success-desktop-ea47b0c.png",
+      "sha256": "ccfc2dbbf2e072b81593022e12e1d31070e5dc9ceaa6331cf3941ad3d115bb0c"
+    },
+    {
+      "path": "studio-supervised-success-mobile-ea47b0c.png",
+      "sha256": "a935dbe72f16257d593249bf3dc6a0f6dcbea53a247c1b88058153df44193fe3"
+    },
+    {
+      "path": "studio-home-empty-mobile-cdf4dae.png",
+      "sha256": "fbc12d8847c88f4884ca06cae4f29c02711fb3e29cc9971230165a4b84b61a7d"
+    },
+    {
+      "path": "studio-home-auth-error-mobile-cdf4dae.png",
+      "sha256": "f47eb1c89d3534ecf39e5e181f43e4c83ec28f49e8fa47094e75dfa502c2c100"
+    }
+  ],
+  "local_raw_evidence": "/tmp/bl033-047-ea47b0c/evidence; contains full API records and local browser metadata, not credentials"
+}

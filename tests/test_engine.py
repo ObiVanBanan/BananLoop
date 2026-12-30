@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import bananloop.engine as engine_module
-from bananloop.agents.base import AgentAdapter
+from bananloop.agents.base import AgentAdapter, AgentError
 from bananloop.contracts import AgentConfig, BudgetSpec, CampaignSpec, CandidateDecision, Direction, EvaluationAsset, EvaluationResult, GuardrailSpec, Hypothesis, HypothesisCandidate, MetricSpec, PortfolioRecord, RuntimePaths
 from bananloop.engine import ControlledInterruption, Engine, EngineError, UnknownActionOutcome, _hash_payload
 from bananloop.evaluator_binding import EvaluatorBinding, canonical_hash, make_binding, runtime_descriptor
@@ -214,6 +214,35 @@ def test_end_to_end_accept_reject_accept_and_source_unchanged(tmp_path: Path):
         assert "estimated cost 1 agent calls + 1 evaluator calls" in markdown
         assert git(["rev-parse", "HEAD"], repo) == base
         assert git(["status", "--porcelain"], repo) == ""
+    finally:
+        store.close()
+
+
+def test_internal_test_agent_seam_keeps_failure_receipts_in_real_engine(tmp_path: Path):
+    store, original, _, _ = make_engine(tmp_path)
+    calls = []
+
+    class ControlledFailure(AgentAdapter):
+        def probe(self):
+            return {"available": True, "kind": "controlled-test-adapter"}
+
+        def execute(self, task, workspace, timeout):
+            calls.append(task["role"])
+            raise AgentError("controlled test failure; no provider was called")
+
+    engine = Engine(store, original.workspace,
+                    test_agent_factory=lambda _config: ControlledFailure())
+    try:
+        with pytest.raises(EngineError, match="controlled test failure"):
+            engine.run()
+        assert calls == ["propose"]
+        assert store.campaign()["status"] == "PAUSED_INFRA"
+        action = store.action("exp:1:propose")
+        assert action["status"] == "FAILED"
+        assert "controlled test failure" in action["error"]
+        assert any(event["event_type"] == "AGENT_LAUNCH_PROFILE" for event in store.events())
+        assert any(event["event_type"] in {"CAMPAIGN_PAUSED", "CAMPAIGN_STOPPED"}
+                   for event in store.events())
     finally:
         store.close()
 

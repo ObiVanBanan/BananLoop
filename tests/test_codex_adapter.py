@@ -42,7 +42,24 @@ def test_codex_propose_schema_accepts_portfolio_and_legacy_hypothesis(tmp_path: 
     assert captured["schema"]["properties"]["candidates"]["type"] == ["array", "null"]
     assert "estimated_evaluator_calls" in captured["schema"]["properties"]["candidates"]["items"]["required"]
     assert set(captured["schema"]["required"]) == set(captured["schema"]["properties"])
+    candidate_schema = captured["schema"]["properties"]["candidates"]["items"]
+    assert set(candidate_schema["required"]) == set(candidate_schema["properties"])
+    assert candidate_schema["properties"]["composite_steps"]["type"] == ["array", "null"]
     assert out == {"candidates": []}
+
+
+def test_codex_hypothesis_schema_is_recursively_strict():
+    def visit(schema):
+        schema_type = schema.get("type")
+        types = schema_type if isinstance(schema_type, list) else [schema_type]
+        if "object" in types:
+            assert set(schema.get("required", [])) == set(schema.get("properties", {}))
+            for child in schema.get("properties", {}).values():
+                visit(child)
+        if isinstance(schema.get("items"), dict):
+            visit(schema["items"])
+
+    visit(HYPOTHESIS_SCHEMA)
 
 
 def test_codex_strict_schema_legacy_null_slots_normalize_as_legacy_hypothesis():
@@ -147,6 +164,8 @@ def test_implement_prompt_does_not_block_on_supervisor_owned_tests(tmp_path: Pat
     )
 
     assert "supervisor runs configured evaluator and validation commands independently" in captured["input_text"]
+    assert "Do not inspect, locate, copy, or execute evaluator, validation, holdout, or other protected assets" in captured["input_text"]
+    assert "do not guess evaluator command paths" in captured["input_text"]
 
 def test_codex_uses_role_scoped_sandbox(tmp_path: Path, monkeypatch):
     adapter = CodexAdapter()

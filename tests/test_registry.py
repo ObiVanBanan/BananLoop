@@ -304,6 +304,52 @@ def test_start_reserves_before_bootstrap_and_reuses_request_id(tmp_path, monkeyp
         cmd_start(conflict)
 
 
+def test_bootstrap_unknown_is_durable_and_not_automatically_retried(tmp_path, monkeypatch):
+    from bananloop import cli
+    from bananloop.application import CampaignApplication
+    from bananloop.bootstrap import BootstrapError
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    calls = []
+
+    def lost_result(**kwargs):
+        calls.append(kwargs["goal"])
+        raise BootstrapError("provider outcome unknown")
+
+    monkeypatch.setattr(cli, "bootstrap_campaign", lost_result)
+    argv = ["start", "--repo", str(repo), "--goal", "Improve quality", "--request-id", "run-unknown", "--allow-dirty"]
+    with pytest.raises(BootstrapError, match="provider outcome unknown"):
+        cmd_start(parser().parse_args(argv))
+    application = CampaignApplication(repo)
+    assert application.status()["status"] == "UNKNOWN"
+    campaign = application.list_campaigns()["campaigns"][0]
+    assert campaign["status"] == "UNKNOWN"
+    from bananloop.ui_read_models import campaign_ui_view
+    assert campaign_ui_view(str(repo), campaign["campaign_id"])["status"] == "UNKNOWN"
+    with pytest.raises(BootstrapError, match="UNKNOWN"):
+        cmd_start(parser().parse_args(argv))
+    assert calls == ["Improve quality"]
+
+
+def test_needs_input_is_visible_without_an_initialized_campaign(tmp_path, monkeypatch):
+    from bananloop import cli
+    from bananloop.application import CampaignApplication
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(cli, "bootstrap_campaign", lambda **kwargs: (
+        SimpleNamespace(status="needs_input", summary="fixture needed", needs_input=["fixture"]), None
+    ))
+    argv = ["start", "--repo", str(repo), "--goal", "Improve quality", "--request-id", "run-needs-input", "--allow-dirty"]
+    assert cmd_start(parser().parse_args(argv)) == 3
+    application = CampaignApplication(repo)
+    assert application.status()["status"] == "PAUSED_NEEDS_INPUT"
+    assert application.list_campaigns()["campaigns"][0]["status"] == "PAUSED_NEEDS_INPUT"
+
+
 def _spec(repo: Path, goal: str) -> CampaignSpec:
     return CampaignSpec(
         goal=goal,
