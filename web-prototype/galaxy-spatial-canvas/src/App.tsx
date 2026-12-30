@@ -34,6 +34,8 @@ export function App(){
  const [studioInfo,setStudioInfo]=useState<StudioInfo|null>(null);
  const [login,setLogin]=useState<DeviceLogin|null>(null);
  const [loginBusy,setLoginBusy]=useState(false);
+ const [providerRefreshing,setProviderRefreshing]=useState(false);
+ const [providerRefreshMessage,setProviderRefreshMessage]=useState('');
  const [loginError,setLoginError]=useState('');
  const [error,setError]=useState('');
  const [loading,setLoading]=useState(true);
@@ -46,6 +48,13 @@ export function App(){
  const refreshProviders=useCallback(async()=>{
   try{setCodex(await getCodexStatus(token))}catch{setCodex(null)}
  },[token]);
+ const refreshProviderManually=async()=>{
+  if(providerRefreshing)return;
+  setProviderRefreshing(true);setProviderRefreshMessage('');
+  try{const [status]=await Promise.all([getCodexStatus(token),sleep(700)]);setCodex(status);setProviderRefreshMessage('Статус обновлён.')}
+  catch{await sleep(700);setCodex(null);setProviderRefreshMessage('Не удалось обновить статус. Проверь подключение к API.')}
+  finally{setProviderRefreshing(false)}
+ };
  useEffect(()=>{void refreshProviders()},[refreshProviders]);
  useEffect(()=>{let active=true;void getStudioInfo(token).then(result=>{if(active)setStudioInfo(result)}).catch(()=>{if(active)setStudioInfo(null)});return()=>{active=false}},[token]);
  useEffect(()=>{
@@ -187,11 +196,12 @@ export function App(){
     {snapshot?.pivot_review?.proposal?<section className="live-card" style={{marginTop:26,maxWidth:740}}><h2>Предложение смены архитектуры</h2><p><strong>{snapshot.pivot_review.proposal.proposed_architecture}</strong></p><p>{snapshot.pivot_review.proposal.rationale}</p><p>Ожидаемый эффект: {snapshot.pivot_review.proposal.expected_effect}</p><p>Статус: {snapshot.pivot_review.status} · Проверка целостности: {String(snapshot.pivot_review.integrity_valid)}</p><p className="live-note">Любое подтверждение требует отдельного доверенного операторского действия.</p></section>
     :<div className="live-empty">{view?.source_schema===2?'Для v2 Decision Center пока нет безопасной проекции решений в API. Не показываем синтетические approvals.':'Нет ожидающих подтверждений в доступном snapshot.'}</div>}</>}
    {screen==='settings'&&<><div className="live-head"><span className="live-tag">SETTINGS / AI PROVIDERS</span><h1>ChatGPT / Codex CLI</h1><p>BananLoop использует локальный Codex CLI. Авторизация ChatGPT проверяется на компьютере с запущенным BananLoop API, без передачи токенов браузеру.</p></div>
-    <div className="live-cards"><section className="live-card"><h2>Подключение модели</h2><div className="live-metric">{codex?.auth_mode==='chatgpt'?'CONNECTED':codex?.auth_mode==='api_key'?'API KEY':'NOT READY'}</div><p>{providerText(codex)}</p><div className="provider-actions">
+    <div className="live-cards"><section className="live-card"><h2>Подключение модели</h2><div className={`provider-status${codex?.auth_mode==='chatgpt'?' provider-status-connected':''}`}>{codex?.auth_mode==='chatgpt'?'● Подключено':codex?.auth_mode==='api_key'?'Подключён API key':codex?'Не подключено':'Статус неизвестен'}</div><p>{providerText(codex)}</p><div className="provider-actions">
         <button disabled={loginBusy||login?.phase==='pending'||codex?.auth_mode==='chatgpt'} onClick={()=>void beginLogin()}>{loginBusy?'Подключение…':'Подключить ChatGPT'}</button>
-        <button disabled={loginBusy} onClick={()=>void refreshProviders()}>Обновить статус</button>
+        <button className="provider-refresh-button" disabled={loginBusy||providerRefreshing} onClick={()=>void refreshProviderManually()}>{providerRefreshing?<><span className="provider-spinner" aria-hidden="true"/> Проверка…</>:'Обновить статус'}</button>
         {login?.phase==='pending'&&<button disabled={loginBusy} onClick={()=>void stopLogin()}>Отменить вход</button>}
       </div>
+      <p className="provider-refresh-message" role="status"><span key={providerRefreshing?'checking':providerRefreshMessage}>{providerRefreshing?'Проверяем статус подключения…':providerRefreshMessage}</span></p>
       {login?.phase==='pending'&&login.user_code&&login.verification_url&&<div className="device-login" role="status">
         <h3>Подтверждение ChatGPT</h3>
         <p>Открой официальный сайт и введи одноразовый код. После входа статус обновится автоматически.</p>

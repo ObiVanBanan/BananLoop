@@ -412,8 +412,22 @@ html,body { overflow-x: clip; }
   padding: 28px;
 }
 .live-card h2 { color: var(--bn-ink); font-size: 16px; }
+.live-screen { scrollbar-width: thin; scrollbar-color: #68736c #191e1b; }
+.live-screen::-webkit-scrollbar { width: 10px; height: 10px; }
+.live-screen::-webkit-scrollbar-track { background: #191e1b; }
+.live-screen::-webkit-scrollbar-thumb { background: #68736c; border: 2px solid #191e1b; border-radius: 8px; }
+.live-screen::-webkit-scrollbar-thumb:hover { background: #89978d; }
 .live-card p,.live-card li,.live-note { color: var(--bn-soft); }
 .live-metric { font: 700 32px var(--bn-font-display); }
+.provider-status { font-size: 14px; font-weight: 650; color: var(--bn-soft); }
+.provider-status-connected { color: #71d5a4; }
+.provider-refresh-button { min-width: 154px; }
+.provider-refresh-message { margin: 0; min-height: 1.65em; font-size: 13px; }
+.provider-refresh-message span { display: inline-block; animation: provider-message-in .2s ease-out; }
+@keyframes provider-message-in { from { opacity: 0; } to { opacity: 1; } }
+.provider-spinner { display: inline-block; width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; vertical-align: -2px; animation: provider-spin .7s linear infinite; }
+@keyframes provider-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .provider-spinner, .provider-refresh-message span { animation: none; } }
 .live-empty { background: var(--bn-surface); border-color: var(--bn-divider-strong); color: var(--bn-soft); }
 .live-status { color: var(--bn-accent); font-family: var(--bn-font-mono); }
 .live-screen input { background: var(--bn-surface); border-color: var(--bn-divider-strong); color: var(--bn-ink); }
