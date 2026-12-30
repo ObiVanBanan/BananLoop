@@ -1,10 +1,11 @@
 # Human review index: BananLoop v0.2 Research offline acceptance
 
 **Package disposition: PASS for retained deterministic offline evidence.**
-This index maps first-party implementation/test evidence and one retained
-parent/child campaign fixture to the Research acceptance claims. The bundle is
-fully deterministic and uses synthetic inputs/test doubles; it is not a public
-provider workload, live Full acceptance, or benchmark performance receipt.
+This index maps first-party implementation/test evidence, one retained
+parent/child campaign fixture, and a historical public BoardGames campaign
+replay to the Research acceptance claims. The BoardGames replay reruns only the
+deterministic scorer from saved public data; it does not repeat the campaign's
+model calls or claim official benchmark performance.
 
 ## Evidence identity
 
@@ -65,7 +66,7 @@ the bundle above, not confused with the test-suite JUnit result.
 | BL-011: one offline command composes Exploration, verified Optimization child and final report | **PASS — offline implementation** | `tests/test_v2_run_cli.py::test_v2_run_composes_durable_stages_and_uses_remaining_allowance`; `src/bananloop/v2_run_cli.py`; malformed response case `tests/test_v2_campaign_cli.py::test_v2_cli_persists_provider_receipt_when_runtime_rejects_reply`; dependency map [`docs/reviews/bl004-011-012-013-exact-gates-20261208.md`](../docs/reviews/bl004-011-012-013-exact-gates-20261208.md) | Current source is covered by the exact-head CI above. The malformed response assertions include exit 2, `RUN_FAILED`, one durable `V2_PROVIDER_CALL`, no published research rows and no later Optimization. No public-provider receipt is claimed. |
 | BL-012: 3–5 distinct Optimization epochs retain history and evidence | **PASS — offline fixture** | `tests/test_v2_pivot_resume.py`; `tests/test_rpdi13_integrated_acceptance.py`; same dependency map | Three-candidate fixture checks distinct snapshots/receipts, trace and reopened graph/ledger. It does not prove three live model epochs or a separate optimizer-memory table. |
 | BL-013: stop after third candidate and resume twice on the same child/allocation without duplicate allocation, score or applied commit; retain prior results | **PASS — offline fixture** | `tests/test_v2_pivot_resume.py::test_public_run_creates_and_uses_original_fresh_pivot_handoff`; `tests/test_v2_run_cli.py`; same dependency map | The named scenario performs two successful `resume_child` calls (`DEV_EVALUATED`, then `GOAL_MET`), checks three unique canonical Git commit snapshot IDs and their matching integration candidate IDs, one closed allocation, unique evaluator receipt digests, worker job/action IDs and settled reservations. It verifies pre-resume evaluator receipt rows are unchanged after both resumes and compares the final trace, candidates and accounting with the uninterrupted control. Provider/live execution is prohibited by the source card and was not performed. |
-| BL-014: candidate decision trace has resolvable evidence/action/outcome links | **PASS — scoped acceptance-run candidates** | [`docs/contracts/research-decision-trace.md`](../docs/contracts/research-decision-trace.md); `tests/test_rpdi13_integrated_acceptance.py`; `src/bananloop/v2_optimization_runtime.py` | Missing/duplicate candidate rows and forged/unresolved references are rejected. The all-campaign denominator for pending, legacy and UNKNOWN decisions is **UNVERIFIED / open policy**, not a pass. |
+| BL-014: decision traces link evidence, action, outcome and decision | **PASS — bounded candidate and registered-experiment paths** | [`docs/contracts/research-decision-trace.md`](../docs/contracts/research-decision-trace.md); `tests/test_rpdi13_integrated_acceptance.py`; `tests/test_boardgames_decision_trace_replay.py`; `src/bananloop/v2_optimization_runtime.py`; `src/bananloop/v2_research_runtime.py` | Optimization acceptance traces cover durable candidate nodes; Exploration traces cover Core registered-experiment findings. Both reject missing links in the tested scenarios. This does not resolve an all-campaign denominator for other decision types, pending/legacy records or UNKNOWN attempts. The BoardGames replay is historical public diagnostic evidence, not an official score or causal claim. |
 | One archived completed campaign manifest, timeline, scores and artifact directory | **PASS — deterministic offline fixture** | [`manifest.json`](evidence/bl015-test-runner-20261222/manifest.json), [`timeline.jsonl`](evidence/bl015-test-runner-20261222/timeline.jsonl), [`scores.json`](evidence/bl015-test-runner-20261222/scores.json), retained parent/child DBs and [`bundle-files.sha256.json`](evidence/bl015-test-runner-20261222/bundle-files.sha256.json) | `verify_bundle.py` confirms both campaign identities, the child allocation, 42 durable events, report refs and retained file digests. The evidence is explicitly fixture-only. |
 | Live Full, HOLDOUT and causal/scientific claims | **BLOCKED / NOT ESTABLISHED** | No new authorized live/HOLDOUT receipt in this package | Offline/PUBLIC_DEV results do not imply these claims. The historical public Full recorded in the dependency review remains `NOT_PASSED`. |
 
@@ -76,6 +77,7 @@ the bundle above, not confused with the test-suite JUnit result.
 | Source/revision identity | Exact PR head/base and CI run links above | PASS |
 | Stage/decision behavior | Named CLI and integrated acceptance tests above | PASS for tested fixture behavior |
 | Durable campaign manifest and timeline for one retained run | `evidence/bl015-test-runner-20261222/manifest.json`, `timeline.jsonl`, parent and child DBs | PASS — deterministic fixture |
+| Historical public benchmark manifest, scorer, campaign and evidence | [`evidence/bl014-boardgames-bg01-replay/`](evidence/bl014-boardgames-bg01-replay/) and `tests/test_boardgames_decision_trace_replay.py` | PASS — offline replay of saved BoardGames campaign; no model calls in the replay |
 | Score table and evaluator receipt bytes for one retained run | `scores.json`, child report JSON and campaign SQLite receipt tables | PASS — synthetic fixture only |
 | Artifact bytes and digest index for one retained run | Parent `rpdi05/published/`, child `rpdi05/published/`, `bundle-files.sha256.json` | PASS — content-addressed links verified by `verify_bundle.py` |
 | Exceptions and platform boundary | Dependency map and exact CI workflow records | PASS as documented limitation; Windows workflow is regression evidence, not Linux systemd support |

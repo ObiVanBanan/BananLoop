@@ -23,6 +23,18 @@ candidate snapshot, and artifact references belong to that row's independently
 rebuilt research decision. A missing row, duplicate row, or unresolved
 reference fails report construction.
 
+Exploration reports also include one trace row per Core-generated finding for
+a registered experiment (`claim_key` prefixed with `core_experiment.`). Each
+available row binds the durable finding and its node to the completed
+`executed-experiment.json` artifact, the registered `experiment_id`, the
+structured outcome when supplied, and the persisted SUPPORTS/REFUTES/UNCERTAIN
+stance. Missing artifact refs, a detached completion, mismatched experiment
+identity or changed artifact bytes fail report construction. Records without
+frozen source-job provenance use `UNAVAILABLE_LEGACY_FIELDS`; this path does
+not classify UNKNOWN attempts as measured decisions. Its denominator is the
+Core registered-experiment findings present in that Exploration campaign, not
+all Exploration findings or all campaign decision types.
+
 ## Evidence references
 
 Trace references are typed and must resolve to their durable source before a
@@ -60,3 +72,12 @@ and accepted candidates, then corrupts a copied receipt reference and requires
 the trace-reference validator to fail. This is deterministic offline
 acceptance evidence; it does not establish a live model result, causal truth,
 or the completion of BL-011 and its release dependencies.
+
+The captured BoardGames BG-01 replay in
+`acceptance/evidence/bl014-boardgames-bg01-replay/` verifies the separate
+registered-experiment path against a historical public campaign: five saved
+Core results are re-evaluated with the pinned deterministic scorer and matched
+to five generated trace rows. The test removes the primary result reference
+from a copy of the captured database and requires report construction to
+reject it. The original campaign used five model calls; the test replay makes
+none and does not claim an official DiscoveryBench score.

@@ -53,6 +53,103 @@ def _canonical_experiment_text(value: Any) -> Any:
     return value
 
 
+def _registered_experiment_decision_trace(
+    *, nodes: list[dict[str, Any]], conn: Any, state_root: Path,
+    campaign_id: str,
+) -> list[dict[str, Any]]:
+    """Rebuild measured registered-experiment decisions from durable evidence."""
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='research_evidence'",
+    ).fetchone()
+    if table is None:
+        return []
+    rows = conn.execute(
+        "SELECT evidence_id,node_id,claim_key,statement,stance,evidence_refs_json,"
+        "source_job_id,source_fence FROM research_evidence "
+        "WHERE campaign_id=? AND claim_key LIKE 'core_experiment.%' "
+        "ORDER BY event_cursor,evidence_id",
+        (campaign_id,),
+    ).fetchall()
+    node_by_id = {node["node_id"]: node for node in nodes}
+    trace: list[dict[str, Any]] = []
+    for row in rows:
+        claim_key = row["claim_key"]
+        experiment_id = claim_key.removeprefix("core_experiment.")
+        if not re.fullmatch(r"[a-z][a-z0-9_-]{0,79}", experiment_id):
+            raise V2RuntimeError("registered experiment evidence has an invalid claim key")
+        stance = row["stance"]
+        if stance not in {"SUPPORTS", "REFUTES", "UNCERTAIN"}:
+            raise V2RuntimeError("registered experiment evidence has an invalid decision stance")
+        job_id, fence = row["source_job_id"], row["source_fence"]
+        if (not isinstance(job_id, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,199}", job_id)
+                or isinstance(fence, bool) or not isinstance(fence, int) or fence <= 0):
+            try:
+                legacy_refs = json.loads(row["evidence_refs_json"])
+            except (TypeError, ValueError):
+                legacy_refs = []
+            trace.append({
+                "node_id": row["node_id"], "research_evidence_id": row["evidence_id"],
+                "claim_key": claim_key,
+                "evidence_refs": (legacy_refs if isinstance(legacy_refs, list)
+                                  and all(isinstance(ref, str) for ref in legacy_refs) else []),
+                "trace_status": "UNAVAILABLE_LEGACY_FIELDS",
+                "decision": {"stance": stance, "statement": row["statement"]},
+            })
+            continue
+        try:
+            refs = json.loads(row["evidence_refs_json"])
+        except (TypeError, ValueError) as exc:
+            raise V2RuntimeError("registered experiment evidence references are malformed") from exc
+        if (not isinstance(refs, list) or not refs
+                or any(not isinstance(ref, str) or not ref for ref in refs)):
+            raise V2RuntimeError("registered experiment evidence is missing its artifact reference")
+        node = node_by_id.get(row["node_id"])
+        completion = (node.get("payload", {}).get("completion_evidence")
+                      if isinstance(node, dict) else None)
+        if (node is None or node.get("status") != "COMPLETED"
+                or not isinstance(completion, dict)
+                or not set(refs) <= set(completion.get("evidence_refs", ()))):
+            raise V2RuntimeError("registered experiment evidence is detached from its completed action")
+        result_path = (state_root / "rpdi05" / "artifacts" / f"{job_id}-f{fence}"
+                       / "research" / "executed-experiment.json")
+        try:
+            result_bytes = result_path.read_bytes()
+        except OSError as exc:
+            raise V2RuntimeError("registered experiment result artifact is missing") from exc
+        result_digest = hashlib.sha256(result_bytes).hexdigest()
+        result_ref = "artifact://sha256/" + result_digest
+        if result_ref not in refs:
+            raise V2RuntimeError("registered experiment evidence is missing its result reference")
+        try:
+            result_artifact = json.loads(result_bytes)
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise V2RuntimeError("registered experiment result artifact is malformed") from exc
+        if (not isinstance(result_artifact, dict)
+                or result_artifact.get("schema") != "bananloop-executed-experiment-v1"
+                or result_artifact.get("status") != "COMPLETED"
+                or result_artifact.get("experiment_id") != experiment_id
+                or result_artifact.get("stance") != stance
+                or not isinstance(result_artifact.get("summary"), str)
+                or not result_artifact["summary"].strip()
+                or not isinstance(result_artifact.get("details", {}), dict)):
+            raise V2RuntimeError("registered experiment result does not match its durable decision")
+        details = result_artifact.get("details", {})
+        trace.append({
+            "node_id": row["node_id"], "research_evidence_id": row["evidence_id"],
+            "claim_key": claim_key, "evidence_refs": refs,
+            "trace_status": "AVAILABLE",
+            "action": {"experiment_id": experiment_id, "status": result_artifact["status"]},
+            "outcome": {
+                "task_id": details.get("task_id"),
+                "result": details.get("result"),
+                "result_sha256": details.get("result_sha256"),
+                "summary": result_artifact["summary"],
+            },
+            "decision": {"stance": stance, "statement": row["statement"]},
+        })
+    return trace
+
+
 class ResearchHypothesisV1(BaseModel):
     """One bounded candidate and its directly testable next action."""
 
@@ -1007,6 +1104,10 @@ class V2ResearchRuntime:
                 "No verified scientific conclusion is asserted; Exploration findings are unverified PUBLIC_DEV evidence."
             ),
             "completed_experiments": evidence_nodes,
+            "decision_trace": _registered_experiment_decision_trace(
+                nodes=snapshot["nodes"], conn=self.graph.conn,
+                state_root=self.state_root, campaign_id=self.campaign_id,
+            ),
             "research_branch_stops": branch_stops,
             "research_strategy_events": strategy_events,
             "human_decision_requests": human_decision_requests,

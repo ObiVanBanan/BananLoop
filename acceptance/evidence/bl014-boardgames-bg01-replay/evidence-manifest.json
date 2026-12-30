@@ -1,0 +1,41 @@
+{
+  "campaign_id": "c-3b046f6957ff39c5f314c20dd57e9191",
+  "derived": true,
+  "files": {
+    "campaign.sqlite3": "58163e19d86cd65fe9a3d5b08eff9c8c2e1d01e4dfc1925dd474c9351df3fa99",
+    "provenance.json": "c6d2dd4bd0b99ad2a7facbd178f7d0b69a56bae29f148eab8a1aa9a392ad0a82",
+    "role-registry.json": "99f2a416297816e36568f7fd092d752ba0065735579b17fd86206fccabf3e280",
+    "rpdi05/artifacts/explore-3045ca5055ba98cec5956621b609f3d291a66ac4-f1/research/executed-experiment.json": "8a58222d0ba1df8a845587404047a380532a5eb60134fb43f0747b2c62b215f1",
+    "rpdi05/artifacts/explore-3045ca5055ba98cec5956621b609f3d291a66ac4-f1/research/hypothesis-portfolio.json": "3b5be3f2f5d913d50ae41d4f4cb092f2cc3bbda23f945491c37bab99450583b5",
+    "rpdi05/artifacts/explore-c67211a4f196ad3e169803c04f353bb307ba213b-f1/research/executed-experiment.json": "4cefc8099d1b6c8524c4a4ffedb99aeccb3f3bb58922d52b81398e75455362a5",
+    "rpdi05/artifacts/explore-c67211a4f196ad3e169803c04f353bb307ba213b-f1/research/hypothesis-portfolio.json": "8799b80b8f3e1a2d3e9709f960a032be9a3703bab5569bc5cd0a9595bd59adf2",
+    "rpdi05/artifacts/explore-d6b08ad44b17a003669faa89d4ed3dfbde3b91c3-f1/research/executed-experiment.json": "d13b19bdfb5dbf84c01199d9fae7ef094ab6667e58e75cb1618fd030175b1c5a",
+    "rpdi05/artifacts/explore-d6b08ad44b17a003669faa89d4ed3dfbde3b91c3-f1/research/hypothesis-portfolio.json": "c2c7abfd89d6ee8938d4fc2a63609536169695478b4c8d55c7c7cda7c66a2370",
+    "rpdi05/artifacts/explore-e8ab0beceeddaf71629e8bdc7127432187e0d739-f1/research/executed-experiment.json": "8a869205bbbcb633d20ec7d26322aea0751f19f882ddda9fbb5cdb4662d8e5a6",
+    "rpdi05/artifacts/explore-e8ab0beceeddaf71629e8bdc7127432187e0d739-f1/research/hypothesis-portfolio.json": "9c6db718ab68e652d4230a1f0e5f5f865e22dc86c4cee2fcbea0c6c5c46098f0",
+    "rpdi05/artifacts/explore-ff9080db9cd10fb1a2af657c2b7bcb8a2018bc13-f1/research/executed-experiment.json": "f3ff7fe667d1f633dc23f6794d2daccd8d1e979d651a7243da7b63facbf8ff8d",
+    "rpdi05/artifacts/explore-ff9080db9cd10fb1a2af657c2b7bcb8a2018bc13-f1/research/hypothesis-portfolio.json": "0c4f5ff910e67841b8bdae063e4cd0677c5b5013363a7428eb31db875a9d0d47",
+    "source-report.json": "8c2681dd3a50b1ce423e8304edd3ee874905c8d4c173c9fef7ff891064388f67",
+    "source/pilot_manifest.json": "2eec70cf7590d65fe3c6c86635a9de1ff49e2125345dbab247494ece882adaf3",
+    "source/runner.py": "945fda2eed9d191b6e4fcc5ef0c7893b2628b478f0d962615db4be1f6c39eacf"
+  },
+  "original_run": {
+    "date": "2026-11-12",
+    "model_calls": 5,
+    "qualification": "operator-composed public diagnostic; not an official DiscoveryBench score",
+    "source_revision": "362507a",
+    "status": "ITERATION_LIMIT"
+  },
+  "project_inputs": {
+    "benchmarks/discoverybench_boardgames/pilot_manifest.json": "2eec70cf7590d65fe3c6c86635a9de1ff49e2125345dbab247494ece882adaf3",
+    "benchmarks/discoverybench_boardgames/runner.py": "945fda2eed9d191b6e4fcc5ef0c7893b2628b478f0d962615db4be1f6c39eacf",
+    "examples/exploration_diagnostic_v1/discoverybench_boardgames/data.csv": "f93f387becbbc44f562e56150f60bea19f92db3290a66d7d4682dcc9e20548d9"
+  },
+  "provenance_file": "provenance.json",
+  "sanitization": {
+    "absolute_local_paths": "removed",
+    "byte_identity_to_original": "not_claimed"
+  },
+  "schema": "bananloop-boardgames-captured-evidence-v1",
+  "task_id": "bg-01-strategies-tournament-win"
+}
