@@ -385,6 +385,13 @@ def _validate_decision_trace_references(
             "evaluator://receipt/" + row["receipt_digest"]
             for row in item.get("evaluation_receipts", ())
         }
+        transition = item.get("last_phase_transition")
+        transition_refs = (
+            set(transition.get("evidence_refs", ()))
+            if isinstance(transition, dict) else set()
+        )
+        required_refs = research_refs | receipt_refs | transition_refs
+        present_refs = set(item.get("evidence_refs", ()))
         for ref in item.get("evidence_refs", ()):
             if not isinstance(ref, str):
                 raise V2OptimizationError("decision trace contains a malformed evidence reference")
@@ -410,6 +417,12 @@ def _validate_decision_trace_references(
                 raise V2OptimizationError(
                     "decision trace contains an unresolved evidence reference: " + ref
                 )
+        missing_refs = required_refs - present_refs
+        if missing_refs:
+            missing = sorted(missing_refs)[0]
+            raise V2OptimizationError(
+                "decision trace is missing a required evidence reference: " + missing
+            )
 
 
 def _safe_path(value: str) -> str:

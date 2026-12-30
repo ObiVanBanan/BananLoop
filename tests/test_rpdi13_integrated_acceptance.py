@@ -1376,6 +1376,16 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 _validate_decision_trace_references(
                     broken, campaign_id=child_id, conn=child_graph.conn,
                 )
+            missing_link = json.loads(json.dumps(trace))
+            removed_ref = next(
+                ref for ref in missing_link[-1]["evidence_refs"]
+                if ref.startswith("artifact://sha256/")
+            )
+            missing_link[-1]["evidence_refs"].remove(removed_ref)
+            with pytest.raises(V2OptimizationError, match="missing a required evidence reference"):
+                _validate_decision_trace_references(
+                    missing_link, campaign_id=child_id, conn=child_graph.conn,
+                )
             foreign_integration = child_graph.conn.execute(
                 "SELECT receipt_digest FROM evaluator_integration_receipts "
                 "WHERE campaign_id=? AND candidate_snapshot_id<>? LIMIT 1",
