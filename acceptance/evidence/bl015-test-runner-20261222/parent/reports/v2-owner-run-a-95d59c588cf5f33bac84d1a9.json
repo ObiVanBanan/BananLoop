@@ -1,0 +1,112 @@
+{
+  "attempt_id": "a-95d59c588cf5f33bac84d1a9",
+  "automatic_replay": false,
+  "base_commit": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+  "budget_breached": false,
+  "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+  "campaign_model_token_limit": null,
+  "campaign_model_token_limit_breached": null,
+  "completed": [
+    {
+      "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+      "human_decision_request": null,
+      "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+      "mode": "EXPLORATION",
+      "node_id": "explore-initial",
+      "profile": "FULL",
+      "published": {
+        "command_id": "complete-explore-3629be526fd5414cc7577fb6f4e21285c71406f8-f1",
+        "event_cursor": 4,
+        "graph_revision": 3,
+        "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+        "node_id": "explore-initial",
+        "status": "COMMITTED",
+        "worker_fence": 1
+      },
+      "research_evidence_ids": [
+        "4bef188324c813507e05c81ab755c7fdd4f25f17542f02e6efee357b9f6f6aa5"
+      ],
+      "status": "EXPLORATION_COMPLETED"
+    }
+  ],
+  "graph_revision": 3,
+  "iterations_this_call": 1,
+  "live_model_called": true,
+  "mode": "EXPLORATION",
+  "model": "gpt-6-luna",
+  "model_token_usage_known": false,
+  "model_tokens_observed": null,
+  "optimization_pivot": [
+    {
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "child_agent_call_budget": 6,
+      "child_spec_hash": "6436e14c3b8c97468df2f7b25db2133c1a5c584f8e2a7a5e725fab7a90d2bd80",
+      "proposal_digest": "7babe063027c3926950447fd81cfa0fdaf528cff57f27a0c9662366f23990341",
+      "proposal_id": "pivot-7babe063027c3926950447fd",
+      "protocol_approval_digest": "98625f6e0ea9bb036013338e999a2d5c151efb5beb78819510106ef2e3ca8dc6",
+      "role_registry_path": "/tmp/bl015-review-acceptance/test_exploration_research_hand0/home/.bananloop/projects/abc8b82a2dc9b23c/campaigns/c-fcd40493afb05da11f0f4f996f817c33/role-registry.json",
+      "status": "PENDING_OWNER_PIVOT_DECISION"
+    }
+  ],
+  "optimization_write_paths": [
+    "src/optimizer/model/ranker.py"
+  ],
+  "owner_request_id": "rpdi13-integrated",
+  "pending_protocol_proposals": [],
+  "per_call_model_token_limit": 128,
+  "per_call_model_token_limit_breached": null,
+  "profile": "FULL",
+  "protocol_review_evidence_digests": [],
+  "protocol_reviews": [
+    {
+      "approval_digest": "98625f6e0ea9bb036013338e999a2d5c151efb5beb78819510106ef2e3ca8dc6",
+      "checks": [
+        "error_semantics",
+        "evaluator_bundle_review",
+        "fair_comparison",
+        "frozen_case_scope",
+        "metric_contract",
+        "no_hidden_data_dependency",
+        "protocol_identity",
+        "tier_manifests"
+      ],
+      "decision": "APPROVE",
+      "proposal_digest": "b96557c8953d1f0ff6cdfaecfb044db020da29c4e4f6beb68e9bea61e0c7502c",
+      "public_diagnostics": [],
+      "rationale": "Independent pinned review of the public protocol bundle.",
+      "verifier_job_id": "verify-0a1d11ddc0df4a24cf2694d8ab7afdcb080d795d"
+    }
+  ],
+  "provider": "chatgpt_plan",
+  "read_paths": [
+    "README.md",
+    "src/optimizer/model/ranker.py"
+  ],
+  "report_path": "/tmp/bl015-review-acceptance/test_exploration_research_hand0/home/.bananloop/projects/abc8b82a2dc9b23c/campaigns/c-fcd40493afb05da11f0f4f996f817c33/reports/v2-exploration-c-fcd40493afb05da11f0f4f996f817c33.json",
+  "request_history": [
+    {
+      "attempt_id": "a-95d59c588cf5f33bac84d1a9",
+      "dispatched": true,
+      "request_id": "offline-integrated-researcher",
+      "role_id": "researcher",
+      "status": "COMPLETED",
+      "usage": "UNKNOWN"
+    },
+    {
+      "attempt_id": "a-95d59c588cf5f33bac84d1a9",
+      "dispatched": true,
+      "request_id": "offline-verifier",
+      "role_id": "independent_verifier",
+      "status": "COMPLETED",
+      "usage": "UNKNOWN"
+    }
+  ],
+  "request_id": "offline-integrated-researcher",
+  "role_registry_path": "/tmp/bl015-review-acceptance/test_exploration_research_hand0/home/.bananloop/projects/abc8b82a2dc9b23c/campaigns/c-fcd40493afb05da11f0f4f996f817c33/role-registry.json",
+  "spec_hash": "8453f8b3a1d874cf88eb3f4bf35d9fd1589738ebd4c0b04fa6679241dd626709",
+  "state_dir": "/tmp/bl015-review-acceptance/test_exploration_research_hand0/home/.bananloop/projects/abc8b82a2dc9b23c/campaigns/c-fcd40493afb05da11f0f4f996f817c33",
+  "status": "PENDING_OWNER_PIVOT_DECISION",
+  "usage": "UNKNOWN"
+}

@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import time
@@ -503,6 +504,11 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
         ]
         candidate_ids = [step["candidate_snapshot_id"] for step in candidate_steps]
         assert len(candidate_ids) == 3 and len(set(candidate_ids)) == 3
+        # Candidate snapshots are immutable Git commit IDs. BL-013 requires
+        # checking applied commits themselves, not only semantic candidate rows.
+        applied_commit_ids = candidate_ids
+        assert all(re.fullmatch(r"[0-9a-f]{40}", commit_id) for commit_id in applied_commit_ids)
+        assert len(applied_commit_ids) == len(set(applied_commit_ids))
         third_step = candidate_steps[-1]
         third_candidate = third_step["candidate_snapshot_id"]
 
@@ -584,6 +590,7 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
         assert len({item["receipt_digest"] for item in third_dev_after_first_resume}) == 1
         after_first_rows = evaluator_rows()
         assert len(after_first_rows) > len(pre_resume_rows)
+        assert after_first_rows[:len(pre_resume_rows)] == pre_resume_rows
         after_first_integrations = integration_rows()
         assert after_first_integrations == pre_resume_integrations
         middle_ledger = registry.budget_ledger()
@@ -611,11 +618,13 @@ def test_public_run_creates_and_uses_original_fresh_pivot_handoff(tmp_path, monk
         final_dev_rows = dev_rows(third_candidate)
         assert len(final_dev_rows) == 1
         all_evaluator_rows = evaluator_rows()
+        assert all_evaluator_rows[:len(pre_resume_rows)] == pre_resume_rows
         all_receipt_digests = [receipt["receipt_digest"] for _, receipt in all_evaluator_rows]
         assert len(all_receipt_digests) == len(set(all_receipt_digests))
         final_integrations = integration_rows()
         assert [row["decision"] for row in final_integrations] == ["FAIL", "FAIL", "PASS"]
         assert len({row["candidate_snapshot_id"] for row in final_integrations}) == 3
+        assert {row["candidate_snapshot_id"] for row in final_integrations} == set(applied_commit_ids)
         assert child_queue.campaign_control(child_id)["state"] == "RUNNING"
         final_ledger = registry.budget_ledger()
         try:

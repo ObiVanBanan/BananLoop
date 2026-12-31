@@ -95,15 +95,19 @@ class HybridScheduler:
                 "status": "READY", "replayed": False}
 
     def plan(self, *, budget: dict[str, dict[str, int]], active_node_ids: set[str] | None = None,
-             max_candidates: int | None = None, stop_requested: bool = False) -> SchedulerPlan:
+             max_candidates: int | None = None, stop_requested: bool = False,
+             excluded_node_ids: set[str] | None = None) -> SchedulerPlan:
         if not isinstance(budget, dict):
             raise GraphStoreError("scheduler requires a budget snapshot")
         if max_candidates is not None and (isinstance(max_candidates, bool) or not isinstance(max_candidates, int)
                                            or max_candidates < 1):
             raise GraphStoreError("max_candidates must be a positive integer")
         active = active_node_ids or set()
+        excluded = excluded_node_ids or set()
         if any(not isinstance(item, str) or not item for item in active):
             raise GraphStoreError("active node IDs must be nonempty strings")
+        if any(not isinstance(item, str) or not item for item in excluded):
+            raise GraphStoreError("excluded node IDs must be nonempty strings")
         snapshot = self.graph.scheduling_snapshot()
         revision = int(snapshot["graph_revision"])
         if stop_requested:
@@ -118,6 +122,9 @@ class HybridScheduler:
             if node["status"] not in {"PENDING", "READY"}:
                 continue
             pending.append(node)
+            if node["node_id"] in excluded:
+                blocked.append((node["node_id"], ("research-strategy-excluded",)))
+                continue
             if node["node_id"] in active:
                 continue
             if node["phase"] == "CONSOLIDATION":

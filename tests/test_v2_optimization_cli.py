@@ -109,6 +109,7 @@ def test_resume_task_detection_ignores_completed_candidate_nodes():
         "payload": {
             "hypothesis_id": "sdpa_attention",
             "candidate_snapshot_id": "b" * 40,
+            "hypothesis": "Use SDPA candidate refinement",
             "parent_node_id": root["node_id"],
             "source_snapshot_id": "a" * 40,
         },

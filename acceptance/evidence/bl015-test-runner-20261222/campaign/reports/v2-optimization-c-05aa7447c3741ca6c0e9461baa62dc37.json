@@ -1,0 +1,1020 @@
+{
+  "as_of": "2026-12-22T05:38:28.012252+00:00",
+  "baseline_candidate_delta": {
+    "baseline_metric": {
+      "direction": "MAXIMIZE",
+      "metric_field": "quality",
+      "metric_id": "quality",
+      "n": null,
+      "unit": null,
+      "value": 0.6
+    },
+    "baseline_receipt_digest": "419563819239019cd9d85f0275b717b91dcf716e7fff70a7c20a4b911e5a6670",
+    "baseline_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+    "candidate_metric": {
+      "direction": "MAXIMIZE",
+      "metric_field": "quality",
+      "metric_id": "quality",
+      "n": null,
+      "unit": null,
+      "value": 1.0
+    },
+    "candidate_receipt_digest": "8f76c586135364fb0552acff765ca19b9ee2aa3158e3d11d4b3cef05744a715e",
+    "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+    "case_count": 2,
+    "comparison_table": [
+      {
+        "baseline": 0.6,
+        "candidate": 1.0,
+        "delta": 0.4,
+        "direction": "MAXIMIZE",
+        "directional_improvement": 0.4,
+        "metric_field": "quality",
+        "metric_id": "quality",
+        "tier": "VALIDATION",
+        "unit": null
+      }
+    ],
+    "delta": {
+      "absolute": 0.4,
+      "directional_improvement": 0.4,
+      "relative_improvement_percent": 66.66666666666667
+    },
+    "protocol_digest": "4fc28132e2887bbc9c49d94f3df7a9c902115e58f4028c3d534f7a3d10d73873",
+    "repeatability_runs": {
+      "baseline": 2,
+      "candidate": 2
+    },
+    "status": "VERIFIED",
+    "tier": "validation",
+    "tier_manifest_sha256": "9d7191ae7e0a5c1b0e29c4b65882a14f749ac0e888450b662e8316ee95bf1d52"
+  },
+  "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+  "champion": {
+    "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+    "revision": 1,
+    "snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072"
+  },
+  "decision_trace": [
+    {
+      "candidate_iteration": 1,
+      "candidate_snapshot_id": "41966365e08423150a2237f77a8698db2293e019",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "decision": "REJECTED",
+      "evaluation_receipts": [
+        {
+          "budget_proofs": [
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "dbeff581cf5b172b30c897b30fc18f6687ddc896fb065e7719e0fc9313fc7667"
+            },
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "d54337a9fb680cc427a9c4628535e071fd7c41ba08f9fbfa5e7ad03dcbdb7639"
+            }
+          ],
+          "candidate_snapshot_id": "41966365e08423150a2237f77a8698db2293e019",
+          "metric": {
+            "direction": "MAXIMIZE",
+            "metric_field": "quality",
+            "metric_id": "quality",
+            "n": null,
+            "unit": null,
+            "value": 0.0
+          },
+          "receipt_digest": "c9908f32c353d852e23e3d3594aaede714e1dffb29621da3ef40d2a6c2225739",
+          "result_digest": "bd7c03109a56c659c4a61ebceba3247702294336872b71c81d30a829d5eb4764",
+          "tier": "dev"
+        },
+        {
+          "budget_proofs": [
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "fa4ae4c4c752976a63a7f301fd3fbfc3a45bac2d23821bc3b1eff4e0ff31f90b"
+            },
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "33ce410e2fc995c5edfdbcf58c80480cf73cd8ade23d4683f6352ce6d2c5e368"
+            }
+          ],
+          "candidate_snapshot_id": "41966365e08423150a2237f77a8698db2293e019",
+          "metric": null,
+          "receipt_digest": "7e433941cd3122598da37446a1b947a64fc87f0876eab58a392cab88824530b0",
+          "result_digest": "4d9c2c53ebbe003bed276a6ca14c3d0211a9a24951a434c64fe8f0948591bbe6",
+          "tier": "validation"
+        }
+      ],
+      "evidence_refs": [
+        "artifact://sha256/311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "integration://receipt/b09797eb632dde6a5d4d708ec6ff98b774158c37fe6b58ed7b12a2fc1e9dcc2b",
+        "evaluator://receipt/c9908f32c353d852e23e3d3594aaede714e1dffb29621da3ef40d2a6c2225739",
+        "evaluator://receipt/7e433941cd3122598da37446a1b947a64fc87f0876eab58a392cab88824530b0"
+      ],
+      "guard": "REGRESSION_FAILED",
+      "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+      "hypothesis_id": "improve-ranker",
+      "integration_evidence": [
+        {
+          "baseline_run_receipt_digest": "419563819239019cd9d85f0275b717b91dcf716e7fff70a7c20a4b911e5a6670",
+          "candidate_run_receipt_digest": "7e433941cd3122598da37446a1b947a64fc87f0876eab58a392cab88824530b0",
+          "decision": "FAIL",
+          "evidence_digest": "802c7dccb83cd580458b1d9670f42a3d9760c2dd9b8a948f2766b680a472ee54"
+        }
+      ],
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437",
+      "phase": "OPTIMIZATION",
+      "rationale": "Deterministic epoch 1 candidate.",
+      "research_decision": {
+        "alternatives": [
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A controlled observation under matched conditions.",
+            "experiment_id": null,
+            "falsification_condition": "The control has the same baseline response.",
+            "hypothesis": "The effect survives a matched control.",
+            "id": "matched-control",
+            "next_experiment": "run a matched control observation",
+            "rationale": "A controlled comparison can expose the mechanism.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          },
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A public outcome for the unrelated condition.",
+            "experiment_id": null,
+            "falsification_condition": "The unrelated condition does not change the outcome.",
+            "hypothesis": "An unrelated condition explains the outcome.",
+            "id": "unrelated-check",
+            "next_experiment": "test an unrelated condition",
+            "rationale": "A separate condition can check an alternative explanation.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          },
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A bounded boundary-case prediction at the lower threshold.",
+            "experiment_id": null,
+            "falsification_condition": "The boundary case remains negative at threshold 1.",
+            "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+            "id": "improve-ranker",
+            "next_experiment": "test ranker threshold 1 on the public boundary case",
+            "rationale": "The synthetic boundary observation supports testing the lower threshold.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          }
+        ],
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "researcher_preferred_hypothesis_id": "improve-ranker",
+        "selected_hypothesis_id": "improve-ranker",
+        "selection_method": "RESEARCHER_INITIAL_SELECTION",
+        "selection_reason": "No prior evidence was available to rank candidates; researcher preference is advisory for the initial step.",
+        "selection_scores": {
+          "improve-ranker": 0,
+          "matched-control": 0,
+          "unrelated-check": 0
+        },
+        "status": "AVAILABLE"
+      },
+      "research_source": {
+        "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+        "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+        "node_id": "explore-initial",
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3"
+      },
+      "source_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+      "status": "COMPLETED",
+      "trace_status": "AVAILABLE"
+    },
+    {
+      "candidate_iteration": 2,
+      "candidate_snapshot_id": "b0553e9fcc678459f54dcb6e243187e572fa0021",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "decision": "REJECTED",
+      "evaluation_receipts": [
+        {
+          "budget_proofs": [
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "21d5fa774d8b7d31fea4ab0eb9e322e901cac84dd82f83adbe59d408e69938fb"
+            },
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "67ae0de5ba89a3a7b8f56b425d3e468ef27aa04e88e3d8313e2b5d3754535473"
+            }
+          ],
+          "candidate_snapshot_id": "b0553e9fcc678459f54dcb6e243187e572fa0021",
+          "metric": {
+            "direction": "MAXIMIZE",
+            "metric_field": "quality",
+            "metric_id": "quality",
+            "n": null,
+            "unit": null,
+            "value": 0.0
+          },
+          "receipt_digest": "ba8c181e2714c1cdc72abdf319651c120a53ff879989f51929d33fb66e0081f9",
+          "result_digest": "bd7c03109a56c659c4a61ebceba3247702294336872b71c81d30a829d5eb4764",
+          "tier": "dev"
+        },
+        {
+          "budget_proofs": [
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "95a163561fbffaa160e0f7fb2df8a672bf935a26d7b0e042e13d66ba5b8ae6c6"
+            },
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "bcc807787e07784f16652ebdacc7700cc5d7836fb07335287c4c4fa5ff03e3be"
+            }
+          ],
+          "candidate_snapshot_id": "b0553e9fcc678459f54dcb6e243187e572fa0021",
+          "metric": null,
+          "receipt_digest": "fd3f96beab725407f4cb277fc347387e1cd0619e462ac357629cd9527c0dc621",
+          "result_digest": "4d9c2c53ebbe003bed276a6ca14c3d0211a9a24951a434c64fe8f0948591bbe6",
+          "tier": "validation"
+        }
+      ],
+      "evidence_refs": [
+        "artifact://sha256/311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "integration://receipt/1107e02d7caf36221f946be81700ccd6d342c9910aab043de437c797bdc5f41b",
+        "evaluator://receipt/ba8c181e2714c1cdc72abdf319651c120a53ff879989f51929d33fb66e0081f9",
+        "evaluator://receipt/fd3f96beab725407f4cb277fc347387e1cd0619e462ac357629cd9527c0dc621"
+      ],
+      "guard": "REGRESSION_FAILED",
+      "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+      "hypothesis_id": "improve-ranker",
+      "integration_evidence": [
+        {
+          "baseline_run_receipt_digest": "419563819239019cd9d85f0275b717b91dcf716e7fff70a7c20a4b911e5a6670",
+          "candidate_run_receipt_digest": "fd3f96beab725407f4cb277fc347387e1cd0619e462ac357629cd9527c0dc621",
+          "decision": "FAIL",
+          "evidence_digest": "381a75b51a8c0a254d27c7d5cf9313966e49d693f902d76b328b493ef9b655ba"
+        }
+      ],
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a",
+      "phase": "OPTIMIZATION",
+      "rationale": "Deterministic epoch 2 candidate.",
+      "research_decision": {
+        "alternatives": [
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A controlled observation under matched conditions.",
+            "experiment_id": null,
+            "falsification_condition": "The control has the same baseline response.",
+            "hypothesis": "The effect survives a matched control.",
+            "id": "matched-control",
+            "next_experiment": "run a matched control observation",
+            "rationale": "A controlled comparison can expose the mechanism.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          },
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A public outcome for the unrelated condition.",
+            "experiment_id": null,
+            "falsification_condition": "The unrelated condition does not change the outcome.",
+            "hypothesis": "An unrelated condition explains the outcome.",
+            "id": "unrelated-check",
+            "next_experiment": "test an unrelated condition",
+            "rationale": "A separate condition can check an alternative explanation.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          },
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A bounded boundary-case prediction at the lower threshold.",
+            "experiment_id": null,
+            "falsification_condition": "The boundary case remains negative at threshold 1.",
+            "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+            "id": "improve-ranker",
+            "next_experiment": "test ranker threshold 1 on the public boundary case",
+            "rationale": "The synthetic boundary observation supports testing the lower threshold.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          }
+        ],
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "researcher_preferred_hypothesis_id": "improve-ranker",
+        "selected_hypothesis_id": "improve-ranker",
+        "selection_method": "RESEARCHER_INITIAL_SELECTION",
+        "selection_reason": "No prior evidence was available to rank candidates; researcher preference is advisory for the initial step.",
+        "selection_scores": {
+          "improve-ranker": 0,
+          "matched-control": 0,
+          "unrelated-check": 0
+        },
+        "status": "AVAILABLE"
+      },
+      "research_source": {
+        "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+        "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+        "node_id": "explore-initial",
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3"
+      },
+      "source_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+      "status": "COMPLETED",
+      "trace_status": "AVAILABLE"
+    },
+    {
+      "candidate_iteration": 3,
+      "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "decision": "ACCEPTED",
+      "evaluation_receipts": [
+        {
+          "budget_proofs": [
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "e90a5319ee96c038101f30b0222dd048faf99476097b33974b3abd31944aa965"
+            },
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "ff2ac76ba66221aa98a3b9f606a0a02c635e79bd305f464ac8715120aafdb071"
+            }
+          ],
+          "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+          "metric": {
+            "direction": "MAXIMIZE",
+            "metric_field": "quality",
+            "metric_id": "quality",
+            "n": null,
+            "unit": null,
+            "value": 1.0
+          },
+          "receipt_digest": "344d2a996f3f6d07e6c2f3b7fc78aa8c2d30ba3f8c6c9548dc7d3d0cac695dc4",
+          "result_digest": "ccc1c758be1a0e3ab65b5cd51c488f7e5f7ef0d13f2af1e90d54c5bfa1bc4493",
+          "tier": "dev"
+        },
+        {
+          "budget_proofs": [
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "76b278cce25c404b3f20a611433bb0d81b9315bf30609d1bafae52663cd30072"
+            },
+            {
+              "actual_amount": 1,
+              "actual_usage": {
+                "evaluator_calls": 1
+              },
+              "receipt_digest": "8d091bb97ed6b7c77c8442ce33d2672ead7113f4382e5a9ba117d0918c57a668"
+            }
+          ],
+          "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+          "metric": null,
+          "receipt_digest": "8f76c586135364fb0552acff765ca19b9ee2aa3158e3d11d4b3cef05744a715e",
+          "result_digest": "b5543d1ca2483474073c1f408fa7e0027b952dc3c21b75c2e9a32836609cb73b",
+          "tier": "validation"
+        }
+      ],
+      "evidence_refs": [
+        "artifact://sha256/311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "integration://receipt/6206b914c31db33b7339a9ff122a52d4898a353a4e8111ec0f56da98e2fca7e6",
+        "evaluator://receipt/344d2a996f3f6d07e6c2f3b7fc78aa8c2d30ba3f8c6c9548dc7d3d0cac695dc4",
+        "evaluator://receipt/8f76c586135364fb0552acff765ca19b9ee2aa3158e3d11d4b3cef05744a715e"
+      ],
+      "guard": "VERIFIED_RESULT",
+      "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+      "hypothesis_id": "improve-ranker",
+      "integration_evidence": [
+        {
+          "baseline_run_receipt_digest": "419563819239019cd9d85f0275b717b91dcf716e7fff70a7c20a4b911e5a6670",
+          "candidate_run_receipt_digest": "8f76c586135364fb0552acff765ca19b9ee2aa3158e3d11d4b3cef05744a715e",
+          "decision": "PASS",
+          "evidence_digest": "0ef5199347469503e9ccc7e39a28efe1f992f3b28c862d6c772c8a2f2ba515ae"
+        }
+      ],
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a-candidate-a1e2c716629d",
+      "phase": "CONSOLIDATION",
+      "rationale": "Deterministic epoch 3 candidate.",
+      "research_decision": {
+        "alternatives": [
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A controlled observation under matched conditions.",
+            "experiment_id": null,
+            "falsification_condition": "The control has the same baseline response.",
+            "hypothesis": "The effect survives a matched control.",
+            "id": "matched-control",
+            "next_experiment": "run a matched control observation",
+            "rationale": "A controlled comparison can expose the mechanism.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          },
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A public outcome for the unrelated condition.",
+            "experiment_id": null,
+            "falsification_condition": "The unrelated condition does not change the outcome.",
+            "hypothesis": "An unrelated condition explains the outcome.",
+            "id": "unrelated-check",
+            "next_experiment": "test an unrelated condition",
+            "rationale": "A separate condition can check an alternative explanation.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          },
+          {
+            "core_evidence_validation": "UNANCHORED",
+            "evidence_refs": [],
+            "expected_evidence": "A bounded boundary-case prediction at the lower threshold.",
+            "experiment_id": null,
+            "falsification_condition": "The boundary case remains negative at threshold 1.",
+            "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+            "id": "improve-ranker",
+            "next_experiment": "test ranker threshold 1 on the public boundary case",
+            "rationale": "The synthetic boundary observation supports testing the lower threshold.",
+            "resolved_evidence_refs": [],
+            "target_claim_key": null
+          }
+        ],
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "researcher_preferred_hypothesis_id": "improve-ranker",
+        "selected_hypothesis_id": "improve-ranker",
+        "selection_method": "RESEARCHER_INITIAL_SELECTION",
+        "selection_reason": "No prior evidence was available to rank candidates; researcher preference is advisory for the initial step.",
+        "selection_scores": {
+          "improve-ranker": 0,
+          "matched-control": 0,
+          "unrelated-check": 0
+        },
+        "status": "AVAILABLE"
+      },
+      "research_source": {
+        "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+        "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+        "node_id": "explore-initial",
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3"
+      },
+      "source_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+      "status": "COMPLETED",
+      "trace_status": "AVAILABLE"
+    }
+  ],
+  "evaluation_receipts": [
+    {
+      "budget_proofs": [
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "dbeff581cf5b172b30c897b30fc18f6687ddc896fb065e7719e0fc9313fc7667"
+        },
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "d54337a9fb680cc427a9c4628535e071fd7c41ba08f9fbfa5e7ad03dcbdb7639"
+        }
+      ],
+      "candidate_snapshot_id": "41966365e08423150a2237f77a8698db2293e019",
+      "metric": {
+        "direction": "MAXIMIZE",
+        "metric_field": "quality",
+        "metric_id": "quality",
+        "n": null,
+        "unit": null,
+        "value": 0.0
+      },
+      "receipt_digest": "c9908f32c353d852e23e3d3594aaede714e1dffb29621da3ef40d2a6c2225739",
+      "result_digest": "bd7c03109a56c659c4a61ebceba3247702294336872b71c81d30a829d5eb4764",
+      "tier": "dev"
+    },
+    {
+      "budget_proofs": [
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "6ee8d465465d1733b7654aef35f7297854c66be8191e952d99bde4ad2b4309ac"
+        },
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "2f7a47f2c85980410ca44b181aabfcaa3c1a986738a4696a74c1258d85769b46"
+        }
+      ],
+      "candidate_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+      "metric": null,
+      "receipt_digest": "419563819239019cd9d85f0275b717b91dcf716e7fff70a7c20a4b911e5a6670",
+      "result_digest": "3efc96329386c030549123ffdeea538de079a1577d584ae1e1825e82052c380e",
+      "tier": "validation"
+    },
+    {
+      "budget_proofs": [
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "fa4ae4c4c752976a63a7f301fd3fbfc3a45bac2d23821bc3b1eff4e0ff31f90b"
+        },
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "33ce410e2fc995c5edfdbcf58c80480cf73cd8ade23d4683f6352ce6d2c5e368"
+        }
+      ],
+      "candidate_snapshot_id": "41966365e08423150a2237f77a8698db2293e019",
+      "metric": null,
+      "receipt_digest": "7e433941cd3122598da37446a1b947a64fc87f0876eab58a392cab88824530b0",
+      "result_digest": "4d9c2c53ebbe003bed276a6ca14c3d0211a9a24951a434c64fe8f0948591bbe6",
+      "tier": "validation"
+    },
+    {
+      "budget_proofs": [
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "21d5fa774d8b7d31fea4ab0eb9e322e901cac84dd82f83adbe59d408e69938fb"
+        },
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "67ae0de5ba89a3a7b8f56b425d3e468ef27aa04e88e3d8313e2b5d3754535473"
+        }
+      ],
+      "candidate_snapshot_id": "b0553e9fcc678459f54dcb6e243187e572fa0021",
+      "metric": {
+        "direction": "MAXIMIZE",
+        "metric_field": "quality",
+        "metric_id": "quality",
+        "n": null,
+        "unit": null,
+        "value": 0.0
+      },
+      "receipt_digest": "ba8c181e2714c1cdc72abdf319651c120a53ff879989f51929d33fb66e0081f9",
+      "result_digest": "bd7c03109a56c659c4a61ebceba3247702294336872b71c81d30a829d5eb4764",
+      "tier": "dev"
+    },
+    {
+      "budget_proofs": [
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "95a163561fbffaa160e0f7fb2df8a672bf935a26d7b0e042e13d66ba5b8ae6c6"
+        },
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "bcc807787e07784f16652ebdacc7700cc5d7836fb07335287c4c4fa5ff03e3be"
+        }
+      ],
+      "candidate_snapshot_id": "b0553e9fcc678459f54dcb6e243187e572fa0021",
+      "metric": null,
+      "receipt_digest": "fd3f96beab725407f4cb277fc347387e1cd0619e462ac357629cd9527c0dc621",
+      "result_digest": "4d9c2c53ebbe003bed276a6ca14c3d0211a9a24951a434c64fe8f0948591bbe6",
+      "tier": "validation"
+    },
+    {
+      "budget_proofs": [
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "e90a5319ee96c038101f30b0222dd048faf99476097b33974b3abd31944aa965"
+        },
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "ff2ac76ba66221aa98a3b9f606a0a02c635e79bd305f464ac8715120aafdb071"
+        }
+      ],
+      "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+      "metric": {
+        "direction": "MAXIMIZE",
+        "metric_field": "quality",
+        "metric_id": "quality",
+        "n": null,
+        "unit": null,
+        "value": 1.0
+      },
+      "receipt_digest": "344d2a996f3f6d07e6c2f3b7fc78aa8c2d30ba3f8c6c9548dc7d3d0cac695dc4",
+      "result_digest": "ccc1c758be1a0e3ab65b5cd51c488f7e5f7ef0d13f2af1e90d54c5bfa1bc4493",
+      "tier": "dev"
+    },
+    {
+      "budget_proofs": [
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "76b278cce25c404b3f20a611433bb0d81b9315bf30609d1bafae52663cd30072"
+        },
+        {
+          "actual_amount": 1,
+          "actual_usage": {
+            "evaluator_calls": 1
+          },
+          "receipt_digest": "8d091bb97ed6b7c77c8442ce33d2672ead7113f4382e5a9ba117d0918c57a668"
+        }
+      ],
+      "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+      "metric": null,
+      "receipt_digest": "8f76c586135364fb0552acff765ca19b9ee2aa3158e3d11d4b3cef05744a715e",
+      "result_digest": "b5543d1ca2483474073c1f408fa7e0027b952dc3c21b75c2e9a32836609cb73b",
+      "tier": "validation"
+    }
+  ],
+  "goal": "Optimize Researcher hypothesis improve-ranker: Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+  "graph_revision": 19,
+  "holdout": {
+    "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+    "case_count": 2,
+    "metric": {
+      "direction": "MAXIMIZE",
+      "metric_field": "quality",
+      "metric_id": "quality",
+      "n": null,
+      "unit": null,
+      "value": 1.0
+    },
+    "receipt_digest": "58625e07300e635b5f4a954ecac11c2c6839759d6912708627bff4b86bffd7f8",
+    "repeatability_runs": 2,
+    "status": "VERIFIED",
+    "tier": "holdout",
+    "tier_manifest_sha256": "5f6fb9fb87054e7a0f4f315b4d8ae8a8e50aed0008ab9ff8a635b9a8eeee75e7"
+  },
+  "integration_evidence": [
+    {
+      "baseline_run_receipt_digest": "419563819239019cd9d85f0275b717b91dcf716e7fff70a7c20a4b911e5a6670",
+      "candidate_run_receipt_digest": "7e433941cd3122598da37446a1b947a64fc87f0876eab58a392cab88824530b0",
+      "decision": "FAIL",
+      "evidence_digest": "802c7dccb83cd580458b1d9670f42a3d9760c2dd9b8a948f2766b680a472ee54"
+    },
+    {
+      "baseline_run_receipt_digest": "419563819239019cd9d85f0275b717b91dcf716e7fff70a7c20a4b911e5a6670",
+      "candidate_run_receipt_digest": "fd3f96beab725407f4cb277fc347387e1cd0619e462ac357629cd9527c0dc621",
+      "decision": "FAIL",
+      "evidence_digest": "381a75b51a8c0a254d27c7d5cf9313966e49d693f902d76b328b493ef9b655ba"
+    },
+    {
+      "baseline_run_receipt_digest": "419563819239019cd9d85f0275b717b91dcf716e7fff70a7c20a4b911e5a6670",
+      "candidate_run_receipt_digest": "8f76c586135364fb0552acff765ca19b9ee2aa3158e3d11d4b3cef05744a715e",
+      "decision": "PASS",
+      "evidence_digest": "0ef5199347469503e9ccc7e39a28efe1f992f3b28c862d6c772c8a2f2ba515ae"
+    }
+  ],
+  "limitations": [
+    "Exploration evidence remains unverified PUBLIC_DEV evidence.",
+    "This report contains public receipt references and no private evaluator data."
+  ],
+  "mode": "OPTIMIZATION",
+  "nodes": [
+    {
+      "candidate_iteration": 1,
+      "candidate_snapshot_id": null,
+      "changed_paths": [],
+      "evidence_refs": [
+        "artifact://sha256/311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3"
+      ],
+      "guard": null,
+      "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+      "hypothesis_id": "improve-ranker",
+      "node_id": "optimization-task-improve-ranker",
+      "phase": "OPTIMIZATION",
+      "rationale": null,
+      "research_source": {
+        "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+        "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+        "node_id": "explore-initial",
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3"
+      },
+      "source_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+      "status": "COMPLETED"
+    },
+    {
+      "candidate_iteration": 1,
+      "candidate_snapshot_id": "41966365e08423150a2237f77a8698db2293e019",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "evidence_refs": [
+        "artifact://sha256/311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "integration://receipt/b09797eb632dde6a5d4d708ec6ff98b774158c37fe6b58ed7b12a2fc1e9dcc2b"
+      ],
+      "guard": "REGRESSION_FAILED",
+      "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+      "hypothesis_id": "improve-ranker",
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437",
+      "phase": "OPTIMIZATION",
+      "rationale": "Deterministic epoch 1 candidate.",
+      "research_source": {
+        "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+        "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+        "node_id": "explore-initial",
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3"
+      },
+      "source_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+      "status": "COMPLETED"
+    },
+    {
+      "candidate_iteration": 2,
+      "candidate_snapshot_id": "b0553e9fcc678459f54dcb6e243187e572fa0021",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "evidence_refs": [
+        "artifact://sha256/311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "integration://receipt/1107e02d7caf36221f946be81700ccd6d342c9910aab043de437c797bdc5f41b"
+      ],
+      "guard": "REGRESSION_FAILED",
+      "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+      "hypothesis_id": "improve-ranker",
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a",
+      "phase": "OPTIMIZATION",
+      "rationale": "Deterministic epoch 2 candidate.",
+      "research_source": {
+        "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+        "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+        "node_id": "explore-initial",
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3"
+      },
+      "source_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+      "status": "COMPLETED"
+    },
+    {
+      "candidate_iteration": 3,
+      "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "evidence_refs": [
+        "artifact://sha256/311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "integration://receipt/6206b914c31db33b7339a9ff122a52d4898a353a4e8111ec0f56da98e2fca7e6"
+      ],
+      "guard": "VERIFIED_RESULT",
+      "hypothesis": "Lower THRESHOLD to 1 so ranker(case) classifies value=1 as positive.",
+      "hypothesis_id": "improve-ranker",
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a-candidate-a1e2c716629d",
+      "phase": "CONSOLIDATION",
+      "rationale": "Deterministic epoch 3 candidate.",
+      "research_source": {
+        "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+        "job_id": "explore-3629be526fd5414cc7577fb6f4e21285c71406f8",
+        "node_id": "explore-initial",
+        "portfolio_sha256": "311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3"
+      },
+      "source_snapshot_id": "4cc1c5cfc926187f3f5f994a6f4bd3cc9c74fb19",
+      "status": "COMPLETED"
+    }
+  ],
+  "parent": {
+    "allocation_id": "alloc-851e412e216341a48e418f826e62d80527cda01d",
+    "approval_request_id": "approve-frozen-optimization-child",
+    "parent_campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+    "parent_spec_hash": "8453f8b3a1d874cf88eb3f4bf35d9fd1589738ebd4c0b04fa6679241dd626709",
+    "pivot_decision_id": "approve-frozen-optimization-child",
+    "pivot_proposal_digest": "7babe063027c3926950447fd81cfa0fdaf528cff57f27a0c9662366f23990341",
+    "pivot_proposal_id": "pivot-7babe063027c3926950447fd",
+    "protocol_handoff_digest": "4829427e7ed4ed300f1177a927999128c1b4d6467b452e3b8b1d472362c53936"
+  },
+  "provider_calls": [
+    {
+      "dispatched": true,
+      "request_id": "resp_integrated_optimizer_1",
+      "role_id": "optimizer",
+      "status": "COMPLETED",
+      "usage": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "total_tokens": 31
+      }
+    },
+    {
+      "dispatched": true,
+      "request_id": "resp_integrated_verifier_1",
+      "role_id": "integration_verifier",
+      "status": "COMPLETED",
+      "usage": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "total_tokens": 19
+      }
+    },
+    {
+      "dispatched": true,
+      "request_id": "resp_integrated_optimizer_2",
+      "role_id": "optimizer",
+      "status": "COMPLETED",
+      "usage": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "total_tokens": 31
+      }
+    },
+    {
+      "dispatched": true,
+      "request_id": "resp_integrated_verifier_2",
+      "role_id": "integration_verifier",
+      "status": "COMPLETED",
+      "usage": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "total_tokens": 19
+      }
+    },
+    {
+      "dispatched": true,
+      "request_id": "resp_integrated_optimizer_3",
+      "role_id": "optimizer",
+      "status": "COMPLETED",
+      "usage": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "total_tokens": 31
+      }
+    },
+    {
+      "dispatched": true,
+      "request_id": "resp_integrated_verifier_3",
+      "role_id": "integration_verifier",
+      "status": "COMPLETED",
+      "usage": {
+        "input_tokens": null,
+        "output_tokens": null,
+        "total_tokens": 19
+      }
+    }
+  ],
+  "schema_version": 1,
+  "status": "ALL_NODES_COMPLETE",
+  "steps": [
+    {
+      "candidate_node_id": "optimization-task-improve-ranker-candidate-101d46852437",
+      "candidate_snapshot_id": "41966365e08423150a2237f77a8698db2293e019",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "job_id": "opt-101d468524377b4560b6fad01cf4ec58cc69b1c7",
+      "replayed": false,
+      "status": "CANDIDATE_CREATED"
+    },
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "candidate_snapshot_id": "41966365e08423150a2237f77a8698db2293e019",
+      "evaluator_receipt_digest": "c9908f32c353d852e23e3d3594aaede714e1dffb29621da3ef40d2a6c2225739",
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437",
+      "status": "DEV_EVALUATED",
+      "tier": "dev"
+    },
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "champion": null,
+      "integration_receipt_digest": "b09797eb632dde6a5d4d708ec6ff98b774158c37fe6b58ed7b12a2fc1e9dcc2b",
+      "next_candidate": null,
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437",
+      "status": "INDEPENDENT_VERIFICATION_FAIL"
+    },
+    {
+      "candidate_node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a",
+      "candidate_snapshot_id": "b0553e9fcc678459f54dcb6e243187e572fa0021",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "job_id": "opt-3cf6584ef42aafefcf0c6f2cc1d12724ab5ae48f",
+      "replayed": false,
+      "status": "CANDIDATE_CREATED"
+    },
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "candidate_snapshot_id": "b0553e9fcc678459f54dcb6e243187e572fa0021",
+      "evaluator_receipt_digest": "ba8c181e2714c1cdc72abdf319651c120a53ff879989f51929d33fb66e0081f9",
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a",
+      "status": "DEV_EVALUATED",
+      "tier": "dev"
+    },
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "champion": null,
+      "integration_receipt_digest": "1107e02d7caf36221f946be81700ccd6d342c9910aab043de437c797bdc5f41b",
+      "next_candidate": null,
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a",
+      "status": "INDEPENDENT_VERIFICATION_FAIL"
+    },
+    {
+      "candidate_node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a-candidate-a1e2c716629d",
+      "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+      "changed_paths": [
+        "src/optimizer/model/ranker.py"
+      ],
+      "job_id": "opt-a1e2c716629d02cf24eb55a5c2118b4eaa6bb871",
+      "replayed": false,
+      "status": "CANDIDATE_CREATED"
+    },
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "candidate_snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072",
+      "evaluator_receipt_digest": "344d2a996f3f6d07e6c2f3b7fc78aa8c2d30ba3f8c6c9548dc7d3d0cac695dc4",
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a-candidate-a1e2c716629d",
+      "status": "DEV_EVALUATED",
+      "tier": "dev"
+    },
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "champion": {
+        "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+        "revision": 1,
+        "snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072"
+      },
+      "integration_receipt_digest": "6206b914c31db33b7339a9ff122a52d4898a353a4e8111ec0f56da98e2fca7e6",
+      "next_candidate": null,
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a-candidate-a1e2c716629d",
+      "status": "INDEPENDENT_VERIFICATION_PASS"
+    }
+  ],
+  "terminal_unknown_attempts": [],
+  "verification": [
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "champion": null,
+      "integration_receipt_digest": "b09797eb632dde6a5d4d708ec6ff98b774158c37fe6b58ed7b12a2fc1e9dcc2b",
+      "next_candidate": null,
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437",
+      "status": "INDEPENDENT_VERIFICATION_FAIL"
+    },
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "champion": null,
+      "integration_receipt_digest": "1107e02d7caf36221f946be81700ccd6d342c9910aab043de437c797bdc5f41b",
+      "next_candidate": null,
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a",
+      "status": "INDEPENDENT_VERIFICATION_FAIL"
+    },
+    {
+      "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+      "champion": {
+        "campaign_id": "c-05aa7447c3741ca6c0e9461baa62dc37",
+        "revision": 1,
+        "snapshot_id": "35896f414d6c04de27411f0b7bb9149b1d5e2072"
+      },
+      "integration_receipt_digest": "6206b914c31db33b7339a9ff122a52d4898a353a4e8111ec0f56da98e2fca7e6",
+      "next_candidate": null,
+      "node_id": "optimization-task-improve-ranker-candidate-101d46852437-candidate-3cf6584ef42a-candidate-a1e2c716629d",
+      "status": "INDEPENDENT_VERIFICATION_PASS"
+    }
+  ]
+}

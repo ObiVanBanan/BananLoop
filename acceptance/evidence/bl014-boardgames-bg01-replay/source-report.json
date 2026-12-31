@@ -1,0 +1,71 @@
+{
+  "as_of": "2026-11-12T16:14:06.208558+00:00",
+  "campaign_deadline_epoch": 1794503524.3129318,
+  "campaign_elapsed_seconds": 121,
+  "campaign_id": "c-3b046f6957ff39c5f314c20dd57e9191",
+  "campaign_time_limit_seconds": 3600,
+  "completed_experiments": [
+    {
+      "evidence_refs": [
+        "artifact://sha256/0c4f5ff910e67841b8bdae063e4cd0677c5b5013363a7428eb31db875a9d0d47",
+        "artifact://sha256/f3ff7fe667d1f633dc23f6794d2daccd8d1e979d651a7243da7b63facbf8ff8d"
+      ],
+      "hypothesis": "Is the number of unique strategies developed associated with tournament win ratio?",
+      "iteration": 0,
+      "limitations": [],
+      "next_experiment": "Run the registered primary_association analysis for task bg-01-strategies-tournament-win. Report the Spearman correlation and paired row-bootstrap 95% interval; assess association evidence using the preregistered interval-excludes-zero rule.",
+      "node_id": "explore-initial"
+    },
+    {
+      "evidence_refs": [
+        "artifact://sha256/c2c7abfd89d6ee8938d4fc2a63609536169695478b4c8d55c7c7cda7c66a2370",
+        "artifact://sha256/d13b19bdfb5dbf84c01199d9fae7ef094ab6667e58e75cb1618fd030175b1c5a"
+      ],
+      "hypothesis": "Run the registered joint 1st/99th-percentile tail-exclusion sensitivity analysis; compare the trimmed Spearman rho with the full-sample rho and report the retained row count. This tests robustness, not causality.",
+      "iteration": 3,
+      "limitations": [],
+      "next_experiment": "Run the registered seeded split-half robustness check once. Compare both half-sample Spearman estimates with the full-sample estimate; consider directionally consistent only if both half estimates are positive.",
+      "node_id": "explore-next-1a98ff5a9276eda3945b625f889f4cb3"
+    },
+    {
+      "evidence_refs": [
+        "artifact://sha256/4cefc8099d1b6c8524c4a4ffedb99aeccb3f3bb58922d52b81398e75455362a5",
+        "artifact://sha256/8799b80b8f3e1a2d3e9709f960a032be9a3703bab5569bc5cd0a9595bd59adf2"
+      ],
+      "hypothesis": "Run the registered seeded split-half robustness check once. Compare both half-sample Spearman estimates with the full-sample estimate; consider directionally consistent only if both half estimates are positive.",
+      "iteration": 4,
+      "limitations": [],
+      "next_experiment": "Run the registered two-sided permutation test as a follow-up on statistical evidence for association; treat its result as non-causal and assess causality separately with a suitable controlled design.",
+      "node_id": "explore-next-8de8647e2fc758f51e8b10c1e8a018df"
+    },
+    {
+      "evidence_refs": [
+        "artifact://sha256/3b5be3f2f5d913d50ae41d4f4cb092f2cc3bbda23f945491c37bab99450583b5",
+        "artifact://sha256/8a58222d0ba1df8a845587404047a380532a5eb60134fb43f0747b2c62b215f1"
+      ],
+      "hypothesis": "Run the registered primary_association analysis for task bg-01-strategies-tournament-win. Report the Spearman correlation and paired row-bootstrap 95% interval; assess association evidence using the preregistered interval-excludes-zero rule.",
+      "iteration": 1,
+      "limitations": [],
+      "next_experiment": "Run the registered data-quality audit for pairwise completeness and observed-value counts.",
+      "node_id": "explore-next-c17fc5d92a5a480692aef66606a253c4"
+    },
+    {
+      "evidence_refs": [
+        "artifact://sha256/8a869205bbbcb633d20ec7d26322aea0751f19f882ddda9fbb5cdb4662d8e5a6",
+        "artifact://sha256/9c6db718ab68e652d4230a1f0e5f5f865e22dc86c4cee2fcbea0c6c5c46098f0"
+      ],
+      "hypothesis": "Run the registered data-quality audit for pairwise completeness and observed-value counts.",
+      "iteration": 2,
+      "limitations": [],
+      "next_experiment": "Run the registered joint 1st/99th-percentile tail-exclusion sensitivity analysis; compare the trimmed Spearman rho with the full-sample rho and report the retained row count. This tests robustness, not causality.",
+      "node_id": "explore-next-de298bc4700fe4de1b126d8ebae30260"
+    }
+  ],
+  "goal": "Is the number of unique strategies developed associated with tournament win ratio?",
+  "graph_revision": 16,
+  "human_decision_requests": [],
+  "schema_version": 1,
+  "scientific_conclusion": "No verified scientific conclusion is asserted; Exploration findings are unverified PUBLIC_DEV evidence.",
+  "status": "ITERATION_LIMIT",
+  "stop_reason": "ITERATION_LIMIT"
+}

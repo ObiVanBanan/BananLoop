@@ -1,0 +1,41 @@
+{
+  "as_of": "2026-12-22T05:38:21.769703+00:00",
+  "campaign_deadline_epoch": 1797921501.5728245,
+  "campaign_elapsed_seconds": 0,
+  "campaign_id": "c-fcd40493afb05da11f0f4f996f817c33",
+  "campaign_time_limit_seconds": 3600,
+  "completed_experiments": [
+    {
+      "evidence_refs": [
+        "artifact://sha256/00d219c81dfd2f4d80a235414d2c5ae0216a75e6d12fd98ddb949f27aa7bdb3e",
+        "artifact://sha256/3014ad5dd381491aa4c8c92042ebcc7ce3e1c6bc0aed6406a20bdb63a00cd64c",
+        "artifact://sha256/311f2b575cb24603c439262733cbc104cc7f1c55092b3acb7baa01b94a1d5ac3",
+        "artifact://sha256/3b5bf158a13710abb5fc280cc1225c5b98b6fac525a44b20f12399dbcae60411",
+        "artifact://sha256/5f6fb9fb87054e7a0f4f315b4d8ae8a8e50aed0008ab9ff8a635b9a8eeee75e7",
+        "artifact://sha256/68ca89ed8223b2054e876c23d75e234931760f7e3618e2b1d87272f4348861d3",
+        "artifact://sha256/6c55ffaa144365bccbc9c7f924cbf034354b7eab46ddbd4e450b5c200fc9db0a",
+        "artifact://sha256/9d7191ae7e0a5c1b0e29c4b65882a14f749ac0e888450b662e8316ee95bf1d52",
+        "artifact://sha256/b3160d6053f6e975fd870646d19863e0f7ce31bf1df7cade39b6e773b7466b33",
+        "artifact://sha256/d9bb597d57f7a79114ada25438cda15f4160af78971216daf89fe4048a31b5a9",
+        "artifact://sha256/e4c137ecc39139beb1373ca306600465a69e97a00f935bcc5227c603f9fe8324",
+        "artifact://sha256/fe0996e24eb3884d891aae53336f4274b96f38473355ba42bd68b7aa3edf0001"
+      ],
+      "hypothesis": "Collect a bounded observation, then hand off frozen optimization.",
+      "iteration": 0,
+      "limitations": [
+        "one deterministic public observation"
+      ],
+      "next_experiment": "test ranker threshold 1 on the public boundary case",
+      "node_id": "explore-initial"
+    }
+  ],
+  "goal": "Collect a bounded observation, then hand off frozen optimization.",
+  "graph_revision": 3,
+  "human_decision_requests": [],
+  "research_branch_stops": [],
+  "research_strategy_events": [],
+  "schema_version": 1,
+  "scientific_conclusion": "No verified scientific conclusion is asserted; Exploration findings are unverified PUBLIC_DEV evidence.",
+  "status": "PROTOCOL_REVIEW_PENDING",
+  "stop_reason": "PROTOCOL_REVIEW_PENDING"
+}

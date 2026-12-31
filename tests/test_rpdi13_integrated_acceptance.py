@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import shutil
 import subprocess
 import threading
 import urllib.request
@@ -1335,6 +1336,181 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
                 "candidate_snapshot_id"
             ]
             assert final_report["optimization_report"]["integration_evidence"][-1]["decision"] == "PASS"
+            trace = final_report["optimization_report"]["decision_trace"]
+            from bananloop.v2_optimization_runtime import (
+                V2OptimizationError, _validate_decision_trace_coverage,
+                _validate_decision_trace_references,
+            )
+
+            durable_candidates = {node["node_id"] for node in child_graph.scheduling_snapshot()["nodes"]
+                                  if node["payload"].get("candidate_snapshot_id") is not None}
+            assert {item["node_id"] for item in trace} == durable_candidates
+            # The integration gate rejects two candidates before accepting the
+            # third, and the durable report keeps the decision trace for all
+            # three attempts.
+            assert len(trace) == len(durable_candidates) == 3
+            accepted_trace = trace[-1]
+            _validate_decision_trace_coverage(final_report["optimization_report"]["nodes"], trace)
+            with pytest.raises(V2OptimizationError, match="does not cover every durable candidate"):
+                _validate_decision_trace_coverage(final_report["optimization_report"]["nodes"], trace[:-1])
+            _validate_decision_trace_references(
+                trace, campaign_id=child_id, conn=child_graph.conn,
+            )
+            # Each available trace row resolves artifact references against its
+            # own frozen research decision, even when sibling candidates came
+            # from different portfolio artifacts.
+            distinct_source = json.loads(json.dumps(accepted_trace))
+            second_portfolio = "f" * 64
+            distinct_source["research_decision"]["portfolio_sha256"] = second_portfolio
+            distinct_source["evidence_refs"] = [
+                "artifact://sha256/" + second_portfolio
+                if ref.startswith("artifact://sha256/") else ref
+                for ref in distinct_source["evidence_refs"]
+            ]
+            _validate_decision_trace_references(
+                [accepted_trace, distinct_source], campaign_id=child_id,
+                conn=child_graph.conn,
+            )
+            broken = json.loads(json.dumps(trace))
+            broken[0]["evidence_refs"][0] = "evaluator://receipt/" + "0" * 64
+            with pytest.raises(V2OptimizationError, match="unresolved evidence reference"):
+                _validate_decision_trace_references(
+                    broken, campaign_id=child_id, conn=child_graph.conn,
+                )
+            missing_link = json.loads(json.dumps(trace))
+            removed_ref = next(
+                ref for ref in missing_link[-1]["evidence_refs"]
+                if ref.startswith("artifact://sha256/")
+            )
+            missing_link[-1]["evidence_refs"].remove(removed_ref)
+            with pytest.raises(V2OptimizationError, match="missing a required evidence reference"):
+                _validate_decision_trace_references(
+                    missing_link, campaign_id=child_id, conn=child_graph.conn,
+                )
+            foreign_integration = child_graph.conn.execute(
+                "SELECT receipt_digest FROM evaluator_integration_receipts "
+                "WHERE campaign_id=? AND candidate_snapshot_id<>? LIMIT 1",
+                (child_id, accepted_trace["candidate_snapshot_id"]),
+            ).fetchone()
+            assert foreign_integration is not None
+            wrong_candidate = json.loads(json.dumps(accepted_trace))
+            wrong_candidate["evidence_refs"].append(
+                "integration://receipt/" + foreign_integration["receipt_digest"]
+            )
+            with pytest.raises(V2OptimizationError, match="unresolved evidence reference"):
+                _validate_decision_trace_references(
+                    [wrong_candidate], campaign_id=child_id, conn=child_graph.conn,
+                )
+            assert [item["decision"] for item in trace] == ["REJECTED", "REJECTED", "ACCEPTED"]
+            assert accepted_trace["trace_status"] == "AVAILABLE"
+            original_decision = accepted_trace["research_decision"]
+            assert original_decision["status"] == "AVAILABLE"
+            assert original_decision["portfolio_sha256"] == task.source_artifact_sha256
+            assert original_decision["selected_hypothesis_id"] == task.hypothesis_id
+            assert {item["id"] for item in original_decision["alternatives"]} == {
+                item["id"] for item in selected_portfolio["candidates"]}
+            assert original_decision["selection_reason"] == selected_portfolio["core_selection"]["reason"]
+            assert accepted_trace["evaluation_receipts"] and accepted_trace["integration_evidence"]
+            assert any(row["metric"] is not None and row["budget_proofs"]
+                       for row in accepted_trace["evaluation_receipts"] if row["tier"] == "dev")
+
+            from bananloop.research_tree import ResearchTree, ResearchTreeError
+
+            receipt_row = child_graph.conn.execute(
+                "SELECT receipt_digest FROM evaluator_integration_receipts WHERE campaign_id=? AND decision='PASS'",
+                (child_id,),
+            ).fetchone()
+            tree = ResearchTree(graph=graph, queue=queue, campaign_id=entry.campaign_id,
+                                state_root=state_root)
+            record_args = parser().parse_args([
+                "graph", "record-evaluation", "--repo", str(repo), "--campaign-id", entry.campaign_id,
+                "--research-node-id", task.source_node_id, "--child-campaign-id", child_id,
+                "--receipt-digest", receipt_row[0],
+            ])
+            assert record_args.func(record_args) == 0
+            cli_record = json.loads(capsys.readouterr().out)
+            verified = tree.record_evaluation(task.source_node_id, child_id, receipt_row[0])
+            assert cli_record == verified
+            assert verified["classification"] == "SEALED_VALIDATION"
+            assert verified["decision"] == "PASS"
+            assert verified["research_job_id"] == task.source_job_id
+            assert tree.record_evaluation(task.source_node_id, child_id, receipt_row[0]) == verified
+
+            from bananloop.v2_research_runtime import (
+                V2ResearchRuntime, V2RuntimeError, _parent_campaign_decision_trace,
+            )
+
+            parent_runtime = V2ResearchRuntime(
+                graph=graph, queue=queue, campaign_id=entry.campaign_id,
+                state_root=state_root, role_registry=roles,
+            )
+            parent_result = parent_runtime._finish_campaign_run("ITERATION_LIMIT", [])
+            parent_report = json.loads(Path(parent_result["report_path"]).read_text())
+            parent_trace = parent_report["parent_decision_trace"]
+            parent_records = parent_trace["records"]
+
+            def records_of_type(kind):
+                return [item for item in parent_records if item["record_type"] == kind]
+            assert len(records_of_type("EXPLORATION_COMPLETION")) == 1
+            assert len(records_of_type("PIVOT_REVIEW_REQUEST")) == 1
+            assert len(records_of_type("PIVOT_CHILD_HANDOFF_EVIDENCE")) == 6
+            assert len(records_of_type("PROTOCOL_PROPOSAL")) == 1
+            assert [item["decision_status"] for item in records_of_type("PROTOCOL_VERIFICATION")] == [
+                "APPROVE",
+            ]
+            assert [item["decision_status"] for item in records_of_type("PIVOT_PROPOSAL")] == [
+                "PROPOSED",
+            ]
+            assert [item["proposal_status"] for item in records_of_type("PIVOT_PROPOSAL")] == [
+                "APPROVED",
+            ]
+            assert [item["decision"] for item in records_of_type("OWNER_PIVOT_DECISION")] == [
+                "approve",
+            ]
+            assert sorted(item["decision_status"] for item in records_of_type("VERIFIED_EVALUATION")) == [
+                "FAIL", "FAIL", "PASS",
+            ]
+            assert parent_trace["coverage"]["verified_evaluation"]["record_count"] == 3
+
+            # The report builder fails closed when the durable event points at
+            # a different proposal digest than the parent proposal table.
+            tampered_db = tmp_path / "parent-tampered.sqlite3"
+            shutil.copy2(database, tampered_db)
+            with sqlite3.connect(tampered_db) as conn:
+                event_row = conn.execute(
+                    "SELECT seq,payload_json FROM events "
+                    "WHERE event_type='V2_PIVOT_DECISION_RECORDED' LIMIT 1",
+                ).fetchone()
+                event_payload = json.loads(event_row[1])
+                event_payload["digest"] = "0" * 64
+                conn.execute(
+                    "UPDATE events SET payload_json=? WHERE seq=?",
+                    (json.dumps(event_payload, sort_keys=True, separators=(",", ":")), event_row[0]),
+                )
+            tampered_graph = GraphRepository.open(str(tampered_db), campaign_id=entry.campaign_id)
+            try:
+                with pytest.raises(V2RuntimeError, match="owner pivot decision reference is missing or mismatched"):
+                    _parent_campaign_decision_trace(
+                        conn=tampered_graph.conn, campaign_id=entry.campaign_id,
+                        source_repo=str(repo), queue=queue,
+                    )
+            finally:
+                tampered_graph.close()
+
+            with pytest.raises(ResearchTreeError):
+                tree.record_evaluation(task.source_node_id, child_id, "0" * 64)
+            with pytest.raises(ResearchTreeError):
+                tree.record_evaluation("missing-node", child_id, receipt_row[0])
+            reopened = GraphRepository.open(str(database), campaign_id=entry.campaign_id)
+            try:
+                restored = ResearchTree(graph=reopened, queue=queue, campaign_id=entry.campaign_id,
+                                        state_root=state_root)
+                assert restored.record_evaluation(task.source_node_id, child_id, receipt_row[0]) == verified
+                assert reopened.conn.execute(
+                    "SELECT COUNT(*) FROM research_verified_evaluations"
+                ).fetchone()[0] == 3
+            finally:
+                reopened.close()
             comparison = final_report["optimization_report"]["baseline_candidate_delta"]
             assert comparison["status"] == "VERIFIED"
             assert comparison["tier"] == "validation"
@@ -1461,3 +1637,32 @@ sys.stdout.write(json.dumps({"prediction": prediction}, separators=(",", ":")))
         server.server_close()
         graph.close()
         queue.close()
+
+
+def test_dev_child_autonomy_fixture_uses_exact_capability_subsets():
+    """The Full Auto parent must contain literal child paths and tools."""
+    from bananloop.contracts import AutonomySpecV2
+
+    ranker = "src/optimizer/model/ranker.py"
+    parent_scope = AutonomyScopeV2(version=1, allowed_paths=("src/optimizer",),
+                                   max_child_depth=2, max_child_campaigns=1)
+    child_scope = AutonomyScopeV2(version=1, allowed_paths=(ranker,),
+                                  max_child_depth=0, max_child_campaigns=0)
+    parent_policy = CapabilityPolicyV2(
+        tools=("read_file", "list_files", "write_artifact", "write_file", "commit_candidate"),
+        read_paths=("README.md", ranker), write_paths=("**", ranker), backend="LOCAL",
+    )
+    child_policy = CapabilityPolicyV2(
+        tools=("read_file", "write_file", "commit_candidate"),
+        read_paths=("README.md", ranker), write_paths=(ranker,), backend="LOCAL",
+    )
+    def autonomy(scope, policy):
+        return AutonomySpecV2(mode="FULL_AUTO", scope_digest=scope.content_digest(),
+                              scope_version=scope.version, scope=scope, capability_policy=policy)
+    parent, child = autonomy(parent_scope, parent_policy), autonomy(child_scope, child_policy)
+    assert child.is_narrower_child_of(parent)
+    original_policy = parent_policy.model_copy(update={
+        "tools": tuple(tool for tool in parent_policy.tools if tool != "write_file"),
+        "write_paths": ("**",),
+    })
+    assert not child.is_narrower_child_of(autonomy(parent_scope, original_policy))

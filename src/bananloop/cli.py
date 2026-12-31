@@ -617,6 +617,62 @@ def cmd_graph_mutate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_graph_fork(args: argparse.Namespace) -> int:
+    """Fork only hypotheses already present in a completed durable portfolio."""
+    from .graph_store import GraphRepository
+    from .research_tree import ResearchTree
+
+    repo = Path(args.repo).resolve()
+    registry = CampaignRegistry(repo, RuntimePaths.for_repo(repo, Path(args.state_dir)) if args.state_dir else None)
+    state_root, campaign_id = registry.resolve_readonly(args.campaign_id)
+    if campaign_id != args.campaign_id:
+        raise StoreError("campaign identity does not match the requested graph")
+    paths = RuntimePaths.for_repo(repo, state_root)
+    assert_safe_campaign_db(paths.db)
+    with CampaignLock(paths.root / "campaign.lock"):
+        graph = GraphRepository.open(str(paths.db))
+        queue = registry.worker_queue()
+        try:
+            tree = ResearchTree(graph=graph, queue=queue, campaign_id=campaign_id,
+                                state_root=state_root)
+            children = tree.fork(args.parent_node_id, candidate_ids=tuple(args.candidate),
+                                 max_depth=args.max_depth)
+            print(json.dumps({"campaign_id": campaign_id, "parent_node_id": args.parent_node_id,
+                              "children": children, "graph_revision": graph.graph_revision()},
+                             sort_keys=True))
+        finally:
+            queue.close()
+            graph.close()
+    return 0
+
+
+def cmd_graph_record_evaluation(args: argparse.Namespace) -> int:
+    """Record an existing independent evaluator receipt without running a job."""
+    from .graph_store import GraphRepository
+    from .research_tree import ResearchTree
+
+    repo = Path(args.repo).resolve()
+    registry = CampaignRegistry(repo, RuntimePaths.for_repo(repo, Path(args.state_dir)) if args.state_dir else None)
+    state_root, campaign_id = registry.resolve_readonly(args.campaign_id)
+    if campaign_id != args.campaign_id:
+        raise StoreError("campaign identity does not match the requested graph")
+    paths = RuntimePaths.for_repo(repo, state_root)
+    assert_safe_campaign_db(paths.db)
+    with CampaignLock(paths.root / "campaign.lock"):
+        graph = GraphRepository.open(str(paths.db))
+        queue = registry.worker_queue()
+        try:
+            tree = ResearchTree(graph=graph, queue=queue, campaign_id=campaign_id,
+                                state_root=state_root)
+            result = tree.record_evaluation(args.research_node_id, args.child_campaign_id,
+                                            args.receipt_digest)
+            print(json.dumps(result, sort_keys=True))
+        finally:
+            queue.close()
+            graph.close()
+    return 0
+
+
 def cmd_v2_explore(args: argparse.Namespace) -> int:
     from .v2_campaign_cli import run_v2_explore
 
@@ -1169,6 +1225,22 @@ def parser() -> argparse.ArgumentParser:
     graph_mutate.add_argument("--input", required=True, help="JSON file containing one canonical graph command")
     graph_mutate.add_argument("--idempotency-key", required=True)
     graph_mutate.set_defaults(func=cmd_graph_mutate)
+    graph_fork = graph_sub.add_parser("fork", help="fork completed portfolio candidates into research branches")
+    graph_fork.add_argument("--repo", default=".")
+    graph_fork.add_argument("--state-dir")
+    graph_fork.add_argument("--campaign-id", required=True)
+    graph_fork.add_argument("--parent-node-id", required=True)
+    graph_fork.add_argument("--candidate", action="append", required=True)
+    graph_fork.add_argument("--max-depth", type=int, default=4)
+    graph_fork.set_defaults(func=cmd_graph_fork)
+    graph_evaluation = graph_sub.add_parser("record-evaluation", help="bind an existing verifier receipt to its research source")
+    graph_evaluation.add_argument("--repo", default=".")
+    graph_evaluation.add_argument("--state-dir")
+    graph_evaluation.add_argument("--campaign-id", required=True)
+    graph_evaluation.add_argument("--research-node-id", required=True)
+    graph_evaluation.add_argument("--child-campaign-id", required=True)
+    graph_evaluation.add_argument("--receipt-digest", required=True)
+    graph_evaluation.set_defaults(func=cmd_graph_record_evaluation)
 
     v2 = sub.add_parser("v2", help="create and run a v2 Full campaign without the legacy Engine")
     v2_sub = v2.add_subparsers(dest="v2_command", required=True)
@@ -1201,6 +1273,16 @@ def parser() -> argparse.ArgumentParser:
     v2_explore.add_argument("--max-model-tokens", type=int, default=2048,
                             help="per-call ledger ceiling; SIWC may not enforce this provider-side")
     v2_explore.add_argument("--max-iterations", type=int, default=2)
+    v2_explore.add_argument("--idea-breadth", type=int, choices=(2, 3, 4),
+                            help="pin opt-in research portfolio branching width for this campaign")
+    v2_explore.add_argument("--idea-max-depth", type=int,
+                            help="maximum research branch depth (default 2 when branching is enabled)")
+    v2_explore.add_argument("--idea-stagnation-patience", type=int,
+                            help="pin consecutive non-improving verified DEV outcomes before stopping a branch")
+    v2_explore.add_argument("--idea-min-improvement", type=float,
+                            help="minimum DEV score improvement for the configured convergence policy")
+    v2_explore.add_argument("--idea-probe-limit", type=int,
+                            help="maximum number of bounded deterministic stagnation probes")
     v2_explore.add_argument("--max-candidate-iterations", type=int,
                             help="maximum candidate Optimization iterations (1-5); omitted uses the legacy budget-limited behavior")
     v2_explore.add_argument("--deadline-seconds", type=int, default=3600,
