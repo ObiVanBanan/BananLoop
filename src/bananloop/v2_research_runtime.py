@@ -183,26 +183,74 @@ def _validate_child_verified_evaluation_refs(
         } <= tables:
             raise V2RuntimeError("parent verified evaluation child receipts are unavailable")
         child_receipt = connection.execute(
-            "SELECT decision,candidate_snapshot_id,core_evidence_digest "
+            "SELECT receipt_json,decision,campaign_id,spec_hash,source_snapshot_id,"
+            "approval_digest,protocol_digest,candidate_snapshot_id,core_evidence_digest "
             "FROM evaluator_integration_receipts WHERE receipt_digest=? AND campaign_id=?",
             (record["verifier_receipt_digest"], child_id),
         ).fetchone()
-        if (child_receipt is None or child_receipt["decision"] != record["decision"]
-                or child_receipt["candidate_snapshot_id"] != record.get("candidate_snapshot_id")
-                or not isinstance(child_receipt["core_evidence_digest"], str)
-                or connection.execute(
-                    "SELECT 1 FROM evaluator_integration_evidence WHERE evidence_digest=?",
-                    (child_receipt["core_evidence_digest"],),
-                ).fetchone() is None):
+        if child_receipt is None:
             raise V2RuntimeError("parent verified evaluation child integration receipt is unresolved")
-        for key in ("baseline_receipt_digest", "candidate_receipt_digest"):
-            if (not isinstance(record.get(key), str)
-                    or connection.execute(
-                        "SELECT 1 FROM evaluator_run_receipts "
-                        "WHERE receipt_digest=? AND campaign_id=?",
-                        (record[key], child_id),
-                    ).fetchone() is None):
+        try:
+            from .evaluator_verification import (
+                IntegrationCoreEvidenceV1, IntegrationVerifierReceiptV1,
+            )
+
+            receipt = IntegrationVerifierReceiptV1.model_validate_json(child_receipt["receipt_json"])
+            evidence_row = connection.execute(
+                "SELECT evidence_json,campaign_id,spec_hash,approval_digest,protocol_digest,"
+                "candidate_snapshot_id,baseline_run_receipt_digest,candidate_run_receipt_digest,decision "
+                "FROM evaluator_integration_evidence WHERE evidence_digest=?",
+                (child_receipt["core_evidence_digest"],),
+            ).fetchone()
+            if evidence_row is None:
+                raise V2RuntimeError("parent verified evaluation child integration evidence is unresolved")
+            evidence = IntegrationCoreEvidenceV1.model_validate_json(evidence_row["evidence_json"])
+            receipt_matches = (
+                receipt.receipt_digest == record["verifier_receipt_digest"]
+                and receipt.campaign_id == child_id == child_receipt["campaign_id"]
+                and receipt.decision == record["decision"] == child_receipt["decision"]
+                and receipt.spec_hash == record.get("optimization_spec_hash") == child_receipt["spec_hash"]
+                and receipt.source_snapshot_id == record.get("source_snapshot_id") == child_receipt["source_snapshot_id"]
+                and receipt.approval_digest == child_receipt["approval_digest"]
+                and receipt.protocol_digest == record.get("protocol_digest") == child_receipt["protocol_digest"]
+                and receipt.candidate_snapshot_id == record.get("candidate_snapshot_id")
+                    == child_receipt["candidate_snapshot_id"]
+                and receipt.core_evidence_digest == child_receipt["core_evidence_digest"]
+            )
+            evidence_matches = (
+                evidence.evidence_digest == receipt.core_evidence_digest
+                and evidence.campaign_id == child_id == evidence_row["campaign_id"]
+                and evidence.spec_hash == receipt.spec_hash == evidence_row["spec_hash"]
+                and evidence.approval_digest == receipt.approval_digest == evidence_row["approval_digest"]
+                and evidence.protocol_digest == receipt.protocol_digest == evidence_row["protocol_digest"]
+                and evidence.candidate_snapshot_id == receipt.candidate_snapshot_id
+                    == evidence_row["candidate_snapshot_id"]
+                and evidence.decision == receipt.decision == evidence_row["decision"]
+                and evidence.source_snapshot_id == record.get("source_snapshot_id")
+                and evidence.baseline_run_receipt_digest == record.get("baseline_receipt_digest")
+                and evidence.candidate_run_receipt_digest == record.get("candidate_receipt_digest")
+            )
+            if not receipt_matches or not evidence_matches:
                 raise V2RuntimeError("parent verified evaluation child run receipt is unresolved")
+            for key, snapshot in (
+                ("baseline_receipt_digest", evidence.source_snapshot_id),
+                ("candidate_receipt_digest", evidence.candidate_snapshot_id),
+            ):
+                run = connection.execute(
+                    "SELECT campaign_id,spec_hash,approval_digest,protocol_digest,candidate_snapshot_id "
+                    "FROM evaluator_run_receipts WHERE receipt_digest=? AND campaign_id=?",
+                    (record.get(key), child_id),
+                ).fetchone()
+                if (run is None or run["campaign_id"] != child_id
+                        or run["spec_hash"] != receipt.spec_hash
+                        or run["approval_digest"] != receipt.approval_digest
+                        or run["protocol_digest"] != receipt.protocol_digest
+                        or run["candidate_snapshot_id"] != snapshot):
+                    raise V2RuntimeError("parent verified evaluation child run receipt is unresolved")
+        except V2RuntimeError:
+            raise
+        except Exception as exc:
+            raise V2RuntimeError("parent verified evaluation child integration receipt is unresolved") from exc
     except V2RuntimeError:
         raise
     except (OSError, sqlite3.Error, ValueError, TypeError) as exc:

@@ -270,14 +270,58 @@ def test_boardgames_parent_trace_keeps_legacy_completion_unavailable(tmp_path):
 
 def test_child_verified_evaluation_reference_validation_is_read_only(tmp_path):
     from bananloop.v2_research_runtime import _validate_child_verified_evaluation_refs
+    from bananloop.evaluator_verification import (
+        IntegrationCoreEvidenceV1, IntegrationVerifierReceiptV1, _digest,
+    )
 
     child_id = "c-" + "1" * 32
-    run_digests = {"baseline_receipt_digest": "a" * 64, "candidate_receipt_digest": "b" * 64}
+    spec_hash = "e" * 64
+    approval_digest = "f" * 64
+    protocol_digest = "1" * 64
+    source_snapshot = "2" * 40
+    candidate_snapshot = "3" * 40
+    baseline_digest = "a" * 64
+    candidate_digest = "b" * 64
+    evidence_fields = {
+        "campaign_id": child_id, "spec_hash": spec_hash,
+        "source_snapshot_id": source_snapshot, "approval_digest": approval_digest,
+        "protocol_digest": protocol_digest, "candidate_snapshot_id": candidate_snapshot,
+        "metric_field": "score", "direction": "MAXIMIZE", "baseline_metric": 1.0,
+        "candidate_metric": 2.0, "baseline_run_receipt_digest": baseline_digest,
+        "candidate_run_receipt_digest": candidate_digest,
+        "budget_settlement_digest": "4" * 64, "artifact_integrity_digest": "5" * 64,
+        "regression_policy_digest": "6" * 64,
+        "check_results": {name: True for name in (
+            "candidate_identity", "protocol_identity", "evaluation_receipt",
+            "budget_receipt", "artifact_integrity", "regression_policy",
+        )}, "decision": "PASS",
+    }
+    evidence = IntegrationCoreEvidenceV1(
+        evidence_digest=_digest(evidence_fields), **evidence_fields,
+    )
+    receipt_fields = {
+        "campaign_id": child_id, "spec_hash": spec_hash,
+        "source_snapshot_id": source_snapshot, "approval_digest": approval_digest,
+        "protocol_digest": protocol_digest, "candidate_snapshot_id": candidate_snapshot,
+        "core_evidence_digest": evidence.evidence_digest, "verifier_job_id": "verifier-job",
+        "verifier_fence": 1, "verifier_role_instance_id": "role-instance",
+        "verifier_binding_digest": "7" * 64, "verifier_request_hash": "8" * 64,
+        "verifier_output_digest": "9" * 64, "decision": "PASS",
+        "checks": ("candidate_identity", "protocol_identity", "evaluation_receipt",
+                   "budget_receipt", "artifact_integrity", "regression_policy"),
+    }
+    receipt = IntegrationVerifierReceiptV1(
+        receipt_digest=_digest(receipt_fields), **receipt_fields,
+    )
     record = {
-        "verifier_receipt_digest": "c" * 64,
+        "verifier_receipt_digest": receipt.receipt_digest,
         "decision": "PASS",
-        "candidate_snapshot_id": "candidate-snapshot",
-        **run_digests,
+        "candidate_snapshot_id": candidate_snapshot,
+        "source_snapshot_id": source_snapshot,
+        "optimization_spec_hash": spec_hash,
+        "protocol_digest": protocol_digest,
+        "baseline_receipt_digest": baseline_digest,
+        "candidate_receipt_digest": candidate_digest,
     }
 
     missing_dir = tmp_path / "missing"
@@ -313,21 +357,37 @@ def test_child_verified_evaluation_reference_validation_is_read_only(tmp_path):
             PRAGMA user_version=5;
             CREATE TABLE graph_campaign_identity(id INTEGER PRIMARY KEY, campaign_id TEXT);
             CREATE TABLE evaluator_integration_receipts(
-                receipt_digest TEXT, campaign_id TEXT, decision TEXT,
-                candidate_snapshot_id TEXT, core_evidence_digest TEXT
+                receipt_digest TEXT, campaign_id TEXT, decision TEXT,receipt_json TEXT,
+                spec_hash TEXT,source_snapshot_id TEXT,approval_digest TEXT,protocol_digest TEXT,
+                candidate_snapshot_id TEXT,core_evidence_digest TEXT
             );
-            CREATE TABLE evaluator_integration_evidence(evidence_digest TEXT);
-            CREATE TABLE evaluator_run_receipts(receipt_digest TEXT, campaign_id TEXT);
+            CREATE TABLE evaluator_integration_evidence(
+                evidence_digest TEXT,evidence_json TEXT,campaign_id TEXT,spec_hash TEXT,
+                approval_digest TEXT,protocol_digest TEXT,candidate_snapshot_id TEXT,
+                baseline_run_receipt_digest TEXT,candidate_run_receipt_digest TEXT,decision TEXT
+            );
+            CREATE TABLE evaluator_run_receipts(
+                receipt_digest TEXT,campaign_id TEXT,spec_hash TEXT,approval_digest TEXT,
+                protocol_digest TEXT,candidate_snapshot_id TEXT
+            );
         """)
         conn.execute("INSERT INTO graph_campaign_identity VALUES(1,?)", (child_id,))
         conn.execute(
-            "INSERT INTO evaluator_integration_receipts VALUES(?,?,?,?,?)",
-            (record["verifier_receipt_digest"], child_id, "PASS", "candidate-snapshot", "d" * 64),
+            "INSERT INTO evaluator_integration_receipts VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (receipt.receipt_digest, child_id, receipt.decision, receipt.model_dump_json(),
+             spec_hash, source_snapshot, approval_digest, protocol_digest, candidate_snapshot,
+             evidence.evidence_digest),
         )
-        conn.execute("INSERT INTO evaluator_integration_evidence VALUES(?)", ("d" * 64,))
+        conn.execute(
+            "INSERT INTO evaluator_integration_evidence VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (evidence.evidence_digest, evidence.model_dump_json(), child_id, spec_hash,
+             approval_digest, protocol_digest, candidate_snapshot, baseline_digest,
+             candidate_digest, "PASS"),
+        )
         conn.executemany(
-            "INSERT INTO evaluator_run_receipts VALUES(?,?)",
-            [(digest, child_id) for digest in run_digests.values()],
+            "INSERT INTO evaluator_run_receipts VALUES(?,?,?,?,?,?)",
+            [(baseline_digest, child_id, spec_hash, approval_digest, protocol_digest, source_snapshot),
+             (candidate_digest, child_id, spec_hash, approval_digest, protocol_digest, candidate_snapshot)],
         )
     valid_before = valid_db.read_bytes()
     before_tables = None
@@ -337,7 +397,7 @@ def test_child_verified_evaluation_reference_validation_is_read_only(tmp_path):
         ).fetchall()
         before_content = conn.execute(
             "SELECT * FROM graph_campaign_identity UNION ALL "
-            "SELECT evidence_digest,NULL FROM evaluator_integration_evidence",
+            "SELECT evidence_digest,campaign_id FROM evaluator_integration_evidence",
         ).fetchall()
     _validate_child_verified_evaluation_refs(
         database=valid_db, child_id=child_id, record=record,
@@ -349,9 +409,30 @@ def test_child_verified_evaluation_reference_validation_is_read_only(tmp_path):
         ).fetchall() == before_tables
         assert conn.execute(
             "SELECT * FROM graph_campaign_identity UNION ALL "
-            "SELECT evidence_digest,NULL FROM evaluator_integration_evidence",
+            "SELECT evidence_digest,campaign_id FROM evaluator_integration_evidence",
         ).fetchall() == before_content
     assert sorted(path.name for path in valid_dir.iterdir()) == ["campaign.sqlite3"]
+
+    for label, column, value in (
+        ("foreign-campaign", "campaign_id", "c-" + "9" * 32),
+        ("foreign-snapshot", "candidate_snapshot_id", "4" * 40),
+    ):
+        bad_dir = tmp_path / label
+        bad_dir.mkdir()
+        bad_db = bad_dir / "campaign.sqlite3"
+        shutil.copyfile(valid_db, bad_db)
+        with sqlite3.connect(bad_db) as conn:
+            conn.execute(
+                f"UPDATE evaluator_integration_evidence SET {column}=? WHERE evidence_digest=?",
+                (value, evidence.evidence_digest),
+            )
+        before_bytes = bad_db.read_bytes()
+        with pytest.raises(V2RuntimeError, match="unresolved"):
+            _validate_child_verified_evaluation_refs(
+                database=bad_db, child_id=child_id, record=record,
+            )
+        assert bad_db.read_bytes() == before_bytes
+        assert sorted(path.name for path in bad_dir.iterdir()) == ["campaign.sqlite3"]
 
     corrupt_dir = tmp_path / "corrupt"
     corrupt_dir.mkdir()

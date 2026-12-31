@@ -69,7 +69,12 @@ report construction. Older completed nodes without that provenance are emitted
 as `UNAVAILABLE_LEGACY_FIELDS` with node-side counts, so the report exposes
 partial coverage without treating those rows as modern event-backed records.
 Child receipt lookup uses a read-only SQLite connection and does not create or
-bind missing child database state.
+bind missing child database state. It validates the persisted integration
+receipt and Core evidence against the same child campaign, spec, approval,
+protocol, snapshots, decisions and baseline/candidate run receipt references.
+SQLite read-only mode prevents logical database writes; while a WAL database is
+open, SQLite may still update `-shm` bookkeeping, so this contract does not
+promise byte-for-byte immutability of WAL shared-memory files.
 The saved BoardGames campaign has five available completion rows and five
 additional unverified role-finding rows, plus no pivot, owner-pivot, or
 verified-evaluation records; the deterministic
